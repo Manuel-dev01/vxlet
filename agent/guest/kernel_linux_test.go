@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -32,7 +33,7 @@ func rig(t *testing.T) (Linux, string) {
 	if agent == "" {
 		t.Skip("runs under test/netns/agent.sh")
 	}
-	return Linux{Nft: strings.TrimSuffix(agent, "agent") + "nft", Device: "eth0"}, agent
+	return Linux{Nft: FindNft(filepath.Dir(agent)), Device: "eth0"}, agent
 }
 
 func ip(t *testing.T, args string) {
@@ -346,7 +347,7 @@ func TestKernelGuard(t *testing.T) {
 	}
 	defer system.NFT(context.Background(), "delete table ip vxlet-fork\n")
 	dropped := func() string {
-		out, err := exec.Command(system.Nft, "list", "table", "ip", "vxlet-fork").CombinedOutput()
+		out, err := exec.Command(system.Nft[0], append(system.Nft[1:len(system.Nft):len(system.Nft)], "list", "table", "ip", "vxlet-fork")...).CombinedOutput()
 		if err != nil {
 			t.Fatalf("%v: %s", err, out)
 		}

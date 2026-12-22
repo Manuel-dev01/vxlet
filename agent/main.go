@@ -95,7 +95,7 @@ func serve(socket string) error {
 		return err
 	}
 	server := guest.New(guest.Options{
-		System: guest.Linux{Nft: filepath.Join(filepath.Dir(self), "nft"), Device: "eth0"},
+		System: guest.Linux{Nft: guest.FindNft(filepath.Dir(self)), Device: "eth0"},
 		Log:    log,
 	})
 

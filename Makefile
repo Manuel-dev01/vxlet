@@ -36,5 +36,11 @@ tools:
 	go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@$(GEN_GO_GRPC_VERSION)
 	go install honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION)
 
-agent-image e2e bench:
+# Builds the image and leaves it on this machine. Pushing it is a step of its own.
+agent-image:
+	mkdir -p bin/agent-image
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags '$(LDFLAGS)' -o bin/agent-image/agent ./agent
+	podman build --platform linux/amd64 -f agent/Containerfile -t $(REGISTRY)/vxlet-agent:$(VERSION) bin/agent-image
+
+e2e bench:
 	@echo "$@ is not there yet"; exit 1

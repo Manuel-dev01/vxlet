@@ -1,0 +1,20 @@
+# vxlet-agent as an image for virtax's guest services. The worker puts the image's files into every pod's
+# machine, at /virtax/services/vxlet-agent, and init runs /agent from there.
+#
+#   make agent-image VERSION=v0.1.0
+#
+# bin/agent-image is the build context, so nothing else of the repository can get in.
+FROM docker.io/library/alpine:3.21 AS nft
+RUN apk add --no-cache nftables
+# A pod's image has no nft, and may have another libc or none. So nft comes with every library it needs and
+# with the loader, which the agent starts it through. ldd names them all, the loader included.
+RUN mkdir -p /out/lib && cp /usr/sbin/nft /out/nft \
+ && ldd /usr/sbin/nft | grep -o '/[^ ]*' | sort -u | xargs -I{} cp -L {} /out/lib/ \
+ && loader=$(ls /out/lib/ld-musl-*.so.1) \
+ && "$loader" --library-path /out/lib /out/nft --version
+
+FROM scratch
+COPY --from=nft /out/ /
+COPY agent /agent
+# init adds the path of the socket after this.
+ENTRYPOINT ["/agent"]

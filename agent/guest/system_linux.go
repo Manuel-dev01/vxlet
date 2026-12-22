@@ -19,13 +19,23 @@ import (
 
 // Linux is the System of a real machine.
 type Linux struct {
-	// Nft is the path of the nft program.
-	Nft string
+	// Nft is the command that runs nft, without its arguments: see FindNft.
+	Nft []string
 	// Device is the pod's net device.
 	Device string
 }
 
 var _ System = Linux{}
+
+// FindNft is the command for the nft in a directory. Its libraries and their loader are in lib beside it,
+// since the pod's image may have none that fit. Without a loader there, nft runs by itself.
+func FindNft(dir string) []string {
+	nft, lib := filepath.Join(dir, "nft"), filepath.Join(dir, "lib")
+	if loaders, _ := filepath.Glob(filepath.Join(lib, "ld-*.so*")); len(loaders) == 1 {
+		return []string{loaders[0], "--library-path", lib, nft}
+	}
+	return []string{nft}
+}
 
 // Address is the first IPv4 address of the device.
 func (l Linux) Address() (netip.Addr, error) {
@@ -56,7 +66,7 @@ func (Linux) SetHostname(name string) error { return unix.Sethostname([]byte(nam
 
 // NFT gives nft the script on its standard input.
 func (l Linux) NFT(ctx context.Context, script string) error {
-	command := exec.CommandContext(ctx, l.Nft, "-f", "-")
+	command := exec.CommandContext(ctx, l.Nft[0], append(l.Nft[1:len(l.Nft):len(l.Nft)], "-f", "-")...)
 	command.Stdin = strings.NewReader(script)
 	var said bytes.Buffer
 	command.Stderr = &said

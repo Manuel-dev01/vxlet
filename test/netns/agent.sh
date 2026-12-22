@@ -3,7 +3,7 @@
 #
 #   CGO_ENABLED=0 GOOS=linux go build -o DIR/agent ./agent
 #   CGO_ENABLED=0 GOOS=linux go test -c -o DIR/guest.test ./agent/guest
-#   cp "$(command -v nft)" DIR/nft
+#   cp "$(command -v nft)" DIR/nft          # or nft and lib/ as in agent/Containerfile
 #   sudo test/netns/agent.sh DIR
 #
 # The agent writes /etc and the host name, so all of it happens in namespaces of its own, on a root
@@ -20,7 +20,7 @@ mount -t tmpfs tmpfs "$top"
 mkdir "$top/upper" "$top/work" "$top/root"
 mount -t overlay overlay -o "lowerdir=/,upperdir=$top/upper,workdir=$top/work" "$top/root"
 mkdir -p "$top/root/vxlet"
-cp "$dir"/* "$top/root/vxlet/"
+cp -r "$dir"/* "$top/root/vxlet/"
 mount -t proc proc "$top/root/proc"
 mount --rbind /dev "$top/root/dev"
 mount -t tmpfs tmpfs "$top/root/run"
