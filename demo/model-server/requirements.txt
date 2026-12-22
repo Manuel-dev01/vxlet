@@ -1,0 +1,13 @@
+# What the server imports, and what decides how it loads the model. torch is
+# installed first, from PyTorch's CPU index, by the Containerfile. The build writes
+# every version it resolved to /app/requirements.lock in the image.
+fastapi==0.168.4
+uvicorn==0.58.0
+sentence-transformers==6.3.0
+transformers==5.27.1
+tokenizers==0.23.3
+safetensors==0.8.0
+huggingface-hub==2.8.0
+numpy==2.5.5
+scipy==1.18.1
+scikit-learn==1.10.0
