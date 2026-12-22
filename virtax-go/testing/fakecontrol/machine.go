@@ -119,7 +119,8 @@ func (s machineServer) Create(_ context.Context, r *machinepb.CreateRequest) (*c
 
 // fromDisk gives a machine its size and its names.
 func (c *Control) fromDisk(m *machine, r *machinepb.CreateRequest, boot string, size *modelpb.Size) error {
-	d, err := c.disk(boot)
+	// First, so that a disk that failed is not taken for one with nothing to run.
+	d, err := c.usable(boot, nil)
 	if err != nil {
 		return err
 	}
@@ -275,20 +276,8 @@ func (m *machine) net(name string) (*modelpb.NetDevice, error) {
 func (c *Control) plug(m *machine, device *modelpb.Device) error {
 	made := proto.CloneOf(device)
 	if block := made.GetBlock(); block != nil {
-		d, err := c.disk(block.GetDisk())
-		if err != nil {
+		if _, err := c.usable(block.GetDisk(), m); err != nil {
 			return err
-		}
-		switch {
-		case d.GetFrozen():
-			return diskFrozen(d.Id)
-		case d.Failed != nil:
-			return neverReady(d.Id, d.GetFailed())
-		case !d.GetReady():
-			return diskNotReady(d.Id)
-		}
-		if user := c.userOf(d.Id, m); user != nil {
-			return diskInUse(d.Id, user.Id)
 		}
 	} else if net := made.GetNet(); net != nil {
 		if err := c.giveAddress(m, net); err != nil {
@@ -302,6 +291,26 @@ func (c *Control) plug(m *machine, device *modelpb.Device) error {
 	}
 	m.Shape.Devices = append(m.Shape.Devices, made)
 	return nil
+}
+
+// usable is a disk that a machine can have as a block. also is as for userOf.
+func (c *Control) usable(id string, also *machine) (*modelpb.Disk, error) {
+	d, err := c.disk(id)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case d.GetFrozen():
+		return nil, diskFrozen(d.Id)
+	case d.Failed != nil:
+		return nil, neverReady(d.Id, d.GetFailed())
+	case !d.GetReady():
+		return nil, diskNotReady(d.Id)
+	}
+	if user := c.userOf(d.Id, also); user != nil {
+		return nil, diskInUse(d.Id, user.Id)
+	}
+	return d, nil
 }
 
 // userOf is the machine that has a disk as a block. also is one that is being made.

@@ -259,6 +259,10 @@ func (c *Control) endCommand(id string, how *end) {
 		c.t.Errorf("fakecontrol: EndCommand: there is no running machine %q", id)
 		return
 	}
+	if w := c.worker(m.GetOn()); w != nil && w.dead {
+		c.t.Errorf("fakecontrol: EndCommand: the worker %s that has the machine %s is lost", w.name, id)
+		return
+	}
 	m.ending = how
 	c.kick(m)
 	c.await("the end of the command of "+id, func() bool { return m.ending != how })

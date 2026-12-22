@@ -21,8 +21,8 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 )
 
-// AllMethods stands for every call of the API in Override's neighbours: FailNext, FailNextAfterChange
-// and Latency then do the same to each call by itself.
+// AllMethods stands for every call of the API, for FailNext, FailNextAfterChange, Latency and Calls.
+// Each call then has its own fault.
 const AllMethods = "*"
 
 // Call is a call that reached the fake, a failed one included.
@@ -101,6 +101,9 @@ func (c *Control) named(name string) []*method {
 // answers again. Of a stream, fn is given the first message, and what it answers is the only one sent.
 func (c *Control) Override(method string, fn func(ctx context.Context, req proto.Message) (proto.Message, error)) {
 	c.t.Helper()
+	if method == AllMethods {
+		c.t.Fatal("fakecontrol: Override is for one method")
+	}
 	m := c.named(method)[0]
 	c.faults.mu.Lock()
 	defer c.faults.mu.Unlock()

@@ -185,21 +185,20 @@ func (c *Control) run(m *machine) bool {
 		c.hook(sorted(guests), initpb.Hook_HOOK_AFTER_WAKE)
 	default:
 		guests = map[string]*guest{}
-		var forked []*guest
-		for _, use := range services {
-			if from != nil {
-				if memory, ok := from.memory[use.GetService()]; ok {
-					// Its programs go on from the point, so init does not configure them again. Unverified
-					// until S1 and S3.
-					g := c.newGuest(m.Id, use, memory)
-					guests[g.name], forked = g, append(forked, g)
-					continue
-				}
-			}
-			guests[use.GetService()] = c.startGuest(m.Id, use)
-		}
 		if from != nil {
-			c.hook(forked, initpb.Hook_HOOK_AFTER_START_FROM_POINT)
+			// Its programs go on from the point with the configuration they had, so init does not
+			// configure them again. Unverified until S1 and S3. What Inside.Services changed since
+			// comes after the start, as for any running machine.
+			for _, name := range slices.Sorted(maps.Keys(from.memory)) {
+				had := from.memory[name]
+				guests[name] = c.newGuest(m.Id, &modelpb.UsesService{Service: name}, had.memory)
+				guests[name].config = had.config
+			}
+			c.hook(sorted(guests), initpb.Hook_HOOK_AFTER_START_FROM_POINT)
+			break
+		}
+		for _, use := range services {
+			guests[use.GetService()] = c.startGuest(m.Id, use)
 		}
 	}
 	c.mu.Lock()
@@ -321,11 +320,13 @@ func (c *Control) takeMemory(m *machine) {
 	if phase == modelpb.Phase_PHASE_RUNNING { // the docs have the hook for a running machine only
 		c.hook(guests, initpb.Hook_HOOK_BEFORE_CAPTURE)
 	}
-	memory := map[string]any{}
+	memory := map[string]held{}
 	for _, g := range guests {
+		had := held{config: g.config}
 		if g.service != nil {
-			memory[g.name] = g.service.Memory()
+			had.memory = g.service.Memory()
 		}
+		memory[g.name] = had
 	}
 	c.mu.Lock()
 	m.captures = m.captures[1:]

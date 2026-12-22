@@ -131,11 +131,11 @@ func (c *Control) tell(g *guest, method string, request proto.Message, atMost ti
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.life, atMost)
+	defer cancel()
 	answered := make(chan error, 1)
 	c.running.Add(1)
 	go func() {
 		defer c.running.Done()
-		defer cancel()
 		_, err := call(ctx, body)
 		answered <- err
 	}()
