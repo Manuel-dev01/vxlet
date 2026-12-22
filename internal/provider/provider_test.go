@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 	authv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -22,6 +23,7 @@ import (
 	corev1listers "k8s.io/client-go/listers/core/v1"
 	clienttesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/tools/record"
 
 	"github.com/Manuel-dev01/vxlet/agent/guest"
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
@@ -32,6 +34,7 @@ import (
 	diskpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/disk"
 	machinepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/machine"
 	secretpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/secret"
+	initpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/init"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 	"github.com/Manuel-dev01/vxlet/virtax-go/testing/fakecontrol"
 )
@@ -54,9 +57,34 @@ func (kernel) Sync() error                                                  { re
 func (kernel) Disk() (guest.DiskUse, error)                                 { return guest.DiskUse{}, nil }
 func (kernel) Shell(context.Context, string, []string) ([]byte, int, error) { return nil, 0, nil }
 
-type inGuest struct{ *guest.Server }
+type inGuest struct {
+	*guest.Server
+	r *rig
+}
 
 func (inGuest) Memory() any { return nil }
+
+// Register has the calls come here, and not to the Server at once.
+func (g inGuest) Register(to grpc.ServiceRegistrar) {
+	initpb.RegisterGuestServer(to, g.Server)
+	agentv1.RegisterAgentServer(to, g)
+}
+
+func (g inGuest) Status(ctx context.Context, r *agentv1.StatusRequest) (*agentv1.PodStatus, error) {
+	if g.r.hangs.Load() {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return g.Server.Status(ctx, r)
+}
+
+func (g inGuest) Probe(ctx context.Context, r *agentv1.ProbeRequest) (*agentv1.ProbeResult, error) {
+	if g.r.hangs.Load() || g.r.probeHangs.Load() {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return &agentv1.ProbeResult{Success: true}, nil
+}
 
 // rig is a fake cluster with a provider.
 type rig struct {
@@ -70,7 +98,10 @@ type rig struct {
 	secrets    cache.Indexer
 	table      atomic.Pointer[agentv1.ServiceTable]
 	image      *modelpb.Disk
+	events     *record.FakeRecorder
 	stopNow    context.CancelFunc
+	// hangs has every agent answer nothing, and probeHangs only no probe.
+	hangs, probeHangs atomic.Bool
 
 	mu   sync.Mutex
 	told []*corev1.Pod
@@ -83,11 +114,11 @@ func newRig(t *testing.T) *rig {
 		return cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
 	}
 	r := &rig{
-		t: t, kube: fake.NewClientset(), pods: index(), configMaps: index(), secrets: index(),
-		cluster: fakecontrol.New(t, fakecontrol.GuestService(agentv1.ServiceName, func(host fakecontrol.Host, _ any) fakecontrol.Guest {
-			return inGuest{guest.New(guest.Options{Root: t.TempDir(), System: kernel{host, fmt.Sprint("boot-", boots.Add(1))}})}
-		})),
+		t: t, kube: fake.NewClientset(), pods: index(), configMaps: index(), secrets: index(), events: record.NewFakeRecorder(1000),
 	}
+	r.cluster = fakecontrol.New(t, fakecontrol.GuestService(agentv1.ServiceName, func(host fakecontrol.Host, _ any) fakecontrol.Guest {
+		return inGuest{guest.New(guest.Options{Root: t.TempDir(), System: kernel{host, fmt.Sprint("boot-", boots.Add(1))}}), r}
+	}))
 	r.api = r.cluster.Dial()
 	r.kube.PrependReactor("create", "serviceaccounts", func(action clienttesting.Action) (bool, runtime.Object, error) {
 		if action.GetSubresource() != "token" {
@@ -129,8 +160,9 @@ func (r *rig) restart() {
 		Pods: corev1listers.NewPodLister(r.pods), ConfigMaps: corev1listers.NewConfigMapLister(r.configMaps),
 		Secrets: corev1listers.NewSecretLister(r.secrets), Services: corev1listers.NewServiceLister(services),
 		Image: func(context.Context, *corev1.Pod, *corev1.Container) (*modelpb.Disk, error) { return r.image, nil },
-		Table: r.table.Load,
+		Table: r.table.Load, Events: r.events,
 	})
+	r.crashFirst, r.crashMost = 300*time.Millisecond, 400*time.Millisecond
 	r.NotifyPods(ctx, func(pod *corev1.Pod) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -447,7 +479,7 @@ func TestEnds(t *testing.T) {
 
 func TestMachineIsLost(t *testing.T) {
 	r := newRig(t)
-	pod := podOf("web")
+	pod := podOf("web", func(p *corev1.Pod) { p.Spec.RestartPolicy = corev1.RestartPolicyNever })
 	r.create(pod)
 	r.ready(pod)
 	id, _ := r.Machine("default", "web")

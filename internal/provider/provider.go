@@ -19,8 +19,10 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	corev1listers "k8s.io/client-go/listers/core/v1"
+	"k8s.io/client-go/tools/record"
 
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
+	"github.com/Manuel-dev01/vxlet/internal/inside"
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
@@ -52,24 +54,22 @@ type Config struct {
 	// Table is the newest Service table, with no token, and nil while there is none. A pod is not ready before
 	// it has it. Call Wake when there is a newer one. Without Table no pod gets one.
 	Table func() *agentv1.ServiceTable
-	// Probe starts the probes of a container that runs. Without it a container that runs is ready.
-	Probe func(ctx context.Context, machine string, pod *corev1.Pod, changed func()) Probes
+	// Events takes what happens to the pods, for kubectl describe. It may be nil.
+	Events record.EventRecorder
 
 	Log *slog.Logger
-}
-
-// Probes are the probes of one run of a container. They end with the context they were started with.
-type Probes interface {
-	// Result is what they say now. The message is why it is not ready.
-	Result() (started, ready bool, message string)
 }
 
 // Provider is virtual-kubelet's PodLifecycleHandler and PodNotifier.
 type Provider struct {
 	Config
 	ctx      context.Context // ends the workers
+	began    time.Time
+	streams  *inside.Streams
 	stores   stores
 	creating chan struct{}
+	// The kubelet's own, and shorter in tests.
+	crashFirst, crashMost time.Duration
 
 	mu       sync.Mutex
 	pods     map[types.UID]*worker
@@ -84,7 +84,8 @@ func New(ctx context.Context, config Config) *Provider {
 		config.Log = slog.New(slog.DiscardHandler)
 	}
 	return &Provider{
-		Config: config, ctx: ctx, creating: make(chan struct{}, createsAtOnce),
+		Config: config, ctx: ctx, began: time.Now(), streams: inside.NewStreams(config.Virtax),
+		creating: make(chan struct{}, createsAtOnce), crashFirst: crashFirst, crashMost: crashMost,
 		pods: map[types.UID]*worker{}, names: map[types.NamespacedName]types.UID{}, machines: map[string]*worker{},
 	}
 }
