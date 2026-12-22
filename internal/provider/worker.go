@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
+	"github.com/Manuel-dev01/vxlet/internal/inside"
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
@@ -43,8 +44,6 @@ const (
 	callTime = 15 * time.Minute
 	// defaultGrace is for a pod that does not say how long it takes to stop.
 	defaultGrace = 30 * time.Second
-	// forceAgain is how long after a forced stop it is asked for again.
-	forceAgain = 5 * time.Second
 )
 
 // errDone says that nothing is left of the pod.
@@ -67,23 +66,36 @@ type worker struct {
 	removing bool
 	unwanted chan struct{} // closed once removing is true
 	grace    time.Duration
-	machine  string // virtax's id, once known
+	machine  string         // virtax's id, once known
+	failed   *inside.Failed // what the prober says of a container that has to be killed
 
 	// The rest is for the worker's own goroutine.
-	last      *clusterpb.Placed // the machine as last seen
-	renewAt   time.Time
-	stopping  time.Time // since when the machine is asked to stop
-	forced    time.Time // when it was last forced to
-	probes    Probes
-	endProbes context.CancelFunc
-	boot      string // the boot that the probes are of
-	poll      time.Duration
+	last    *clusterpb.Placed // the machine as last seen
+	image   string            // the pod's image by digest, when this controller fetched it
+	renewAt time.Time
+	poll    time.Duration
+
+	// The run of the container, as far as this controller knows it.
+	boot      string         // the guest's boot, and
+	runs      uint32         // how often its command was started again in it, when it was last asked
+	anew      time.Time      // when the container was seen to run anew, if it was
+	resume    *inside.Resume // what was known of it before there was a prober
+	started   chan error     // how its postStart hook ended
+	prober    *inside.Prober
+	endProber func()
+
+	halt halt
+	kill *kill // set while the container is stopped to be started again
+	// ended is when it ended, while it waits to be started again.
+	ended     time.Time
+	crashes   crashes
+	crashWait time.Duration
 }
 
 func newWorker(p *Provider, pod *corev1.Pod) *worker {
 	return &worker{
 		p: p, uid: pod.UID, latest: pod.DeepCopy(), woken: make(chan struct{}, 1),
-		unwanted: make(chan struct{}), poll: firstPoll,
+		unwanted: make(chan struct{}), poll: firstPoll, resume: known(pod),
 		log: p.Log.With("pod", nameOf(pod), "uid", pod.UID),
 	}
 }
@@ -114,10 +126,7 @@ func (w *worker) remove(grace *int64) {
 	if grace == nil {
 		grace = w.latest.Spec.TerminationGracePeriodSeconds
 	}
-	span := defaultGrace
-	if grace != nil {
-		span = max(0, time.Duration(*grace)*time.Second)
-	}
+	span := graceOf(grace)
 	if !w.removing || span < w.grace {
 		w.grace = span
 	}
@@ -163,6 +172,7 @@ func (w *worker) tell(seen sight) {
 		w.mu.Unlock()
 		return
 	}
+	seen.image = w.image
 	status := podStatus(w.latest, w.p.Cluster.HostIP, metav1.Now(), seen)
 	if w.told && equality.Semantic.DeepEqual(status, w.latest.Status) {
 		w.mu.Unlock()
@@ -184,7 +194,7 @@ func (w *worker) tell(seen sight) {
 }
 
 func (w *worker) run(ctx context.Context) {
-	defer w.stopProbes()
+	defer w.stopProber()
 	retry := firstRetry
 	for ctx.Err() == nil {
 		stepCtx, cancel := context.WithTimeout(ctx, callTime)
@@ -224,15 +234,15 @@ func (w *worker) step(ctx context.Context) (time.Duration, error) {
 		w.last = machine
 	}
 	if removing {
-		return w.clear(ctx, machine, grace)
+		return w.clear(ctx, pod, machine, grace)
 	}
 	if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
-		w.stopProbes()
+		w.stopProber()
 		return idle, nil // it stays as it ended until it is deleted
 	}
 	if machine == nil {
 		if w.last != nil || hadMachine(pod) {
-			w.stopProbes()
+			w.stopProber()
 			w.log.Warn("the machine is gone")
 			w.tell(sight{gone: true})
 			return idle, nil
@@ -332,9 +342,12 @@ func (w *worker) create(ctx context.Context, pod *corev1.Pod) error {
 	if err := mapping.Supported(pod); err != nil {
 		return err // before an image is fetched for nothing
 	}
-	image, err := w.image(ctx, pod)
+	image, err := w.fetch(ctx, pod)
 	if err != nil {
 		return err
+	}
+	if digest := image.GetLabels()[state.LabelImageDigest]; digest != "" {
+		w.image = image.GetLabels()[state.LabelImage] + "@" + digest
 	}
 	select {
 	case w.p.creating <- struct{}{}:
@@ -392,13 +405,14 @@ func (w *worker) create(ctx context.Context, pod *corev1.Pod) error {
 		w.log.Warn("not as on another node", "warning", warning)
 	}
 	w.log.Info("made the machine", "machine", machine.GetId())
+	w.event(corev1.EventTypeNormal, eventCreated, "Created machine %s", machine.GetId())
 	w.has(machine.GetId())
 	return nil
 }
 
-// image waits for the pod's image, for as long as the pod is wanted. The steps after it are short and are
+// fetch waits for the pod's image, for as long as the pod is wanted. The steps after it are short and are
 // not cut off: a change whose answer nobody waits for can still be made, after the look for what is left.
-func (w *worker) image(ctx context.Context, pod *corev1.Pod) (*modelpb.Disk, error) {
+func (w *worker) fetch(ctx context.Context, pod *corev1.Pod) (*modelpb.Disk, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	go func() {
@@ -479,7 +493,14 @@ func (w *worker) watch(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 	seen := sight{machine: machine}
 	switch machine.GetPhase() {
 	case modelpb.Phase_PHASE_RUNNING:
-		after, err := w.serve(ctx, pod, machine, &seen)
+		var after time.Duration
+		var err error
+		if w.kill != nil {
+			after, err = w.stop(ctx, pod, machine, w.kill.grace)
+			w.serves(&seen)
+		} else {
+			after, err = w.serve(ctx, pod, machine, &seen)
+		}
 		w.tell(seen)
 		return after, err
 	case modelpb.Phase_PHASE_PAUSED: // for a move or a capture, for a moment
@@ -488,18 +509,27 @@ func (w *worker) watch(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 			seen.started, seen.ready = before.Started != nil && *before.Started, before.Ready
 		}
 	case modelpb.Phase_PHASE_HIBERNATED:
-		w.stopProbes()
+		w.stopProber()
 		seen.started, seen.message = true, "the machine is hibernated"
 	case modelpb.Phase_PHASE_STOPPED:
-		w.stopProbes()
+		w.stopProber()
+		w.boot, w.runs, w.anew, w.resume = "", 0, time.Time{}, nil
+		if w.kill != nil {
+			seen.why = w.kill.why
+		}
+		if machine.GetWanted() != modelpb.Phase_PHASE_STOPPED {
+			break // it starts
+		}
 		// The cluster can call a start off, and then wants the machine stopped. Nothing ran.
 		off := machine.GetCalledOff()
-		if machine.GetWanted() == modelpb.Phase_PHASE_STOPPED && machine.GetEnded() == nil && !hadRun(pod) &&
-			off.GetDoing() == clusterpb.Doing_DOING_START && off != nil {
+		if machine.GetEnded() == nil && !hadRun(pod) && off.GetDoing() == clusterpb.Doing_DOING_START && off != nil {
 			seen.waiting = &Waiting{Reason: reasonCreateFailed, Message: off.GetWhy()}
 			w.tell(seen)
 			_, err := w.p.Virtax.Machine.Start(ctx, &machinepb.StartRequest{Machine: machine.GetId()})
 			return 0, errors.Join(errors.New("the start was called off: "+off.GetWhy()), err)
+		}
+		if startsAgain(pod, machine, w.kill != nil) {
+			return w.startAgain(ctx, pod, machine, &seen)
 		}
 	}
 	w.tell(seen)
@@ -508,18 +538,31 @@ func (w *worker) watch(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 
 // hadRun says whether the pod's container was seen to run.
 func hadRun(pod *corev1.Pod) bool {
-	return len(pod.Status.ContainerStatuses) > 0 && pod.Status.ContainerStatuses[0].State.Waiting == nil &&
-		pod.Status.ContainerStatuses[0].ContainerID != ""
+	if len(pod.Status.ContainerStatuses) == 0 {
+		return false
+	}
+	container := pod.Status.ContainerStatuses[0]
+	return container.State.Running != nil || container.State.Terminated != nil || container.LastTerminationState.Terminated != nil
+}
+
+// serves fills in what the probes say now. It is false when there are none yet.
+func (w *worker) serves(seen *sight) bool {
+	if w.prober == nil {
+		return false
+	}
+	seen.started, seen.ready, seen.message = w.prober.Result()
+	return true
 }
 
 // serve brings the agent of a machine that runs up to date, and says whether the pod is ready.
 func (w *worker) serve(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed, seen *sight) (time.Duration, error) {
 	soon := func(format string, args ...any) (time.Duration, error) {
-		if w.probes != nil {
-			// The agent was there. Whether the pod still works is for its probes to say.
-			seen.started, seen.ready, seen.message = w.probes.Result()
-		} else {
+		// With probes the agent was there. Whether the pod still works is for them to say.
+		if !w.serves(seen) {
 			seen.message = fmt.Sprintf(format, args...)
+			if w.resume != nil { // as the last controller left it
+				seen.started, seen.ready = w.resume.Started, w.resume.Ready
+			}
 		}
 		after := w.poll
 		w.poll = min(2*w.poll, lastPoll)
@@ -534,13 +577,22 @@ func (w *worker) serve(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 	call, cancel := context.WithTimeout(ctx, agentTime)
 	defer cancel()
 	status, err := agent.Status(call, &agentv1.StatusRequest{})
+	if boot, runs := status.GetBootId(), status.GetMainRestarts(); err == nil && (boot != w.boot || runs != w.runs) {
+		if w.boot != "" { // the container runs anew, without this controller's doing
+			w.anew, w.resume, seen.restarts = time.Now(), nil, 1
+			if boot == w.boot && runs > w.runs {
+				seen.restarts = int32(runs - w.runs)
+			}
+		}
+		w.stopProber() // and what it said of the run before
+		w.boot, w.runs = boot, runs
+	}
+	if handled, after, err := w.ailing(ctx, pod, machine, err); handled {
+		w.serves(seen)
+		return after, err
+	}
 	if err != nil {
 		return soon("the agent does not answer: %v", err)
-	}
-	seen.restarts = int32(status.GetMainRestarts())
-	if boot := status.GetBootId(); boot != w.boot { // the container runs anew
-		w.stopProbes()
-		w.boot = boot
 	}
 
 	if w.p.Table != nil {
@@ -565,16 +617,19 @@ func (w *worker) serve(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 	}
 	w.poll = firstPoll
 
-	if w.probes == nil {
-		if w.p.Probe == nil {
-			w.probes = noProbes{}
-		} else {
-			var probing context.Context
-			probing, w.endProbes = context.WithCancel(w.p.ctx)
-			w.probes = w.p.Probe(probing, machine.GetId(), pod, w.wake)
+	if w.prober == nil {
+		done, err := w.postStart(pod, machine)
+		if err != nil {
+			w.event(corev1.EventTypeWarning, eventPostStart, "PostStartHook failed: %v", err)
+			return w.killed(ctx, pod, machine, "its postStart hook failed", nil)
 		}
+		if !done {
+			seen.message = "the postStart hook has not ended yet"
+			return w.renew(ctx, pod)
+		}
+		w.startProber(pod, machine)
 	}
-	seen.started, seen.ready, seen.message = w.probes.Result()
+	w.serves(seen)
 	return w.renew(ctx, pod)
 }
 
@@ -622,26 +677,20 @@ func agentConfig(machine *clusterpb.Placed) (config agentv1.Config, ok bool) {
 	return config, false
 }
 
-// noProbes are the probes of a container that has none.
-type noProbes struct{}
-
-func (noProbes) Result() (started, ready bool, message string) { return true, true, "" }
-
-func (w *worker) stopProbes() {
-	if w.endProbes != nil {
-		w.endProbes()
-	}
-	w.probes, w.endProbes = nil, nil
-}
-
 // clear stops the pod's machine, removes it, and then all else that was the pod's.
-func (w *worker) clear(ctx context.Context, machine *clusterpb.Placed, grace time.Duration) (time.Duration, error) {
-	w.stopProbes()
+func (w *worker) clear(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed, grace time.Duration) (time.Duration, error) {
 	if machine != nil {
 		stopped := modelpb.Phase_PHASE_STOPPED
 		if machine.GetPhase() != stopped || machine.GetWanted() != stopped {
-			return w.stop(ctx, machine.GetId(), grace)
+			// While it ends it may still serve, and its readiness says so.
+			if seen := (sight{machine: machine}); machine.GetPhase() == modelpb.Phase_PHASE_RUNNING && w.serves(&seen) {
+				w.prober.Terminating()
+				w.serves(&seen)
+				w.tell(seen)
+			}
+			return w.stop(ctx, pod, machine, grace)
 		}
+		w.stopProber()
 		_, err := w.p.Virtax.Machine.Remove(ctx, &machinepb.RemoveRequest{Machine: machine.GetId()})
 		if err != nil && !client.Is(err, "no-such-machine") {
 			return 0, fmt.Errorf("remove the machine: %w", err)
@@ -655,35 +704,4 @@ func (w *worker) clear(ctx context.Context, machine *clusterpb.Placed, grace tim
 	// Last, since the pod's name can be given out again after it.
 	w.tell(sight{machine: w.last, gone: true, removing: true})
 	return 0, errDone
-}
-
-// stop asks the machine to stop, and forces it when its time is over. The provider keeps the time itself:
-// the API does not say what unit the grace is in. It is given in milliseconds, since a stop that is forced
-// too soon loses data, and one that would wait too long is forced from here. Unverified until S3.
-func (w *worker) stop(ctx context.Context, id string, grace time.Duration) (time.Duration, error) {
-	now := time.Now()
-	if w.stopping.IsZero() {
-		w.stopping = now
-		if grace > 0 {
-			_, err := w.p.Virtax.Machine.Stop(ctx, &machinepb.StopRequest{Machine: id, Grace: proto.Uint64(uint64(grace.Milliseconds()))})
-			if err != nil && !client.Is(err, "no-such-machine") {
-				w.stopping = time.Time{}
-				return 0, fmt.Errorf("stop the machine: %w", err)
-			}
-			return grace, nil // an event comes when it has stopped
-		}
-	}
-	if left := w.stopping.Add(grace).Sub(now); left > 0 {
-		return left, nil
-	}
-	if left := w.forced.Add(forceAgain).Sub(now); left > 0 {
-		return left, nil
-	}
-	w.forced = now
-	_, err := w.p.Virtax.Machine.Stop(ctx, &machinepb.StopRequest{Machine: id, Force: proto.Bool(true)})
-	if err != nil && !client.Is(err, "no-such-machine") {
-		w.forced = time.Time{}
-		return 0, fmt.Errorf("force the machine to stop: %w", err)
-	}
-	return forceAgain, nil
 }

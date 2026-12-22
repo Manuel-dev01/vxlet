@@ -1,0 +1,321 @@
+// Package controller puts the parts of vxlet together: a virtual node, the pods on it, the Services they
+// see, and the kubelet API that kubectl reaches them through.
+package controller
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"sync"
+	"time"
+
+	vklog "github.com/virtual-kubelet/virtual-kubelet/log"
+	vknode "github.com/virtual-kubelet/virtual-kubelet/node"
+	"github.com/virtual-kubelet/virtual-kubelet/node/api"
+	"github.com/virtual-kubelet/virtual-kubelet/node/nodeutil"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/client-go/informers"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/scheme"
+	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
+	corev1listers "k8s.io/client-go/listers/core/v1"
+	"k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/workqueue"
+
+	"github.com/Manuel-dev01/vxlet/internal/images"
+	"github.com/Manuel-dev01/vxlet/internal/mapping"
+	"github.com/Manuel-dev01/vxlet/internal/netsvc"
+	"github.com/Manuel-dev01/vxlet/internal/node"
+	"github.com/Manuel-dev01/vxlet/internal/provider"
+	"github.com/Manuel-dev01/vxlet/virtax-go/client"
+	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
+)
+
+const (
+	// podWorkers is how many pods virtual-kubelet hands over or updates at one time.
+	podWorkers = 64
+	// changeTime is how long bringing one changed Secret or ConfigMap to the pods may take.
+	changeTime = 30 * time.Second
+	// streamTime ends an exec or a port-forward that carries nothing, as in the kubelet.
+	streamTime = 4 * time.Hour
+	// headerTime is how long a caller of the kubelet API may take to send a request's headers.
+	headerTime = 30 * time.Second
+)
+
+// Config is what a controller is started with.
+type Config struct {
+	Virtax *client.Client
+	Kube   kubernetes.Interface
+	// Cluster is the vxlet cluster's name. All that vxlet makes in virtax is labelled with it.
+	Cluster      string
+	Architecture modelpb.Architecture
+	// Address and Port are where the API server finds the kubelet API: the vxlet-kubelet relay's.
+	Address netip.Addr
+	Port    int32
+	// Listen is where the kubelet API listens: the relay's target.
+	Listen string
+	// Overcommit is the workers' setting, and 0 when they have none.
+	Overcommit float64
+
+	// Domain, DNS and ServiceCIDR are the Kubernetes cluster's.
+	Domain      string
+	DNS         netip.Addr
+	ServiceCIDR netip.Prefix
+
+	// Dir keeps the node's certificate between runs. It is kept nowhere when empty.
+	Dir string
+	// KubeCA is the CA of the Kubernetes cluster, as in the kubeconfig.
+	KubeCA []byte
+	// ClientCAFile holds the CA of the kubelet API's callers. It is read from the cluster when empty.
+	ClientCAFile string
+
+	// Version is shown as the node's kubelet version.
+	Version string
+	Log     *slog.Logger
+}
+
+// Run runs a node and its pods until ctx ends. It returns early when a part of it cannot go on. The pods stay
+// as they are when it ends, and the next Run takes them up.
+func Run(ctx context.Context, cfg Config) error {
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	ctx = vklog.WithLogger(ctx, logger{cfg.Log.With("part", "virtual-kubelet")})
+	name := node.Name(cfg.Architecture)
+
+	network, err := provider.EnsureNetwork(ctx, cfg.Virtax, cfg.Cluster)
+	if err != nil {
+		return fmt.Errorf("the pod network: %w", err)
+	}
+	nodeConfig := node.Config{
+		Virtax: cfg.Virtax, Cluster: cfg.Cluster, Architecture: cfg.Architecture, Address: cfg.Address, Port: cfg.Port,
+		Overcommit: cfg.Overcommit, Version: cfg.Version, Log: cfg.Log,
+	}
+	status, err := node.New(nodeConfig)
+	if err != nil {
+		return err
+	}
+	certificate := node.NewCertificate(node.CertificateConfig{
+		Client: cfg.Kube, NodeName: name, Address: cfg.Address, Dir: cfg.Dir, CA: cfg.KubeCA, Log: cfg.Log,
+	})
+	if err := certificate.Ensure(ctx); err != nil {
+		return fmt.Errorf("the kubelet API's certificate: %w", err)
+	}
+
+	broadcaster := record.NewBroadcaster(record.WithContext(ctx))
+	defer broadcaster.Shutdown()
+	broadcaster.StartRecordingToSink(&corev1client.EventSinkImpl{Interface: cfg.Kube.CoreV1().Events("")})
+	events := broadcaster.NewRecorder(scheme.Scheme, corev1.EventSource{Component: "vxlet", Host: name})
+
+	mine := informers.NewSharedInformerFactoryWithOptions(cfg.Kube, 0, nodeutil.PodInformerFilter(name))
+	all := informers.NewSharedInformerFactory(cfg.Kube, 0)
+	pods, core := mine.Core().V1().Pods(), all.Core().V1()
+
+	var p *provider.Provider
+	services, err := netsvc.NewWatcher(all, cfg.ServiceCIDR, func() { p.Wake() }, cfg.Log)
+	if err != nil {
+		return err
+	}
+	cache := images.New(images.Config{Virtax: cfg.Virtax, Cluster: cfg.Cluster, Log: cfg.Log})
+	p = provider.New(ctx, provider.Config{
+		Virtax: cfg.Virtax, Kube: cfg.Kube,
+		Cluster: mapping.Cluster{
+			Name: cfg.Cluster, NetworkID: network, NodeName: name, HostIP: cfg.Address.String(),
+			Domain: cfg.Domain, DNS: cfg.DNS.String(), ServiceCIDR: cfg.ServiceCIDR.String(),
+		},
+		Pods: pods.Lister(), ConfigMaps: core.ConfigMaps().Lister(), Secrets: core.Secrets().Lister(), Services: core.Services().Lister(),
+		Image: image(cache, core.Secrets().Lister(), cfg.Architecture, cfg.Log),
+		Table: services.Table, Events: events, Log: cfg.Log,
+	})
+	if err := follow(ctx, core.Secrets().Informer(), core.ConfigMaps().Informer(), p, cfg.Log); err != nil {
+		return err
+	}
+
+	if err := release(ctx, pods.Informer(), cfg.Kube, cfg.Log); err != nil {
+		return err
+	}
+
+	podController, err := vknode.NewPodController(vknode.PodControllerConfig{
+		PodClient: cfg.Kube.CoreV1(), PodInformer: pods, EventRecorder: events, Provider: p,
+		ConfigMapInformer: core.ConfigMaps(), SecretInformer: core.Secrets(), ServiceInformer: core.Services(),
+		SyncPodsFromKubernetesRateLimiter: retries(), DeletePodsFromKubernetesRateLimiter: retries(), SyncPodStatusFromProviderRateLimiter: retries(),
+		SkipDownwardAPIResolution: true, // mapping does it
+	})
+	if err != nil {
+		return err
+	}
+	spec := node.NodeSpec(nodeConfig)
+	nodeController, err := vknode.NewNodeController(status, &spec, cfg.Kube.CoreV1().Nodes(),
+		vknode.WithNodeEnableLeaseV1(nodeutil.NodeLeaseV1Client(cfg.Kube), vknode.DefaultLeaseDuration))
+	if err != nil {
+		return err
+	}
+
+	auth, err := node.Auth(ctx, cfg.Kube, name, cfg.ClientCAFile)
+	if err != nil {
+		return err
+	}
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.Listen)
+	if err != nil {
+		return fmt.Errorf("the kubelet API: %w", err)
+	}
+	server := &http.Server{
+		Handler:           nodeutil.WithAuth(auth, kubelet(p, pods.Lister())),
+		ReadHeaderTimeout: headerTime,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+		ErrorLog:          slog.NewLogLogger(cfg.Log.With("part", "kubelet API").Handler(), slog.LevelDebug),
+	}
+
+	mine.Start(ctx.Done())
+	all.Start(ctx.Done())
+	defer mine.Shutdown()
+	defer all.Shutdown()
+	defer stop(nil) // before the two above, which wait
+	for _, factory := range []informers.SharedInformerFactory{mine, all} {
+		for what, synced := range factory.WaitForCacheSync(ctx.Done()) {
+			if !synced {
+				return errors.Join(fmt.Errorf("the %v could not be listed", what), listener.Close(), context.Cause(ctx))
+			}
+		}
+	}
+
+	var parts sync.WaitGroup
+	start := func(what string, run func(context.Context) error) {
+		parts.Go(func() {
+			err := run(ctx)
+			if ctx.Err() != nil {
+				return
+			}
+			if err == nil {
+				err = errors.New("it ended")
+			}
+			stop(fmt.Errorf("%s: %w", what, err)) // the others end with it, and the process starts anew
+		})
+	}
+	start("the Services", services.Run)
+	start("the pods", p.Run)
+	start("the certificate", func(ctx context.Context) error { certificate.Run(ctx); return nil })
+	start("the kubelet API", func(context.Context) error {
+		return server.Serve(tls.NewListener(listener, node.TLSConfig(certificate)))
+	})
+	start("the pod controller", func(ctx context.Context) error { return podController.Run(ctx, podWorkers) })
+	start("the node controller", func(ctx context.Context) error {
+		select { // the node takes pods once somebody looks at them
+		case <-podController.Ready():
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		cfg.Log.Info("the node is up", "node", name, "kubelet_api", listener.Addr())
+		return nodeController.Run(ctx)
+	})
+	<-ctx.Done()
+	_ = server.Close() // also the logs and sessions that are under way
+	parts.Wait()
+	if cause := context.Cause(ctx); !errors.Is(cause, context.Canceled) {
+		return cause
+	}
+	return nil
+}
+
+// retries has virtual-kubelet wait longer after each failure of one pod. Its default also lets no more than
+// ten changes through in a second once a hundred were made, and fifty pods that start change more often.
+func retries() workqueue.TypedRateLimiter[any] {
+	return workqueue.NewTypedItemExponentialFailureRateLimiter[any](5*time.Millisecond, time.Minute)
+}
+
+// kubelet serves what kubectl and the API server ask of a kubelet.
+func kubelet(p *provider.Provider, pods corev1listers.PodLister) http.Handler {
+	return api.PodHandler(api.PodHandlerConfig{
+		RunInContainer: p.RunInContainer, AttachToContainer: p.AttachToContainer, PortForward: p.PortForward,
+		GetContainerLogs: p.GetContainerLogs, GetPods: p.GetPods,
+		GetPodsFromKubernetes: func(context.Context) ([]*corev1.Pod, error) { return pods.List(labels.Everything()) },
+		// virtual-kubelet v1.14.1 takes one for the other in a port-forward, so they are the same.
+		StreamIdleTimeout: streamTime, StreamCreationTimeout: streamTime,
+	}, false)
+}
+
+// image gives a pod's image from the cache, with the pod's own credentials.
+func image(cache *images.Cache, secrets corev1listers.SecretLister, architecture modelpb.Architecture, log *slog.Logger) func(
+	context.Context, *corev1.Pod, *corev1.Container) (*modelpb.Disk, error) {
+	return func(ctx context.Context, pod *corev1.Pod, container *corev1.Container) (*modelpb.Disk, error) {
+		var pull []*corev1.Secret
+		for _, ref := range pod.Spec.ImagePullSecrets {
+			secret, err := secrets.Secrets(pod.Namespace).Get(ref.Name)
+			if apierrors.IsNotFound(err) { // the image may do without it, as in the kubelet
+				log.Warn("a pull secret is not there", "secret", ref.Name, "pod", pod.Name, "namespace", pod.Namespace)
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			pull = append(pull, secret)
+		}
+		credentials, err := images.NewPullSecrets(pull...)
+		if err != nil {
+			return nil, &provider.Waiting{Reason: images.ReasonPull, Message: err.Error()}
+		}
+		disk, err := cache.Ensure(ctx, images.Request{
+			Reference: container.Image, Policy: container.ImagePullPolicy, Credentials: credentials, Architecture: architecture,
+		})
+		if failure, ok := errors.AsType[*images.Error](err); ok {
+			return nil, &provider.Waiting{Reason: failure.Reason, Message: failure.Message}
+		}
+		return disk, err
+	}
+}
+
+// release takes a deleted pod out of the Kubernetes API as soon as it has ended, as the kubelet does. By itself
+// virtual-kubelet does so when the pod's time to stop is over, whenever the pod ended, and only then can a
+// StatefulSet replace it.
+func release(ctx context.Context, pods cache.SharedIndexInformer, kube kubernetes.Interface, log *slog.Logger) error {
+	_, err := pods.AddEventHandler(cache.ResourceEventHandlerFuncs{UpdateFunc: func(was, is any) {
+		pod := is.(*corev1.Pod)
+		ended := pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed
+		if pod.DeletionTimestamp == nil || !ended || was.(*corev1.Pod).Status.Phase == pod.Status.Phase {
+			return
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(ctx, changeTime)
+			defer cancel()
+			options := metav1.NewDeleteOptions(0)
+			options.Preconditions = metav1.NewUIDPreconditions(string(pod.UID)) // not the next one of its name
+			err := kube.CoreV1().Pods(pod.Namespace).Delete(ctx, pod.Name, *options)
+			if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) && ctx.Err() != context.Canceled {
+				log.Warn("an ended pod stays until its time to stop is over", "pod", pod.Name, "namespace", pod.Namespace, "error", err)
+			}
+		}()
+	}})
+	return err
+}
+
+// follow brings changes of Secrets and ConfigMaps to the pods that have them as files.
+func follow(ctx context.Context, secrets, configMaps cache.SharedIndexInformer, p *provider.Provider, log *slog.Logger) error {
+	on := func(change func(context.Context, any) error) cache.ResourceEventHandler {
+		return cache.ResourceEventHandlerFuncs{UpdateFunc: func(_, now any) {
+			ctx, cancel := context.WithTimeout(ctx, changeTime)
+			defer cancel()
+			if err := change(ctx, now); err != nil && ctx.Err() != context.Canceled {
+				log.Warn("a change of a Secret or ConfigMap did not reach the pods, and will be tried again", "error", err)
+				p.Resync()
+			}
+		}}
+	}
+	_, err := secrets.AddEventHandler(on(func(ctx context.Context, now any) error {
+		return p.SecretChanged(ctx, now.(*corev1.Secret))
+	}))
+	if err != nil {
+		return err
+	}
+	_, err = configMaps.AddEventHandler(on(func(ctx context.Context, now any) error {
+		return p.ConfigMapChanged(ctx, now.(*corev1.ConfigMap))
+	}))
+	return err
+}
