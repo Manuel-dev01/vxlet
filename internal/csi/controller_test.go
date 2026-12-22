@@ -436,7 +436,7 @@ func TestASnapshotByCapture(t *testing.T) {
 }
 
 func TestOtherMachinesAreNotCaptured(t *testing.T) {
-	r := newRig(t)
+	r := newRig(t, fakecontrol.PointsReadyAtOnce())
 	volume := r.volume(ask(claimName, gib)).GetVolumeId()
 	machine := r.pod(volume, state.ForCluster("prod", state.RolePod))
 	r.control.FailNext("Disk.Copy", refusedInUse(volume, machine), 1)
