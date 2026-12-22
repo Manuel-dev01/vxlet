@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -54,7 +56,7 @@ type Config struct {
 	// what the container waits for.
 	Image func(ctx context.Context, pod *corev1.Pod, container *corev1.Container) (*modelpb.Disk, error)
 	// Table is the newest Service table, with no token, and nil while there is none. A pod is not ready before
-	// it has it. Call Wake when there is a newer one. Without Table no pod gets one.
+	// it has it. Call ServicesChanged when there is a newer one. Without Table no pod gets one.
 	Table func() *agentv1.ServiceTable
 	// Events takes what happens to the pods, for kubectl describe. It may be nil.
 	Events record.EventRecorder
@@ -157,6 +159,44 @@ func (p *Provider) event(event *clusterapi.Event) {
 	}
 }
 
+// ServicesChanged has every pod given the new Service table.
+func (p *Provider) ServicesChanged() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, w := range p.pods {
+		w.nudge()
+	}
+}
+
+// Seen is to be called for each change of a pod in Kubernetes. virtual-kubelet does not hand over those of its
+// status, which others write to as well.
+func (p *Provider) Seen(pod *corev1.Pod) {
+	p.mu.Lock()
+	w := p.pods[pod.UID]
+	p.mu.Unlock()
+	if w != nil {
+		w.seen(pod)
+	}
+}
+
+// MayGo says whether a deleted pod may leave the Kubernetes API: nothing of it runs any more. Until then its
+// name must not be given out again, as two pods of a StatefulSet could run under it. A pod for which it says
+// no is on its way out from then on.
+func (p *Provider) MayGo(uid types.UID) bool {
+	p.mu.Lock()
+	w := p.pods[uid]
+	p.mu.Unlock()
+	if w == nil {
+		return true
+	}
+	pod := w.pod()
+	if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+		return true
+	}
+	w.remove(pod.DeletionGracePeriodSeconds)
+	return false
+}
+
 // Wake has every pod looked at.
 func (p *Provider) Wake() {
 	p.mu.Lock()
@@ -175,6 +215,10 @@ func nameOf(pod metav1.Object) types.NamespacedName {
 func (p *Provider) take(pod *corev1.Pod, remove bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.takeLocked(pod, remove)
+}
+
+func (p *Provider) takeLocked(pod *corev1.Pod, remove bool) {
 	w := p.pods[pod.UID]
 	start := w == nil
 	if start {
@@ -322,6 +366,9 @@ func (p *Provider) adopt(ctx context.Context) error {
 			failed = append(failed, fmt.Errorf("the secret store %s: %w", one.GetName(), err))
 		}
 	}
+	if err := p.missed(ctx); err != nil {
+		failed = append(failed, err)
+	}
 	for uid, of := range owners {
 		p.mu.Lock()
 		known := p.pods[uid] != nil
@@ -332,13 +379,47 @@ func (p *Provider) adopt(ctx context.Context) error {
 		// From the API server itself: a cache that lags must not cost a pod its machine.
 		pod, err := p.Kube.CoreV1().Pods(of.Namespace).Get(ctx, of.Name, metav1.GetOptions{})
 		switch {
+		case err == nil && pod.UID == uid && pod.Spec.NodeName != "" && pod.Spec.NodeName != p.Cluster.NodeName:
+			// It is for the vxlet of the other architecture.
 		case err == nil && pod.UID == uid:
-			p.Log.Info("took up a pod", "pod", of, "uid", uid)
-			p.take(pod, pod.DeletionTimestamp != nil)
+			p.mu.Lock()
+			// Another pod that came to have the name meanwhile is the newer one. This one is gone by the next look.
+			if p.names[of] == "" {
+				p.Log.Info("took up a pod", "pod", of, "uid", uid)
+				p.takeLocked(pod, pod.DeletionTimestamp != nil)
+			}
+			p.mu.Unlock()
 		case err == nil, apierrors.IsNotFound(err):
 			p.Log.Info("removing what is left of a pod", "pod", of, "uid", uid)
 			p.discard(uid, of)
 		default:
+			failed = append(failed, err)
+		}
+	}
+	return errors.Join(failed...)
+}
+
+// missed has the pods removed that are gone from Kubernetes without anybody saying so. virtual-kubelet drops a
+// deletion that it learns of from a list and not from a watch, as after a restart of the API server.
+func (p *Provider) missed(ctx context.Context) error {
+	p.mu.Lock()
+	workers := slices.Collect(maps.Values(p.pods))
+	p.mu.Unlock()
+	var failed []error
+	for _, w := range workers {
+		w.mu.Lock()
+		removing := w.removing
+		w.mu.Unlock()
+		if removing || w.inKubernetes() != nil {
+			continue
+		}
+		of := nameOf(w.pod())
+		pod, err := p.Kube.CoreV1().Pods(of.Namespace).Get(ctx, of.Name, metav1.GetOptions{})
+		switch {
+		case err == nil && pod.UID != w.uid, apierrors.IsNotFound(err):
+			w.log.Info("the pod is gone from Kubernetes")
+			w.remove(nil)
+		case err != nil:
 			failed = append(failed, err)
 		}
 	}

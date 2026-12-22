@@ -194,7 +194,7 @@ func TestRun(t *testing.T) {
 	go func() {
 		ended <- Run(ctx, Config{
 			Virtax: control.Dial(), Kube: k, Cluster: "test", Architecture: modelpb.Architecture_ARCHITECTURE_X86_64,
-			Address: netip.MustParseAddr("127.0.0.1"), Listen: listen, Overcommit: 2,
+			Address: netip.MustParseAddr("127.0.0.1"), Listen: listen,
 			Domain: "cluster.local", DNS: netip.MustParseAddr("10.43.0.10"), ServiceCIDR: netip.MustParsePrefix("10.43.0.0/16"),
 			KubeCA: k.caPEM(), ClientCAFile: callers, Version: "v1.37.1+vxlet.test", Log: slog.New(slog.NewTextHandler(&log, nil)),
 		})

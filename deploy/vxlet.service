@@ -1,0 +1,25 @@
+# vxlet as a systemd service. deploy/README.md, step 6, puts the user's name in and
+# installs it. The pods go on when it stops, and the next start takes them up again.
+[Unit]
+Description=vxlet: Kubernetes pods as virtax machines
+Wants=network-online.target
+After=network-online.target
+# It ends when a part of it cannot go on, and is to come back however often that is.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=SSH_USER
+# VIRTAX_API, VIRTAX_API_KEY and KUBECONFIG. It holds the cluster's key: mode 600, and
+# outside every repository.
+EnvironmentFile=/etc/vxlet/env
+ExecStart=/usr/local/bin/vxlet up --cluster dev
+Restart=always
+RestartSec=2
+TimeoutStopSec=30
+NoNewPrivileges=yes
+ProtectSystem=full
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

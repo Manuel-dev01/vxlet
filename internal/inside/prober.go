@@ -494,6 +494,7 @@ func (p *Prober) probeExec(ctx context.Context, command []string, timeout time.D
 	for i, text := range command {
 		expanded[i] = mapping.Expand(text, func(name string) (string, bool) { value, ok := given[name]; return value, ok })
 	}
+	outer := ctx
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	result, err := p.config.Client.Exec(ctx, p.config.Machine, expanded, client.ExecOptions{
@@ -504,6 +505,13 @@ func (p *Prober) probeExec(ctx context.Context, command []string, timeout time.D
 	})
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		// The command may be slow, or the way to it. If the agent does not answer either, it is the way or the
+		// whole machine, and the container is not to blame: a cluster that stalls would have all of them killed.
+		call, cancel := context.WithTimeout(outer, answerMargin)
+		defer cancel()
+		if _, err := p.agent.Status(call, &agentv1.StatusRequest{}); err != nil {
+			return unanswered(err)
+		}
 		return failure(fmt.Sprintf("the command timed out after %s", timeout))
 	case err != nil:
 		return unanswered(err)

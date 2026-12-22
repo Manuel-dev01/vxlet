@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
@@ -20,7 +21,47 @@ const (
 	reasonLost         = "MachineLost"
 	reasonStopped      = "MachineStopped"
 	reasonRemoved      = "PodRemoved"
+	reasonExpired      = "DeadlineExceeded"
+
+	expiredMessage = "Pod was active on the node longer than the specified deadline"
 )
+
+// conditions are those of a status that vxlet sets, or else those of others, such as readiness gates.
+func conditions(status corev1.PodStatus, ours bool) []corev1.PodCondition {
+	var found []corev1.PodCondition
+	for _, c := range status.Conditions {
+		switch c.Type {
+		case corev1.PodScheduled, corev1.PodReadyToStartContainers, corev1.PodInitialized, corev1.ContainersReady, corev1.PodReady:
+			if ours {
+				found = append(found, c)
+			}
+		default:
+			if !ours {
+				found = append(found, c)
+			}
+		}
+	}
+	return found
+}
+
+// sameStatus says whether two statuses are the same in what vxlet sets.
+func sameStatus(a, b corev1.PodStatus) bool {
+	own := func(s corev1.PodStatus) corev1.PodStatus {
+		is := corev1.PodStatus{Phase: s.Phase, Reason: s.Reason, Message: s.Message, HostIP: s.HostIP, PodIP: s.PodIP, StartTime: s.StartTime}
+		for _, c := range conditions(s, true) {
+			is.Conditions = append(is.Conditions, corev1.PodCondition{Type: c.Type, Status: c.Status, Reason: c.Reason, Message: c.Message})
+		}
+		slices.SortFunc(is.Conditions, func(a, b corev1.PodCondition) int { return cmp.Compare(a.Type, b.Type) })
+		for _, c := range s.ContainerStatuses {
+			is.ContainerStatuses = append(is.ContainerStatuses, corev1.ContainerStatus{
+				Name: c.Name, State: c.State, LastTerminationState: c.LastTerminationState, Ready: c.Ready, RestartCount: c.RestartCount,
+				Image: c.Image, ImageID: c.ImageID, ContainerID: c.ContainerID, Started: c.Started,
+			})
+		}
+		return is
+	}
+	return equality.Semantic.DeepEqual(own(a), own(b))
+}
 
 // containerScheme is in front of the machine's id in a container's id.
 const containerScheme = "virtax://"
@@ -43,6 +84,8 @@ type sight struct {
 	// again says that the container has ended and will be started again, and why is why it was killed.
 	again bool
 	why   string
+	// expired says that the pod ran for longer than its activeDeadlineSeconds.
+	expired bool
 
 	started, ready bool
 	message        string // why it is not ready
@@ -168,6 +211,9 @@ func podStatus(pod *corev1.Pod, hostIP string, now metav1.Time, seen sight) core
 		if status.Phase == "" {
 			status.Phase = corev1.PodPending
 		}
+	}
+	if seen.expired {
+		status.Phase, status.Reason, status.Message = corev1.PodFailed, reasonExpired, seen.why
 	}
 	status.ContainerStatuses = []corev1.ContainerStatus{container}
 

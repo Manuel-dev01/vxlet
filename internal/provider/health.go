@@ -40,6 +40,7 @@ const (
 type halt struct {
 	since  time.Time
 	hook   chan struct{} // closed when the preStop hook has ended; nil without one
+	cancel func()        // ends the hook
 	least  time.Time     // until when the container may take after its hook, whatever the grace
 	asked  bool          // the machine was asked to stop
 	forced time.Time     // when it was last forced to
@@ -162,16 +163,18 @@ func (w *worker) failure() *inside.Failed {
 	return w.failed
 }
 
-// hook runs a hook of the container in the background, and wakes the worker when it has ended.
+// hook runs a hook of the container in the background, and wakes the worker when it has ended. It gives what
+// ends it early.
 func (w *worker) hook(
 	pod *corev1.Pod, machine *clusterpb.Placed, handler *corev1.LifecycleHandler, atMost time.Duration, ended func(error),
-) {
+) (cancel func()) {
 	ctx, cancel := context.WithTimeout(w.p.ctx, atMost)
 	go func() {
 		defer w.wake()
 		defer cancel()
 		ended(inside.Hook(ctx, w.p.Virtax, machine.GetId(), &pod.Spec.Containers[0], handler, execOptions(machine)))
 	}()
+	return cancel
 }
 
 // postStart runs the container's postStart hook. As in the kubelet, the container has not started before
@@ -232,7 +235,7 @@ func (w *worker) stop(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 		if grace > 0 && runs && pod.Spec.Containers[0].Lifecycle != nil && pod.Spec.Containers[0].Lifecycle.PreStop != nil {
 			ended := make(chan struct{})
 			h.hook = ended
-			w.hook(pod, machine, pod.Spec.Containers[0].Lifecycle.PreStop, grace, func(err error) {
+			h.cancel = w.hook(pod, machine, pod.Spec.Containers[0].Lifecycle.PreStop, grace, func(err error) {
 				if err != nil {
 					w.event(corev1.EventTypeWarning, eventPreStop, "PreStopHook failed: %v", err)
 				}
@@ -246,7 +249,11 @@ func (w *worker) stop(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 		case <-h.hook:
 			h.hook, h.least = nil, now.Add(leastGrace)
 		default:
-			return max(until.Sub(now), firstRetry), nil // the hook ends when the grace does
+			if left := until.Sub(now); left > 0 {
+				return left, nil
+			}
+			h.cancel() // the grace can be shorter by now than when the hook began
+			h.hook, h.least = nil, now.Add(leastGrace)
 		}
 	}
 	if grace > 0 && h.least.After(until) {
@@ -311,7 +318,7 @@ func (w *worker) startAgain(ctx context.Context, pod *corev1.Pod, machine *clust
 		return 0, fmt.Errorf("start the machine again: %w", err)
 	}
 	// Should the cluster call this start off, the next try waits its turn.
-	w.ended, w.halt, w.kill = time.Time{}, halt{}, nil
+	w.down, w.ended, w.halt, w.kill = false, time.Time{}, halt{}, nil
 	return idle, nil // an event comes when it runs
 }
 
@@ -333,8 +340,10 @@ func (w *worker) ailing(
 		}
 		if unanswered == nil {
 			started, ready, _ := w.prober.Result()
+			postStart := w.started // it has run, and does not run twice
 			w.log.Info("the agent answers again, and the container is probed anew", "probe", failed.Probe)
 			w.stopProber()
+			w.started = postStart
 			w.resume = &inside.Resume{Started: started, Ready: ready}
 			return false, 0, nil
 		}
