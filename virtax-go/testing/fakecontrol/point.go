@@ -25,9 +25,16 @@ type point struct {
 	// inside is not in the answers, as in the TypeScript fake, although the message has a field for it.
 	// Unverified until S3.
 	inside   *modelpb.Inside
-	on       string         // the worker it was captured on
-	captured bool           // memory is taken
-	memory   map[string]any // what each guest service held, by service
+	on       string          // the worker it was captured on
+	captured bool            // memory is taken
+	memory   map[string]held // of each guest service, by its name
+}
+
+// held is what a guest service had at a capture. The configuration is the one it was last given, which
+// is not always what the machine's services say by then.
+type held struct {
+	config string
+	memory any
 }
 
 func (c *Control) point(id string) (*point, error) {

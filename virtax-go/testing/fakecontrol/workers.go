@@ -111,8 +111,8 @@ func (c *Control) given(w *worker) uint64 {
 	return sum
 }
 
-// lacks says why a worker cannot give more memory to a machine with cpus processors, and "" when it can. Only
-// "is full" is a word of the docs.
+// lacks says why a worker cannot give more memory to a machine with cpus processors, and "" when it
+// can. Only "is full" is a word of the docs.
 func (c *Control) lacks(w *worker, cpus uint32, more uint64) string {
 	switch {
 	case w.dead:
