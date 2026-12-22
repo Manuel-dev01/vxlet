@@ -1,0 +1,351 @@
+// Package provider runs Kubernetes pods as virtax machines, behind virtual-kubelet's pod controller.
+//
+// Each pod has a worker, a goroutine that takes one step at a time towards what the pod is to be. A step
+// is worked out from what exists, found by label, and never from what the provider remembers having done.
+// So a step can be taken twice, and a controller that was killed goes on where the last one stopped.
+package provider
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/virtual-kubelet/virtual-kubelet/errdefs"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
+	corev1listers "k8s.io/client-go/listers/core/v1"
+
+	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
+	"github.com/Manuel-dev01/vxlet/internal/mapping"
+	"github.com/Manuel-dev01/vxlet/internal/state"
+	"github.com/Manuel-dev01/vxlet/virtax-go/client"
+	clusterapi "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/cluster"
+	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
+)
+
+const (
+	// resyncEvery is how often everything is looked at, in case an event was missed.
+	resyncEvery = 5 * time.Minute
+	// createsAtOnce bounds the pods that are being made at one time.
+	createsAtOnce = 32
+)
+
+// Config is what a Provider works with.
+type Config struct {
+	Virtax  *client.Client
+	Kube    kubernetes.Interface
+	Cluster mapping.Cluster
+
+	Pods       corev1listers.PodLister
+	ConfigMaps corev1listers.ConfigMapLister
+	Secrets    corev1listers.SecretLister
+	Services   corev1listers.ServiceLister
+
+	// Image gives the ready disk of the image of a pod's container. An error of it that is a *Waiting says
+	// what the container waits for.
+	Image func(ctx context.Context, pod *corev1.Pod, container *corev1.Container) (*modelpb.Disk, error)
+	// Table is the newest Service table, with no token, and nil while there is none. A pod is not ready before
+	// it has it. Call Wake when there is a newer one. Without Table no pod gets one.
+	Table func() *agentv1.ServiceTable
+	// Probe starts the probes of a container that runs. Without it a container that runs is ready.
+	Probe func(ctx context.Context, machine string, pod *corev1.Pod, changed func()) Probes
+
+	Log *slog.Logger
+}
+
+// Probes are the probes of one run of a container. They end with the context they were started with.
+type Probes interface {
+	// Result is what they say now. The message is why it is not ready.
+	Result() (started, ready bool, message string)
+}
+
+// Provider is virtual-kubelet's PodLifecycleHandler and PodNotifier.
+type Provider struct {
+	Config
+	ctx      context.Context // ends the workers
+	stores   stores
+	creating chan struct{}
+
+	mu       sync.Mutex
+	pods     map[types.UID]*worker
+	names    map[types.NamespacedName]types.UID // the newest pod of each name
+	machines map[string]*worker                 // by virtax's id
+	notify   func(*corev1.Pod)
+}
+
+// New makes a Provider, whose workers end with ctx. It does nothing until Run is called or it gets a pod.
+func New(ctx context.Context, config Config) *Provider {
+	if config.Log == nil {
+		config.Log = slog.New(slog.DiscardHandler)
+	}
+	return &Provider{
+		Config: config, ctx: ctx, creating: make(chan struct{}, createsAtOnce),
+		pods: map[types.UID]*worker{}, names: map[types.NamespacedName]types.UID{}, machines: map[string]*worker{},
+	}
+}
+
+// Run follows the cluster until ctx ends. It returns early only when following cannot go on, as when the
+// key is not accepted.
+func (p *Provider) Run(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	look := make(chan struct{}, 1)
+	again := func() {
+		select {
+		case look <- struct{}{}:
+		default:
+		}
+	}
+	go func() {
+		timer := time.NewTicker(resyncEvery)
+		defer timer.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+			case <-look:
+			}
+			p.Wake()
+			if err := p.adopt(ctx); err != nil && ctx.Err() == nil {
+				p.Log.Warn("could not look for the pods that are there", "error", err)
+			}
+		}
+	}()
+	return p.Virtax.Follow(ctx, client.Handler{
+		Resync: func(context.Context) { again() },
+		Event:  func(_ context.Context, event *clusterapi.Event) { p.event(event) },
+		Broke:  func(err error) { p.Log.Info("the event stream broke", "error", err) },
+	})
+}
+
+// event wakes the worker of the machine that an event is about.
+func (p *Provider) event(event *clusterapi.Event) {
+	var machine string
+	switch what := event.GetWhat().(type) {
+	case *clusterapi.Event_MachinePhase:
+		machine = what.MachinePhase.GetMachine()
+	case *clusterapi.Event_MachineRemoved:
+		machine = what.MachineRemoved.GetMachine()
+	case *clusterapi.Event_MachineMoved:
+		machine = what.MachineMoved.GetMachine()
+	case *clusterapi.Event_MachineCalledOff:
+		machine = what.MachineCalledOff.GetMachine()
+	default:
+		return
+	}
+	p.mu.Lock()
+	w := p.machines[machine]
+	p.mu.Unlock()
+	if w != nil {
+		w.wake()
+	}
+}
+
+// Wake has every pod looked at.
+func (p *Provider) Wake() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, w := range p.pods {
+		w.wake()
+	}
+}
+
+func nameOf(pod metav1.Object) types.NamespacedName {
+	return types.NamespacedName{Namespace: pod.GetNamespace(), Name: pod.GetName()}
+}
+
+// take gives a pod to its worker, which it starts when there is none. With remove the pod is on its way
+// out.
+func (p *Provider) take(pod *corev1.Pod, remove bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	w := p.pods[pod.UID]
+	start := w == nil
+	if start {
+		w = newWorker(p, pod)
+		p.pods[pod.UID] = w
+	} else {
+		w.update(pod)
+	}
+	if remove {
+		w.remove(pod.DeletionGracePeriodSeconds)
+	}
+	if start { // now that it cannot take a pod that is to go for a new one
+		go w.run(p.ctx)
+	}
+	// The pod of this name before it is gone from Kubernetes, and its machine may not be yet. Nobody will ask
+	// for that again, since virtual-kubelet knows pods by name.
+	if before := p.pods[p.names[nameOf(pod)]]; before != nil && before != w {
+		before.remove(nil)
+	}
+	p.names[nameOf(pod)] = pod.UID
+}
+
+// forget is for a worker that has nothing left to do.
+func (p *Provider) forget(w *worker) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	pod := w.pod()
+	delete(p.pods, pod.UID)
+	if p.names[nameOf(pod)] == pod.UID {
+		delete(p.names, nameOf(pod))
+	}
+	for id, of := range p.machines {
+		if of == w {
+			delete(p.machines, id)
+		}
+	}
+}
+
+// find is the worker of the newest pod of a name, if it is the one that Kubernetes has now. A pod can be
+// replaced by another of its name, as a StatefulSet does, and virtual-kubelet would then take the old one
+// for it and never create the new one.
+func (p *Provider) find(name types.NamespacedName) *worker {
+	p.mu.Lock()
+	w := p.pods[p.names[name]]
+	p.mu.Unlock()
+	if w == nil {
+		return nil
+	}
+	if now, err := p.Pods.Pods(name.Namespace).Get(name.Name); err == nil && now.UID != w.uid {
+		return nil
+	}
+	return w
+}
+
+// CreatePod gives the pod to a worker and returns at once. What goes wrong shows in the pod's status: an
+// error here would make virtual-kubelet call a pod that is never restarted Failed for good.
+func (p *Provider) CreatePod(_ context.Context, pod *corev1.Pod) error {
+	p.take(pod, false)
+	return nil
+}
+
+// UpdatePod takes what changed in the pod. It also gets pods that the provider took up by itself.
+func (p *Provider) UpdatePod(_ context.Context, pod *corev1.Pod) error {
+	p.take(pod, false)
+	return nil
+}
+
+// DeletePod has the pod's worker stop and remove its machine.
+func (p *Provider) DeletePod(_ context.Context, pod *corev1.Pod) error {
+	p.take(pod, true)
+	return nil
+}
+
+func (p *Provider) GetPod(_ context.Context, namespace, name string) (*corev1.Pod, error) {
+	w := p.find(types.NamespacedName{Namespace: namespace, Name: name})
+	if w == nil {
+		return nil, errdefs.NotFoundf("pod %s/%s is not here", namespace, name)
+	}
+	return w.pod(), nil
+}
+
+func (p *Provider) GetPodStatus(ctx context.Context, namespace, name string) (*corev1.PodStatus, error) {
+	pod, err := p.GetPod(ctx, namespace, name)
+	if err != nil {
+		return nil, err
+	}
+	return &pod.Status, nil
+}
+
+func (p *Provider) GetPods(context.Context) ([]*corev1.Pod, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	pods := make([]*corev1.Pod, 0, len(p.names))
+	for _, uid := range p.names {
+		pods = append(pods, p.pods[uid].pod())
+	}
+	return pods, nil
+}
+
+// NotifyPods says where changes of a pod's status go.
+func (p *Provider) NotifyPods(_ context.Context, notify func(*corev1.Pod)) {
+	p.mu.Lock()
+	p.notify = notify
+	p.mu.Unlock()
+	p.Wake() // those that had something to say before
+}
+
+// Machine is the id of the machine that a pod runs in.
+func (p *Provider) Machine(namespace, name string) (string, error) {
+	w := p.find(types.NamespacedName{Namespace: namespace, Name: name})
+	if w == nil {
+		return "", errdefs.NotFoundf("pod %s/%s is not here", namespace, name)
+	}
+	if id := w.machineID(); id != "" {
+		return id, nil
+	}
+	return "", errdefs.NotFoundf("pod %s/%s has no machine yet", namespace, name)
+}
+
+// tell passes a pod's status on. It says whether someone took it.
+func (p *Provider) tell(pod *corev1.Pod) bool {
+	p.mu.Lock()
+	notify, newest := p.notify, p.names[nameOf(pod)]
+	p.mu.Unlock()
+	if notify == nil {
+		return false
+	}
+	if newest == pod.UID { // virtual-kubelet would take it for the status of the pod that has the name now
+		notify(pod)
+	}
+	return true
+}
+
+// adopt takes up the pods that have something in the cluster and no worker: all of them after a restart.
+// virtual-kubelet does not hand over a pod that has ended, and one can be deleted while no controller runs.
+// A pod that Kubernetes does not have any more is removed.
+func (p *Provider) adopt(ctx context.Context) error {
+	owners, err := p.owners(ctx)
+	if err != nil {
+		return err
+	}
+	var failed []error
+	for uid, of := range owners {
+		p.mu.Lock()
+		known := p.pods[uid] != nil
+		p.mu.Unlock()
+		if known {
+			continue
+		}
+		// From the API server itself: a cache that lags must not cost a pod its machine.
+		pod, err := p.Kube.CoreV1().Pods(of.Namespace).Get(ctx, of.Name, metav1.GetOptions{})
+		switch {
+		case err == nil && pod.UID == uid:
+			p.Log.Info("took up a pod", "pod", of, "uid", uid)
+			p.take(pod, pod.DeletionTimestamp != nil)
+		case err == nil, apierrors.IsNotFound(err):
+			p.Log.Info("removing what is left of a pod", "pod", of, "uid", uid)
+			p.discard(uid, of)
+		default:
+			failed = append(failed, err)
+		}
+	}
+	return errors.Join(failed...)
+}
+
+// discard removes what is left of a pod that is gone. Its name may be another pod's by now, so it is not
+// put under it.
+func (p *Provider) discard(uid types.UID, of types.NamespacedName) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.pods[uid] != nil {
+		return
+	}
+	w := newWorker(p, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: of.Namespace, Name: of.Name, UID: uid}})
+	now := int64(0)
+	w.remove(&now)
+	p.pods[uid] = w
+	go w.run(p.ctx)
+}
+
+// labels marks what belongs to one pod.
+func (p *Provider) labels(uid types.UID) map[string]string {
+	return map[string]string{state.LabelCluster: p.Cluster.Name, state.LabelPodUID: string(uid)}
+}

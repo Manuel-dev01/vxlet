@@ -10,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
+	"github.com/Manuel-dev01/vxlet/internal/state"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 )
 
@@ -283,6 +284,23 @@ func (b *builder) projectedFiles(volume *corev1.Volume) ([]content, error) {
 		}
 	}
 	return files, nil
+}
+
+// Tokens are the service-account tokens a pod's own store needs, as in its Plan. Renewing them takes
+// nothing else of the plan.
+func Tokens(pod *corev1.Pod) []Token {
+	b := &builder{pod: pod, stores: map[string]*Store{}, plan: &Plan{PodStore: state.StoreName(string(pod.UID))}}
+	for _, volume := range pod.Spec.Volumes {
+		if volume.Projected == nil {
+			continue
+		}
+		for _, source := range volume.Projected.Sources {
+			if source.ServiceAccountToken != nil {
+				b.tokenFile(volume.Name, source.ServiceAccountToken, 0)
+			}
+		}
+	}
+	return b.plan.Tokens
 }
 
 // tokenFile asks for a service-account token. Only the API server can give it, so its entry stays

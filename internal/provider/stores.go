@@ -1,0 +1,258 @@
+package provider
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"maps"
+	"slices"
+	"sync"
+	"time"
+
+	authv1 "k8s.io/api/authentication/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/Manuel-dev01/vxlet/internal/mapping"
+	"github.com/Manuel-dev01/vxlet/internal/state"
+	"github.com/Manuel-dev01/vxlet/virtax-go/client"
+	diskpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/disk"
+	machinepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/machine"
+	secretpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/secret"
+	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
+)
+
+// stores remembers the secret stores of Secrets and ConfigMaps, which pods share, by name.
+type stores struct {
+	mu    sync.Mutex
+	known map[string]*store
+}
+
+type store struct {
+	mu  sync.Mutex // held while the cluster is asked, so that a store is made once
+	id  string
+	sum [sha256.Size]byte // of what is in it, when this controller put it there
+}
+
+// get gives the entry of a store. Without make it gives nil for one that is not known.
+func (s *stores) get(name string, make bool) *store {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.known == nil {
+		s.known = map[string]*store{}
+	}
+	if s.known[name] == nil && make {
+		s.known[name] = &store{}
+	}
+	return s.known[name]
+}
+
+// forget is for a store that is not there after all.
+func (s *stores) forget(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.known, name)
+}
+
+func sum(data map[string][]byte) [sha256.Size]byte {
+	h := sha256.New()
+	for _, key := range slices.Sorted(maps.Keys(data)) {
+		fmt.Fprintf(h, "%d %s %d ", len(key), key, len(data[key]))
+		h.Write(data[key])
+	}
+	return [sha256.Size]byte(h.Sum(nil))
+}
+
+// sharedStore makes the store of a Secret or ConfigMap, or brings it up to date, and gives its id.
+func (p *Provider) sharedStore(ctx context.Context, want mapping.Store) (string, error) {
+	entry := p.stores.get(want.Name, true)
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	now := sum(want.Data)
+	if entry.id != "" && entry.sum == now {
+		return entry.id, nil
+	}
+	id, err := p.fill(ctx, want)
+	if err != nil {
+		return "", err
+	}
+	entry.id, entry.sum = id, now
+	return id, nil
+}
+
+// fill puts data in a store, which it makes when there is none.
+func (p *Provider) fill(ctx context.Context, want mapping.Store) (string, error) {
+	list, err := p.Virtax.Secret.ListStores(ctx, &secretpb.ListStoresRequest{
+		Matching: &modelpb.Matching{Name: &want.Name, Labels: want.Labels},
+	})
+	if err != nil {
+		return "", err
+	}
+	var id string
+	if there := list.GetStores(); len(there) > 0 {
+		id = there[0].GetId()
+	} else {
+		made, err := p.Virtax.Secret.CreateStore(ctx, &secretpb.CreateStoreRequest{
+			Described: &modelpb.Described{Name: &want.Name, Labels: &modelpb.Labels{Labels: want.Labels}},
+		})
+		if err != nil {
+			return "", err
+		}
+		id = made.GetId()
+	}
+	_, err = p.Virtax.Secret.SetAll(ctx, &secretpb.SetAllRequest{Store: id, Secrets: want.Data})
+	if !client.Is(err, "secret-in-use") {
+		return id, err
+	}
+	// A key is gone that a pod still has as a variable or a file. It stays for that pod, as a variable does in
+	// Kubernetes, and must not keep the others from changing.
+	for name, value := range want.Data {
+		ref := &modelpb.SecretRef{Store: id, Name: name}
+		if _, err := p.Virtax.Secret.Set(ctx, &secretpb.SetRequest{Secret: ref, Value: value}); err != nil {
+			return "", err
+		}
+	}
+	return id, nil
+}
+
+// SecretChanged brings the files that pods have of a Secret up to date. A Secret that no pod uses has no
+// store, and is left alone.
+func (p *Provider) SecretChanged(ctx context.Context, secret *corev1.Secret) error {
+	return p.changed(ctx, mapping.SecretStore(p.Cluster.Name, secret))
+}
+
+// ConfigMapChanged is SecretChanged for a ConfigMap.
+func (p *Provider) ConfigMapChanged(ctx context.Context, configMap *corev1.ConfigMap) error {
+	return p.changed(ctx, mapping.ConfigMapStore(p.Cluster.Name, configMap))
+}
+
+func (p *Provider) changed(ctx context.Context, want mapping.Store) error {
+	if p.stores.get(want.Name, false) == nil {
+		return nil
+	}
+	_, err := p.sharedStore(ctx, want)
+	return err
+}
+
+// token asks the API server for a service-account token that is good for as long as its pod is there.
+func (p *Provider) token(ctx context.Context, pod *corev1.Pod, token mapping.Token) ([]byte, error) {
+	account := pod.Spec.ServiceAccountName
+	if account == "" {
+		account = "default"
+	}
+	request := &authv1.TokenRequest{Spec: authv1.TokenRequestSpec{
+		ExpirationSeconds: &token.ExpirationSeconds,
+		BoundObjectRef:    &authv1.BoundObjectReference{Kind: "Pod", APIVersion: "v1", Name: pod.Name, UID: pod.UID},
+	}}
+	if token.Audience != "" {
+		request.Spec.Audiences = []string{token.Audience}
+	}
+	answer, err := p.Kube.CoreV1().ServiceAccounts(pod.Namespace).CreateToken(ctx, account, request, metav1.CreateOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("the token of the service account %s: %w", account, err)
+	}
+	return []byte(answer.Status.Token), nil
+}
+
+// renewal is when tokens made now are made anew: when a fifth of their life is left, as the kubelet does.
+func renewal(tokens []mapping.Token, now time.Time) time.Time {
+	next := now.Add(24 * time.Hour)
+	for _, token := range tokens {
+		if at := now.Add(time.Duration(token.ExpirationSeconds) * time.Second * 4 / 5); at.Before(next) {
+			next = at
+		}
+	}
+	return next
+}
+
+// renewTokens puts new tokens in the pod's own store.
+func (p *Provider) renewTokens(ctx context.Context, pod *corev1.Pod, tokens []mapping.Token) error {
+	name := state.StoreName(string(pod.UID))
+	list, err := p.Virtax.Secret.ListStores(ctx, &secretpb.ListStoresRequest{
+		Matching: &modelpb.Matching{Name: &name, Labels: p.labels(pod.UID)},
+	})
+	if err != nil {
+		return err
+	}
+	for _, own := range list.GetStores() {
+		for _, token := range tokens {
+			value, err := p.token(ctx, pod, token)
+			if err != nil {
+				return err
+			}
+			ref := &modelpb.SecretRef{Store: own.GetId(), Name: token.Entry}
+			if _, err := p.Virtax.Secret.Set(ctx, &secretpb.SetRequest{Secret: ref, Value: value}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// owners are the pods that something in the cluster belongs to. On the way it takes up the stores that are
+// shared, so that their files go on being kept up to date.
+func (p *Provider) owners(ctx context.Context) (map[types.UID]types.NamespacedName, error) {
+	owners := map[types.UID]types.NamespacedName{}
+	note := func(labels map[string]string) {
+		if uid := labels[state.LabelPodUID]; uid != "" && labels[state.LabelCluster] == p.Cluster.Name {
+			owners[types.UID(uid)] = types.NamespacedName{Namespace: labels[state.LabelNamespace], Name: labels[state.LabelPod]}
+		}
+	}
+	matching := func(role state.Role) *modelpb.Matching {
+		return &modelpb.Matching{Labels: state.ForCluster(p.Cluster.Name, role)}
+	}
+	machines, err := p.Virtax.Machine.List(ctx, &machinepb.ListRequest{Matching: matching(state.RolePod)})
+	if err != nil {
+		return nil, err
+	}
+	for _, machine := range machines.GetMachines() {
+		note(machine.GetLabels())
+	}
+	disks, err := p.Virtax.Disk.List(ctx, &diskpb.ListRequest{Matching: matching(state.RolePod)})
+	if err != nil {
+		return nil, err
+	}
+	for _, disk := range disks.GetDisks() {
+		note(disk.GetLabels())
+	}
+	list, err := p.Virtax.Secret.ListStores(ctx, &secretpb.ListStoresRequest{Matching: matching(state.RoleSecret)})
+	if err != nil {
+		return nil, err
+	}
+	for _, one := range list.GetStores() {
+		note(one.GetLabels())
+		if one.GetLabels()[state.LabelObject] != "" {
+			p.stores.get(one.GetName(), true)
+		}
+	}
+	return owners, nil
+}
+
+// leftovers removes what a pod had besides its machine: its root disk and its own store.
+func (p *Provider) leftovers(ctx context.Context, uid types.UID) error {
+	labels := p.labels(uid)
+	labels[state.LabelRole] = string(state.RolePod) // never a volume
+	disks, err := p.Virtax.Disk.List(ctx, &diskpb.ListRequest{Matching: &modelpb.Matching{Labels: labels}})
+	if err != nil {
+		return err
+	}
+	for _, disk := range disks.GetDisks() {
+		_, err := p.Virtax.Disk.Remove(ctx, &diskpb.RemoveRequest{Disk: disk.GetId()})
+		if err != nil && !client.Is(err, "no-such-disk") {
+			return fmt.Errorf("remove the disk %s: %w", disk.GetName(), err)
+		}
+	}
+	labels[state.LabelRole] = string(state.RoleSecret)
+	list, err := p.Virtax.Secret.ListStores(ctx, &secretpb.ListStoresRequest{Matching: &modelpb.Matching{Labels: labels}})
+	if err != nil {
+		return err
+	}
+	for _, own := range list.GetStores() {
+		_, err := p.Virtax.Secret.RemoveStore(ctx, &secretpb.RemoveStoreRequest{Store: own.GetId()})
+		if err != nil && !client.Is(err, "no-such-store") {
+			return fmt.Errorf("remove the store %s: %w", own.GetName(), err)
+		}
+	}
+	return nil
+}

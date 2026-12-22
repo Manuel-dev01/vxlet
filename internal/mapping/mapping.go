@@ -384,25 +384,38 @@ func appendNew(list []string, more ...string) []string {
 	return list
 }
 
-// objectStore is the name of the store of a Secret or ConfigMap, which the plan then lists.
-func (b *builder) objectStore(kind, name, uid string, data map[string][]byte) string {
-	store := state.StoreName(uid)
-	if b.stores[store] == nil {
-		b.stores[store] = &Store{
-			Name:   store,
-			Labels: state.ForObject(b.in.Cluster.Name, b.pod.Namespace, kind, name),
-			Data:   data,
-		}
+// SecretStore is the store of a Secret, which every pod that names it shares.
+func SecretStore(cluster string, secret *corev1.Secret) Store {
+	return Store{
+		Name:   state.StoreName(string(secret.UID)),
+		Labels: state.ForObject(cluster, secret.Namespace, "Secret", secret.Name),
+		Data:   secret.Data,
 	}
-	return store
+}
+
+// ConfigMapStore is the store of a ConfigMap.
+func ConfigMapStore(cluster string, configMap *corev1.ConfigMap) Store {
+	return Store{
+		Name:   state.StoreName(string(configMap.UID)),
+		Labels: state.ForObject(cluster, configMap.Namespace, "ConfigMap", configMap.Name),
+		Data:   configMapData(configMap),
+	}
+}
+
+// add lists a store in the plan, and gives its name.
+func (b *builder) add(store Store) string {
+	if b.stores[store.Name] == nil {
+		b.stores[store.Name] = &store
+	}
+	return store.Name
 }
 
 func (b *builder) secretStore(secret *corev1.Secret) string {
-	return b.objectStore("Secret", secret.Name, string(secret.UID), secret.Data)
+	return b.add(SecretStore(b.in.Cluster.Name, secret))
 }
 
 func (b *builder) configMapStore(configMap *corev1.ConfigMap) string {
-	return b.objectStore("ConfigMap", configMap.Name, string(configMap.UID), configMapData(configMap))
+	return b.add(ConfigMapStore(b.in.Cluster.Name, configMap))
 }
 
 func configMapData(configMap *corev1.ConfigMap) map[string][]byte {

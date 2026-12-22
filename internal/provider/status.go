@@ -1,0 +1,201 @@
+package provider
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
+	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
+)
+
+// Reasons that a container waits or has ended, where Kubernetes has a word of its own the kubelet's.
+const (
+	reasonCreating     = "ContainerCreating"
+	reasonCreateFailed = "CreateContainerError"
+	reasonLost         = "MachineLost"
+	reasonStopped      = "MachineStopped"
+	reasonRemoved      = "PodRemoved"
+)
+
+// containerScheme is in front of the machine's id in a container's id.
+const containerScheme = "virtax://"
+
+// Waiting is an error that says what a container waits for. Reason and Message go into its status.
+type Waiting struct{ Reason, Message string }
+
+func (w *Waiting) Error() string { return w.Reason + ": " + w.Message }
+
+// sight is what there is to say of a pod.
+type sight struct {
+	// machine is nil while there is none.
+	machine *clusterpb.Placed
+	// waiting is why there is none yet, or why it does not start.
+	waiting *Waiting
+	// gone says that there is no machine any more. machine is then as last seen, when it was seen.
+	gone, removing bool
+
+	started, ready bool
+	message        string // why it is not ready
+	restarts       int32
+}
+
+// ended says how the main command ended for good, or nil when it has not.
+func (s sight) ended() *corev1.ContainerStateTerminated {
+	m := s.machine
+	if m == nil && s.removing {
+		return &corev1.ContainerStateTerminated{Reason: reasonRemoved, Message: "the pod was deleted before it ran"}
+	}
+	if m == nil && s.gone {
+		return &corev1.ContainerStateTerminated{ExitCode: 137, Reason: reasonLost, Message: "the machine is not there any more"}
+	}
+	if m == nil || !s.gone && (m.GetPhase() != modelpb.Phase_PHASE_STOPPED || m.GetWanted() != modelpb.Phase_PHASE_STOPPED) {
+		return nil
+	}
+	end := &corev1.ContainerStateTerminated{ContainerID: containerScheme + m.GetId()}
+	switch how := m.GetEnded().(type) {
+	case *clusterpb.Placed_Code:
+		end.ExitCode, end.Reason = how.Code, "Completed"
+		if how.Code != 0 {
+			end.Reason = "Error"
+		}
+	case *clusterpb.Placed_Signal:
+		end.Signal, end.Reason = signalNumber(how.Signal), "Error"
+		end.ExitCode, end.Message = 128+end.Signal, "ended by the signal "+how.Signal
+	default:
+		if s.waiting != nil {
+			return nil // it never ran, and will be started again
+		}
+		end.ExitCode, end.Reason, end.Message = 137, reasonStopped, "the machine was stopped"
+		if s.removing {
+			end.Reason = "Error"
+		}
+	}
+	return end
+}
+
+// podStatus is the pod's status by what is seen. What only time tells, such as since when a condition
+// holds, comes from the status before.
+func podStatus(pod *corev1.Pod, hostIP string, now metav1.Time, seen sight) corev1.PodStatus {
+	status := *pod.Status.DeepCopy() // the API server's own fields, such as the QoS class, stay
+	spec := &pod.Spec.Containers[0]
+	var before corev1.ContainerStatus
+	if len(status.ContainerStatuses) > 0 {
+		before = status.ContainerStatuses[0]
+	}
+	if status.StartTime == nil {
+		status.StartTime = &now
+	}
+	status.Reason, status.Message = "", ""
+	status.HostIP, status.HostIPs = hostIP, []corev1.HostIP{{IP: hostIP}}
+
+	container := corev1.ContainerStatus{
+		Name: spec.Name, Image: spec.Image, ImageID: before.ImageID, ContainerID: before.ContainerID,
+		RestartCount: max(before.RestartCount, seen.restarts), LastTerminationState: before.LastTerminationState,
+	}
+	if m := seen.machine; m != nil {
+		container.ContainerID = containerScheme + m.GetId()
+		if address := addressOf(m); address != "" {
+			status.PodIP, status.PodIPs = address, []corev1.PodIP{{IP: address}}
+		}
+	}
+
+	ran := before.State.Running != nil
+	switch end := seen.ended(); {
+	case end != nil:
+		if done := before.State.Terminated; done != nil {
+			end = done // it was told already
+		} else {
+			end.StartedAt, end.FinishedAt = *status.StartTime, now
+			if ran {
+				end.StartedAt = before.State.Running.StartedAt
+			}
+		}
+		container.State.Terminated = end
+		status.Phase = corev1.PodFailed
+		if end.ExitCode == 0 && end.Reason == "Completed" {
+			status.Phase = corev1.PodSucceeded
+		} else if end.Reason != "Error" {
+			status.Reason, status.Message = end.Reason, end.Message
+		}
+	case seen.machine != nil && seen.machine.GetPhase() != modelpb.Phase_PHASE_STOPPED:
+		running := before.State.Running
+		if running == nil {
+			running = &corev1.ContainerStateRunning{StartedAt: now}
+		}
+		container.State.Running = running
+		container.Started = &seen.started
+		container.Ready = seen.ready
+		status.Phase = corev1.PodRunning
+	default:
+		waiting := &corev1.ContainerStateWaiting{Reason: reasonCreating}
+		if seen.waiting != nil {
+			waiting.Reason, waiting.Message = seen.waiting.Reason, seen.waiting.Message
+		} else if why := seen.machine.GetWaiting(); why != "" {
+			waiting.Message = why
+		}
+		container.State.Waiting = waiting
+		if status.Phase == "" {
+			status.Phase = corev1.PodPending
+		}
+	}
+	status.ContainerStatuses = []corev1.ContainerStatus{container}
+
+	set := func(kind corev1.PodConditionType, is bool, reason, message string) {
+		want := corev1.PodCondition{Type: kind, Status: corev1.ConditionFalse, Reason: reason, Message: message,
+			ObservedGeneration: pod.Generation, LastTransitionTime: now}
+		if is {
+			want.Status, want.Reason, want.Message = corev1.ConditionTrue, "", ""
+		}
+		i := slices.IndexFunc(status.Conditions, func(c corev1.PodCondition) bool { return c.Type == kind })
+		if i < 0 {
+			status.Conditions = append(status.Conditions, want)
+			return
+		}
+		if old := status.Conditions[i]; old.Status == want.Status {
+			want.LastTransitionTime = old.LastTransitionTime
+		}
+		status.Conditions[i] = want
+	}
+	reason, message := "ContainersNotReady", fmt.Sprintf("containers with unready status: [%s]", spec.Name)
+	if seen.message != "" {
+		message += ": " + seen.message
+	}
+	if status.Phase == corev1.PodSucceeded {
+		reason, message = "PodCompleted", ""
+	}
+	set(corev1.PodScheduled, true, "", "")
+	set(corev1.PodReadyToStartContainers, container.State.Running != nil, "", "")
+	set(corev1.PodInitialized, true, "", "")
+	set(corev1.ContainersReady, container.Ready, reason, message)
+
+	ready := container.Ready
+	for _, gate := range pod.Spec.ReadinessGates {
+		i := slices.IndexFunc(status.Conditions, func(c corev1.PodCondition) bool { return c.Type == gate.ConditionType })
+		if ready && (i < 0 || status.Conditions[i].Status != corev1.ConditionTrue) {
+			ready, reason, message = false, "ReadinessGatesNotReady", fmt.Sprintf("the readiness gate %q is not true", gate.ConditionType)
+		}
+	}
+	set(corev1.PodReady, ready, reason, message)
+	return status
+}
+
+// addressOf is the address of a machine's net.
+func addressOf(machine *clusterpb.Placed) string {
+	for _, device := range machine.GetShape().GetDevices() {
+		if net := device.GetNet(); net != nil {
+			return net.GetAddress()
+		}
+	}
+	return ""
+}
+
+// signalNumber is the number Linux has for a signal, and 0 for one it does not name so. Whether virtax says
+// KILL or SIGKILL is unverified until S3.
+func signalNumber(name string) int32 {
+	return map[string]int32{"HUP": 1, "INT": 2, "QUIT": 3, "ILL": 4, "TRAP": 5, "ABRT": 6, "BUS": 7, "FPE": 8, "KILL": 9,
+		"USR1": 10, "SEGV": 11, "USR2": 12, "PIPE": 13, "ALRM": 14, "TERM": 15}[strings.TrimPrefix(strings.ToUpper(name), "SIG")]
+}

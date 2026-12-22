@@ -1,0 +1,672 @@
+package provider
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+	authv1 "k8s.io/api/authentication/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
+	corev1listers "k8s.io/client-go/listers/core/v1"
+	clienttesting "k8s.io/client-go/testing"
+	"k8s.io/client-go/tools/cache"
+
+	"github.com/Manuel-dev01/vxlet/agent/guest"
+	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
+	"github.com/Manuel-dev01/vxlet/internal/mapping"
+	"github.com/Manuel-dev01/vxlet/internal/state"
+	"github.com/Manuel-dev01/vxlet/virtax-go/client"
+	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
+	diskpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/disk"
+	machinepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/machine"
+	secretpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/secret"
+	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
+	"github.com/Manuel-dev01/vxlet/virtax-go/testing/fakecontrol"
+)
+
+// kernel is the guest's kernel for the agent, which is the real one, in a fake machine.
+type kernel struct {
+	host fakecontrol.Host
+	boot string
+}
+
+func (k kernel) Address() (netip.Addr, error)                               { return netip.ParseAddr(k.host.Address()) }
+func (k kernel) BootID() string                                             { return k.boot }
+func (kernel) SetHostname(string) error                                     { return nil }
+func (kernel) NFT(context.Context, string) error                            { return nil }
+func (kernel) DestroySockets(netip.Addr) (int, error)                       { return 0, nil }
+func (kernel) ForgetFlows(func(guest.Flow) bool) (int, error)               { return 0, nil }
+func (kernel) MountEmpty(string, string, int64) error                       { return nil }
+func (kernel) Mounted(string) bool                                          { return false }
+func (kernel) Sync() error                                                  { return nil }
+func (kernel) Disk() (guest.DiskUse, error)                                 { return guest.DiskUse{}, nil }
+func (kernel) Shell(context.Context, string, []string) ([]byte, int, error) { return nil, 0, nil }
+
+type inGuest struct{ *guest.Server }
+
+func (inGuest) Memory() any { return nil }
+
+// rig is a fake cluster with a provider.
+type rig struct {
+	*Provider
+	t          *testing.T
+	cluster    *fakecontrol.Control
+	api        *client.Client
+	kube       *fake.Clientset
+	pods       cache.Indexer
+	configMaps cache.Indexer
+	secrets    cache.Indexer
+	table      atomic.Pointer[agentv1.ServiceTable]
+	image      *modelpb.Disk
+	stopNow    context.CancelFunc
+
+	mu   sync.Mutex
+	told []*corev1.Pod
+}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	var boots atomic.Int64
+	index := func() cache.Indexer {
+		return cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
+	}
+	r := &rig{
+		t: t, kube: fake.NewClientset(), pods: index(), configMaps: index(), secrets: index(),
+		cluster: fakecontrol.New(t, fakecontrol.GuestService(agentv1.ServiceName, func(host fakecontrol.Host, _ any) fakecontrol.Guest {
+			return inGuest{guest.New(guest.Options{Root: t.TempDir(), System: kernel{host, fmt.Sprint("boot-", boots.Add(1))}})}
+		})),
+	}
+	r.api = r.cluster.Dial()
+	r.kube.PrependReactor("create", "serviceaccounts", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		if action.GetSubresource() != "token" {
+			return false, nil, nil
+		}
+		request := action.(clienttesting.CreateAction).GetObject().(*authv1.TokenRequest)
+		return true, &authv1.TokenRequest{Status: authv1.TokenRequestStatus{Token: "token for " + request.Spec.BoundObjectRef.Name}}, nil
+	})
+	r.table.Store(&agentv1.ServiceTable{Version: 5})
+	made, err := r.api.Disk.FromImage(t.Context(), &diskpb.FromImageRequest{Image: "nginx", Described: &modelpb.Described{
+		Name: proto.String("img-0"), Labels: &modelpb.Labels{Labels: state.ForCluster("test", state.RoleImage)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.image, err = r.api.DiskReady(t.Context(), made.Id); err != nil {
+		t.Fatal(err)
+	}
+	r.restart()
+	return r
+}
+
+// restart is a controller that ends, and another that starts with nothing in memory.
+func (r *rig) restart() {
+	r.t.Helper()
+	if r.stopNow != nil {
+		r.stopNow()
+	}
+	ctx, stop := context.WithCancel(r.t.Context())
+	r.stopNow = stop
+	network, err := EnsureNetwork(ctx, r.api, "test")
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	services := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
+	r.Provider = New(ctx, Config{
+		Virtax: r.api, Kube: r.kube,
+		Cluster: mapping.Cluster{Name: "test", NetworkID: network, NodeName: "virtax-amd64", HostIP: "10.64.255.250",
+			Domain: "cluster.local", DNS: "10.43.0.10", ServiceCIDR: "10.43.0.0/16"},
+		Pods: corev1listers.NewPodLister(r.pods), ConfigMaps: corev1listers.NewConfigMapLister(r.configMaps),
+		Secrets: corev1listers.NewSecretLister(r.secrets), Services: corev1listers.NewServiceLister(services),
+		Image: func(context.Context, *corev1.Pod, *corev1.Container) (*modelpb.Disk, error) { return r.image, nil },
+		Table: r.table.Load,
+	})
+	r.NotifyPods(ctx, func(pod *corev1.Pod) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.told = append(r.told, pod)
+		// As the API server does, for a controller that starts later.
+		if now, err := r.kube.CoreV1().Pods(pod.Namespace).Get(ctx, pod.Name, metav1.GetOptions{}); err == nil && now.UID == pod.UID {
+			now = now.DeepCopy()
+			now.Status = pod.Status
+			_ = r.kube.Tracker().Update(corev1.SchemeGroupVersion.WithResource("pods"), now, now.Namespace)
+			_ = r.pods.Update(now)
+		}
+	})
+	go func() { _ = r.Run(ctx) }()
+}
+
+func podOf(name string, change ...func(*corev1.Pod)) *corev1.Pod {
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name, UID: types.UID("6f1c2d3e-0000-4000-8000-" + fmt.Sprintf("%012x", len(name)*4096+int(name[0])))},
+		Spec: corev1.PodSpec{
+			RestartPolicy: corev1.RestartPolicyAlways, Containers: []corev1.Container{{Name: "main", Image: "nginx"}},
+			Volumes: []corev1.Volume{{Name: "access", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
+				Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Path: "token"}}},
+			}}}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodPending, QOSClass: corev1.PodQOSBestEffort},
+	}
+	pod.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "access", MountPath: "/var/run/secrets/kubernetes.io/serviceaccount"}}
+	for _, one := range change {
+		one(pod)
+	}
+	return pod
+}
+
+// create puts a pod in Kubernetes and hands it over, as virtual-kubelet does.
+func (r *rig) create(pod *corev1.Pod) {
+	r.t.Helper()
+	if _, err := r.kube.CoreV1().Pods(pod.Namespace).Create(r.t.Context(), pod, metav1.CreateOptions{}); err != nil {
+		r.t.Fatal(err)
+	}
+	_ = r.pods.Add(pod)
+	if err := r.CreatePod(r.t.Context(), pod); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// gone takes a pod out of Kubernetes.
+func (r *rig) gone(pod *corev1.Pod) {
+	_ = r.pods.Delete(pod)
+	_ = r.kube.CoreV1().Pods(pod.Namespace).Delete(r.t.Context(), pod.Name, metav1.DeleteOptions{})
+}
+
+func (r *rig) until(what string, is func() bool) {
+	r.t.Helper()
+	for end := time.Now().Add(10 * time.Second); !is(); time.Sleep(2 * time.Millisecond) {
+		if time.Now().After(end) {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			var last any
+			if len(r.told) > 0 {
+				last = r.told[len(r.told)-1].Status
+			}
+			r.t.Fatalf("never: %s; last told: %+v", what, last)
+		}
+	}
+}
+
+// status is what was last told of a pod.
+func (r *rig) status(pod *corev1.Pod) corev1.PodStatus {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, one := range slices.Backward(r.told) {
+		if one.UID == pod.UID {
+			return one.Status
+		}
+	}
+	return corev1.PodStatus{}
+}
+
+func is(status corev1.PodStatus, kind corev1.PodConditionType) bool {
+	return slices.ContainsFunc(status.Conditions, func(c corev1.PodCondition) bool { return c.Type == kind && c.Status == corev1.ConditionTrue })
+}
+
+func (r *rig) ready(pod *corev1.Pod) {
+	r.t.Helper()
+	r.until(pod.Name+" is ready", func() bool { return is(r.status(pod), corev1.PodReady) })
+}
+
+func waits(status corev1.PodStatus) string {
+	if len(status.ContainerStatuses) == 0 || status.ContainerStatuses[0].State.Waiting == nil {
+		return ""
+	}
+	return status.ContainerStatuses[0].State.Waiting.Reason
+}
+
+func (r *rig) machines() []*clusterpb.Placed {
+	r.t.Helper()
+	list, err := r.api.Machine.List(r.t.Context(), &machinepb.ListRequest{})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return list.GetMachines()
+}
+
+// left counts what the pods have in the cluster, without the image.
+func (r *rig) left() (machines, disks, stores int) {
+	r.t.Helper()
+	list, err := r.api.Disk.List(r.t.Context(), &diskpb.ListRequest{Matching: &modelpb.Matching{Labels: state.ForCluster("test", state.RolePod)}})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	secrets, err := r.api.Secret.ListStores(r.t.Context(), &secretpb.ListStoresRequest{})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return len(r.machines()), len(list.GetDisks()), len(secrets.GetStores())
+}
+
+func (r *rig) nothingLeft() {
+	r.t.Helper()
+	r.until("nothing is left of the pod", func() bool { m, d, s := r.left(); return m+d+s == 0 })
+}
+
+func TestColdPod(t *testing.T) {
+	r := newRig(t)
+	r.table.Store(nil)
+	pod := podOf("web")
+	r.create(pod)
+	r.until("the container runs", func() bool { return r.status(pod).Phase == corev1.PodRunning })
+	if is(r.status(pod), corev1.PodReady) {
+		t.Error("ready before it has any Services")
+	}
+	r.table.Store(&agentv1.ServiceTable{Version: 9})
+	r.Wake()
+	r.ready(pod)
+
+	machine := r.machines()[0]
+	status := r.status(pod)
+	container := status.ContainerStatuses[0]
+	if status.PodIP != addressOf(machine) || status.PodIP == "" || status.HostIP != "10.64.255.250" || status.QOSClass != corev1.PodQOSBestEffort ||
+		container.ContainerID != "virtax://"+machine.Id || !container.Ready || !*container.Started {
+		t.Errorf("status %+v", status)
+	}
+	if machine.Name != state.PodName(string(pod.UID)) || machine.Labels[state.LabelPod] != "web" {
+		t.Errorf("machine %q with %v", machine.Name, machine.Labels)
+	}
+	agent := agentv1.NewAgentClient(r.api.GuestConn(machine.Id, agentv1.ServiceName))
+	if got, err := agent.Status(t.Context(), &agentv1.StatusRequest{}); err != nil || got.TableVersion != 9 {
+		t.Errorf("the agent: %v, %v", got, err)
+	}
+	stores, _ := r.api.Secret.ListStores(t.Context(), &secretpb.ListStoresRequest{})
+	if token, _ := r.cluster.SecretValue(stores.Stores[0].Id, mapping.Tokens(pod)[0].Entry); string(token) != "token for web" {
+		t.Errorf("the pod's token is %q", token)
+	}
+
+	// Nothing new to say is not said.
+	r.mu.Lock()
+	before := len(r.told)
+	r.mu.Unlock()
+	r.Wake()
+	time.Sleep(50 * time.Millisecond)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.told) != before {
+		t.Errorf("told %d more statuses with no news", len(r.told)-before)
+	}
+}
+
+// An answer that is lost, after a change was made or before, must not make a second machine or disk, nor
+// leave one behind.
+func TestAnswersThatAreLost(t *testing.T) {
+	for _, method := range []string{"Disk.Copy", "Disk.Ready", "Secret.CreateStore", "Secret.SetAll", "Machine.Create", "Machine.List",
+		"Machine.Get", "Machine.Stop", "Machine.Remove", "Disk.Remove", "Secret.RemoveStore"} {
+		for when, fail := range map[string]func(*fakecontrol.Control, string, error, int){
+			"before": (*fakecontrol.Control).FailNext, "after": (*fakecontrol.Control).FailNextAfterChange,
+		} {
+			t.Run(method+" "+when, func(t *testing.T) {
+				t.Parallel()
+				r := newRig(t)
+				fail(r.cluster, method, fakecontrol.OutcomeUnknown("the leader changed"), 2)
+				pod := podOf("web")
+				r.create(pod)
+				r.ready(pod)
+				if m, d, s := r.left(); m != 1 || d != 1 || s != 1 {
+					t.Errorf("%d machines, %d disks, %d stores", m, d, s)
+				}
+				r.gone(pod)
+				_ = r.DeletePod(t.Context(), pod)
+				r.nothingLeft()
+			})
+		}
+	}
+}
+
+func TestDelete(t *testing.T) {
+	r := newRig(t)
+	pod := podOf("web", func(p *corev1.Pod) { p.Spec.TerminationGracePeriodSeconds = proto.Int64(7) })
+	r.create(pod)
+	r.ready(pod)
+	if err := r.DeletePod(t.Context(), pod); err != nil {
+		t.Fatal(err)
+	}
+	r.nothingLeft()
+	r.until("the pod ended", func() bool {
+		status := r.status(pod)
+		return len(status.ContainerStatuses) == 1 && status.ContainerStatuses[0].State.Terminated != nil && !is(status, corev1.PodReady)
+	})
+	r.until("the pod is forgotten", func() bool { _, err := r.GetPod(t.Context(), "default", "web"); return err != nil })
+	stops := r.cluster.Calls("Machine.Stop")
+	if len(stops) != 1 {
+		t.Fatalf("%d stops", len(stops))
+	}
+	if stop := stops[0].Request.(*machinepb.StopRequest); stop.GetGrace() != 7000 || stop.GetForce() {
+		t.Errorf("stopped with %v", stop)
+	}
+	if _, err := r.api.Disk.Get(t.Context(), &diskpb.GetRequest{Disk: r.image.Id}); err != nil {
+		t.Errorf("the image's disk: %v", err)
+	}
+}
+
+// A machine that does not stop is forced to when its time is over, and at once when a second delete asks.
+func TestDeleteForces(t *testing.T) {
+	r := newRig(t)
+	pod := podOf("web")
+	r.create(pod)
+	r.ready(pod)
+	id := r.machines()[0].Id
+	r.cluster.Override("Machine.Stop", func(_ context.Context, request proto.Message) (proto.Message, error) {
+		if request.(*machinepb.StopRequest).GetForce() {
+			go func() { r.cluster.Override("Machine.Stop", nil); r.cluster.KillCommand(id, "KILL"); r.Wake() }()
+		}
+		return &clusterpb.Wanted{Machine: id}, nil
+	})
+	_ = r.DeletePod(t.Context(), pod)
+	time.Sleep(50 * time.Millisecond)
+	if stops := r.cluster.Calls("Machine.Stop"); len(stops) != 1 {
+		t.Fatalf("%d stops before its time was over", len(stops))
+	}
+	pod.DeletionGracePeriodSeconds = proto.Int64(0)
+	_ = r.DeletePod(t.Context(), pod)
+	r.until("it is forced", func() bool {
+		return slices.ContainsFunc(r.cluster.Calls("Machine.Stop"), func(c fakecontrol.Call) bool { return c.Request.(*machinepb.StopRequest).GetForce() })
+	})
+}
+
+func TestRestart(t *testing.T) {
+	r := newRig(t)
+	stays, goes, ended := podOf("stays"), podOf("goes-away"), podOf("ended-pod", func(p *corev1.Pod) { p.Spec.RestartPolicy = corev1.RestartPolicyNever })
+	for _, pod := range []*corev1.Pod{stays, goes, ended} {
+		r.create(pod)
+		r.ready(pod)
+	}
+	id, err := r.Machine("default", "ended-pod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.cluster.EndCommand(id, 0)
+	r.until("one ended", func() bool { return r.status(ended).Phase == corev1.PodSucceeded })
+	kept, _ := r.Machine("default", "stays")
+	started := r.status(stays).ContainerStatuses[0].State.Running.StartedAt
+
+	r.stopNow()
+	r.gone(goes)
+	r.restart()
+	now, _ := r.pods.ByIndex(cache.NamespaceIndex, "default")
+	for _, pod := range now { // virtual-kubelet hands over those that did not end
+		if pod := pod.(*corev1.Pod); pod.Name == "stays" {
+			_ = r.CreatePod(t.Context(), pod)
+		}
+	}
+	r.until("the deleted pod's machine is removed", func() bool { return len(r.machines()) == 2 })
+	r.until("the ended pod is known", func() bool { _, err := r.GetPod(t.Context(), "default", "ended-pod"); return err == nil })
+	if again, _ := r.Machine("default", "stays"); again != "" && again != kept {
+		t.Errorf("another machine: %s, not %s", again, kept)
+	}
+	r.until("the pod is still ready", func() bool { return is(r.status(stays), corev1.PodReady) })
+	if got := r.status(stays).ContainerStatuses[0].State.Running.StartedAt; !got.Equal(&started) {
+		t.Errorf("started at %v, and before the restart at %v", got, started)
+	}
+	if creates := len(r.cluster.Calls("Machine.Create")); creates != 3 {
+		t.Errorf("%d creates for 3 pods", creates)
+	}
+	r.gone(ended)
+	_ = r.DeletePod(t.Context(), ended)
+	r.until("the ended pod's machine is removed", func() bool { return len(r.machines()) == 1 })
+}
+
+func TestEnds(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		end   func(*fakecontrol.Control, string)
+		phase corev1.PodPhase
+		code  int32
+	}{
+		{"well", func(f *fakecontrol.Control, id string) { f.EndCommand(id, 0) }, corev1.PodSucceeded, 0},
+		{"badly", func(f *fakecontrol.Control, id string) { f.EndCommand(id, 3) }, corev1.PodFailed, 3},
+		{"by a signal", func(f *fakecontrol.Control, id string) { f.KillCommand(id, "KILL") }, corev1.PodFailed, 137},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			pod := podOf("job", func(p *corev1.Pod) { p.Spec.RestartPolicy = corev1.RestartPolicyNever })
+			r.create(pod)
+			r.ready(pod)
+			id, _ := r.Machine("default", "job")
+			c.end(r.cluster, id)
+			r.until("it ended", func() bool { return r.status(pod).Phase == c.phase })
+			end := r.status(pod).ContainerStatuses[0].State.Terminated
+			if end == nil || end.ExitCode != c.code || end.StartedAt.IsZero() || end.FinishedAt.IsZero() || is(r.status(pod), corev1.PodReady) {
+				t.Errorf("ended as %+v", end)
+			}
+		})
+	}
+}
+
+func TestMachineIsLost(t *testing.T) {
+	r := newRig(t)
+	pod := podOf("web")
+	r.create(pod)
+	r.ready(pod)
+	id, _ := r.Machine("default", "web")
+	if _, err := r.api.Machine.Stop(t.Context(), &machinepb.StopRequest{Machine: id, Force: proto.Bool(true)}); err != nil {
+		t.Fatal(err)
+	}
+	r.until("it is Failed", func() bool { return r.status(pod).Phase == corev1.PodFailed })
+	if got := r.status(pod).Reason; got != reasonStopped {
+		t.Errorf("reason %q", got)
+	}
+
+	other := podOf("other-pod")
+	r.create(other)
+	r.ready(other)
+	id, _ = r.Machine("default", "other-pod")
+	r.cluster.Override("Machine.Get", func(ctx context.Context, request proto.Message) (proto.Message, error) {
+		return nil, errNoMachine(t, r)
+	})
+	r.cluster.Override("Machine.List", func(context.Context, proto.Message) (proto.Message, error) { return &machinepb.ListAnswer{}, nil })
+	r.Wake()
+	r.until("it is Failed", func() bool { return r.status(other).Phase == corev1.PodFailed })
+	if got := r.status(other).Reason; got != reasonLost {
+		t.Errorf("reason %q", got)
+	}
+	if creates := len(r.cluster.Calls("Machine.Create")); creates != 2 {
+		t.Errorf("%d creates for 2 pods", creates)
+	}
+	_ = id
+}
+
+// errNoMachine is the cluster's own answer for a machine that is not there.
+func errNoMachine(t *testing.T, r *rig) error {
+	_, err := r.api.Machine.Stop(t.Context(), &machinepb.StopRequest{Machine: "mch_none"})
+	if !client.Is(err, "no-such-machine") {
+		t.Errorf("got %v", err)
+	}
+	return err
+}
+
+func TestWaitsForWhatIsMissing(t *testing.T) {
+	r := newRig(t)
+	pod := podOf("web", func(p *corev1.Pod) {
+		p.Spec.Containers[0].EnvFrom = []corev1.EnvFromSource{{ConfigMapRef: &corev1.ConfigMapEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "settings"}}}}
+	})
+	r.create(pod)
+	r.until("it waits", func() bool { return waits(r.status(pod)) == mapping.ReasonConfig })
+	if status := r.status(pod); status.Phase != corev1.PodPending || !strings.Contains(status.ContainerStatuses[0].State.Waiting.Message, "settings") {
+		t.Errorf("status %+v", status)
+	}
+	_ = r.configMaps.Add(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "settings", UID: "c0"}, Data: map[string]string{"A": "b"}})
+	r.ready(pod)
+}
+
+func TestImageThatFails(t *testing.T) {
+	r := newRig(t)
+	var fetched atomic.Bool
+	r.Image = func(context.Context, *corev1.Pod, *corev1.Container) (*modelpb.Disk, error) {
+		if !fetched.Load() {
+			return nil, fmt.Errorf("image: %w", &Waiting{Reason: "ImagePullBackOff", Message: "no such tag"})
+		}
+		return r.image, nil
+	}
+	pod := podOf("web")
+	r.create(pod)
+	r.until("it waits", func() bool { return waits(r.status(pod)) == "ImagePullBackOff" })
+	fetched.Store(true)
+	r.ready(pod)
+}
+
+func TestNoRoom(t *testing.T) {
+	r := newRig(t)
+	r.cluster.FailNext("Machine.Create", fakecontrol.NoRoom("no worker has 1 GiB"), 2)
+	pod := podOf("web")
+	r.create(pod)
+	r.until("it waits", func() bool {
+		status := r.status(pod)
+		return waits(status) == reasonCreating && status.ContainerStatuses[0].State.Waiting.Message != ""
+	})
+	r.ready(pod)
+	if m, d, s := r.left(); m != 1 || d != 1 || s != 1 {
+		t.Errorf("%d machines, %d disks, %d stores", m, d, s)
+	}
+}
+
+// A StatefulSet makes a pod again under its name. The old one's machine must go, and the new pod must not
+// be taken for the old one, or told its end.
+func TestSameNameAgain(t *testing.T) {
+	r := newRig(t)
+	old := podOf("db-0")
+	r.create(old)
+	r.ready(old)
+	next := podOf("db-0", func(p *corev1.Pod) { p.UID = "6f1c2d3e-0000-4000-8000-0000000000ff" })
+	r.gone(old)
+	_ = r.pods.Add(next)
+	if _, err := r.GetPod(t.Context(), "default", "db-0"); err == nil {
+		t.Fatal("the old pod is taken for the new one, and virtual-kubelet would never create that")
+	}
+	_ = r.pods.Delete(next)
+	r.create(next)
+	r.ready(next)
+	r.until("the old machine is gone", func() bool { return len(r.machines()) == 1 })
+	if uid := r.machines()[0].Labels[state.LabelPodUID]; uid != string(next.UID) {
+		t.Errorf("the machine that is left is %s's", uid)
+	}
+	r.until("the old pod is forgotten", func() bool { r.Provider.mu.Lock(); defer r.Provider.mu.Unlock(); return len(r.Provider.pods) == 1 })
+	if status := r.status(old); status.Phase != corev1.PodRunning {
+		t.Errorf("the end of the old pod was told under the new one's name: %+v", status)
+	}
+}
+
+func TestDeletedBeforeItRan(t *testing.T) {
+	r := newRig(t)
+	block := make(chan struct{})
+	r.Image = func(ctx context.Context, _ *corev1.Pod, _ *corev1.Container) (*modelpb.Disk, error) {
+		select {
+		case <-block:
+			return r.image, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	pod := podOf("web")
+	r.create(pod)
+	r.until("it waits", func() bool { return waits(r.status(pod)) == reasonCreating })
+	r.gone(pod)
+	_ = r.DeletePod(t.Context(), pod)
+	r.until("the pod is forgotten although its image never came", func() bool { _, err := r.GetPod(t.Context(), "default", "web"); return err != nil })
+	close(block)
+	r.nothingLeft()
+}
+
+func TestObjectChanges(t *testing.T) {
+	r := newRig(t)
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "key", UID: "5e"}, Data: map[string][]byte{"k": []byte("one")}}
+	_ = r.secrets.Add(secret)
+	pod := podOf("web", func(p *corev1.Pod) {
+		p.Spec.Volumes = []corev1.Volume{{Name: "key", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "key"}}}}
+		p.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "key", MountPath: "/key"}}
+	})
+	r.create(pod)
+	r.ready(pod)
+	value := func() string {
+		stores, _ := r.api.Secret.ListStores(t.Context(), &secretpb.ListStoresRequest{})
+		if len(stores.GetStores()) != 1 {
+			return fmt.Sprint(len(stores.GetStores()), " stores")
+		}
+		got, _ := r.cluster.SecretValue(stores.Stores[0].Id, "k")
+		return string(got)
+	}
+	if got := value(); got != "one" {
+		t.Errorf("at first %q", got)
+	}
+	r.restart()
+	r.until("the store is taken up", func() bool { return r.stores.get(state.StoreName("5e"), false) != nil })
+	secret = secret.DeepCopy()
+	secret.Data["k"] = []byte("two")
+	other := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "unused", UID: "ab"}}
+	if err := errors.Join(r.SecretChanged(t.Context(), secret), r.SecretChanged(t.Context(), other)); err != nil {
+		t.Fatal(err)
+	}
+	if got := value(); got != "two" {
+		t.Errorf("after the change %q", got)
+	}
+
+	// A key that the pod uses is taken away, and another one is new.
+	secret = secret.DeepCopy()
+	secret.Data = map[string][]byte{"new": []byte("three")}
+	if err := r.SecretChanged(t.Context(), secret); err != nil {
+		t.Fatal(err)
+	}
+	stores, _ := r.api.Secret.ListStores(t.Context(), &secretpb.ListStoresRequest{})
+	if got, _ := r.cluster.SecretValue(stores.Stores[0].Id, "new"); string(got) != "three" || value() != "two" {
+		t.Errorf("the new key is %q, and the one in use %q", got, value())
+	}
+}
+
+func TestManyPodsAtOnce(t *testing.T) {
+	r := newRig(t)
+	var pods []*corev1.Pod
+	for i := range 50 {
+		pod := podOf("web", func(p *corev1.Pod) {
+			p.Name = fmt.Sprint("web-", i)
+			p.UID = types.UID(fmt.Sprintf("%012x-4000-8000-0000", i+1))
+		})
+		pods = append(pods, pod)
+		r.create(pod)
+	}
+	for _, pod := range pods {
+		r.ready(pod)
+	}
+	if m, d, s := r.left(); m != 50 || d != 50 || s != 50 {
+		t.Errorf("%d machines, %d disks, %d stores", m, d, s)
+	}
+}
+
+// Two controllers for a moment, or a create that was slower than the look for it, make two machines.
+func TestTwoMachines(t *testing.T) {
+	r := newRig(t)
+	pod := podOf("web")
+	r.create(pod)
+	r.ready(pod)
+	first := r.machines()[0]
+	r.stopNow()
+	request := proto.CloneOf(r.cluster.Calls("Machine.Create")[0].Request.(*machinepb.CreateRequest))
+	copied, err := r.api.Disk.Copy(t.Context(), &diskpb.CopyRequest{Disk: r.image.Id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.GetStart().GetOci().Disk = copied.Id
+	second, err := r.api.Machine.Create(t.Context(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.api.UntilPhase(t.Context(), second.Id, modelpb.Phase_PHASE_RUNNING); err != nil {
+		t.Fatal(err)
+	}
+	r.restart()
+	r.until("one is removed", func() bool { return len(r.machines()) == 1 })
+	if left := r.machines()[0]; left.Id != first.Id || left.Phase != modelpb.Phase_PHASE_RUNNING {
+		t.Errorf("%s is left, and %s was the first", left.Id, first.Id)
+	}
+}
