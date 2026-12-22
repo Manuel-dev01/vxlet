@@ -1,0 +1,265 @@
+package provider
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
+	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
+	"github.com/Manuel-dev01/vxlet/internal/forkscale"
+	"github.com/Manuel-dev01/vxlet/internal/mapping"
+	"github.com/Manuel-dev01/vxlet/internal/state"
+	"github.com/Manuel-dev01/vxlet/virtax-go/client"
+	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
+	insidepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/inside"
+	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
+)
+
+const (
+	// formTime is how long a fork may run without an identity of its own before it is given up.
+	formTime = 30 * time.Second
+	// identityTime is how long one try at it may take. The pod's on-fork command has 10 s of it.
+	identityTime = 15 * time.Second
+)
+
+// ForksChanged has the pods of a ReplicaSet looked at: what they can be started from is another than before.
+func (p *Provider) ForksChanged(rs types.UID) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, w := range p.pods {
+		w.mu.Lock()
+		of := metav1.GetControllerOf(w.latest)
+		w.mu.Unlock()
+		if of != nil && of.UID == rs {
+			w.nudge()
+		}
+	}
+}
+
+// scales says whether the pod is one that scales by fork.
+func (w *worker) scales(pod *corev1.Pod) bool { return w.p.Forks != nil && forkscale.Wants(pod) }
+
+// inputs is the hash of what a pod that scales by fork gets from outside its template, and empty for any other.
+func (w *worker) inputs(pod *corev1.Pod, objects mapping.Objects, digest string) (string, error) {
+	if !w.scales(pod) {
+		return "", nil
+	}
+	inputs, err := forkscale.InputsOf(mapping.Input{Pod: pod, Objects: objects, Cluster: w.p.Cluster}, digest, w.p.AgentVersion)
+	if err != nil {
+		return "", err
+	}
+	return forkscale.InputsHash(inputs), nil
+}
+
+// digestNow is the digest that a new pod with this one's image would run, as far as it is known here.
+func (w *worker) digestNow(pod *corev1.Pod) string {
+	if digest, ok := w.p.digests.Load(pod.Spec.Containers[0].Image); ok {
+		return digest.(string)
+	}
+	if len(pod.Status.ContainerStatuses) > 0 { // an earlier controller fetched it
+		_, digest, _ := strings.Cut(pod.Status.ContainerStatuses[0].ImageID, "@")
+		return digest
+	}
+	return ""
+}
+
+// offer gives a pod that is ready to those who may start others from it.
+func (w *worker) offer(pod *corev1.Pod, machine *clusterpb.Placed) {
+	if !w.scales(pod) {
+		return
+	}
+	objects, err := w.p.objects(pod.Namespace)
+	if err == nil {
+		var hash string
+		if hash, err = w.inputs(pod, objects, w.digestNow(pod)); err == nil {
+			w.p.Forks.Ready(pod, machine, hash)
+		}
+	}
+	if err != nil { // a new pod could not start either, and says so
+		w.log.Debug("what a new pod of the ReplicaSet would get is not known", "error", err)
+	}
+}
+
+// forks says whether a machine was started from a point.
+func forks(machine *clusterpb.Placed) bool { return machine.GetLabels()[state.LabelForkedFrom] != "" }
+
+// nascent says whether a machine is a fork that may still have the identity of its source. Until that is
+// changed the pod's status does not name the machine, so a controller that starts anew knows as well.
+func nascent(pod *corev1.Pod, machine *clusterpb.Placed) bool {
+	return forks(machine) && !hadMachine(pod)
+}
+
+// form makes a fork the pod it is to be. It says so once that is done.
+func (w *worker) form(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed) (done bool, after time.Duration, err error) {
+	waiting := &Waiting{Reason: reasonCreating, Message: "it starts from the memory of another replica"}
+	switch phase := machine.GetPhase(); {
+	case phase == modelpb.Phase_PHASE_STOPPED && machine.GetWanted() == phase:
+		why := "it stopped before it had an identity of its own"
+		if off := machine.GetCalledOff(); off != nil {
+			why = "its start was called off: " + off.GetWhy()
+		}
+		return false, 0, w.unmake(ctx, pod, machine, errors.New(why))
+	case phase != modelpb.Phase_PHASE_RUNNING:
+		if why := machine.GetWaiting(); why != "" {
+			waiting.Message += ": " + why
+		}
+		w.tell(sight{waiting: waiting})
+		return false, idle, nil // an event comes when it runs
+	}
+	if w.forming.IsZero() {
+		w.forming = time.Now()
+	}
+	err = w.identify(ctx, pod, machine)
+	if err == nil {
+		w.log.Info("the fork is the pod now", "machine", machine.GetId(), "took", time.Since(w.forming))
+		w.forming, w.poll, w.making = time.Time{}, firstPoll, nil
+		w.p.Forks.Forked(pod, machine.GetLabels()[state.LabelPoint], nil)
+		return true, 0, nil
+	}
+	_, refused := errors.AsType[onForkFailed](err)
+	if refused || time.Since(w.forming) > w.p.formTime {
+		return false, 0, w.unmake(ctx, pod, machine, err)
+	}
+	w.log.Debug("the fork has no identity of its own yet", "machine", machine.GetId(), "error", err)
+	w.tell(sight{waiting: waiting})
+	after, w.poll = w.poll, min(2*w.poll, lastPoll)
+	return false, after, nil
+}
+
+// unmake removes a fork that never became its pod, and says why. The pod is started anew after it.
+func (w *worker) unmake(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed, why error) error {
+	if err := w.destroy(ctx, machine.GetId()); err != nil {
+		return fmt.Errorf("remove the fork that failed: %w", err)
+	}
+	w.has("")
+	w.last, w.making, w.forming, w.poll = nil, nil, time.Time{}, firstPoll
+	w.p.Forks.Forked(pod, machine.GetLabels()[state.LabelPoint], why)
+	return nil
+}
+
+// forkFailed is a failure of the steps in which a fork differs from a cold start. Only these say something of
+// the point: the others would have failed as well without it.
+type forkFailed struct{ error }
+
+func (f forkFailed) Unwrap() error { return f.error }
+
+// onForkFailed is the failure of a pod's on-fork command. It is not run again in the same machine.
+type onForkFailed struct{ error }
+
+// identify gives a fork the variables, files and configuration of its pod, and then its identity.
+func (w *worker) identify(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed) error {
+	if config, _ := mapping.AgentConfig(machine); config.Pod.UID != string(pod.UID) {
+		making := w.making
+		if making == nil { // a controller before this one made the machine
+			image, err := w.fetch(ctx, pod)
+			if err != nil {
+				return err
+			}
+			objects, err := w.p.objects(pod.Namespace)
+			if err != nil {
+				return err
+			}
+			if making, err = w.make(ctx, pod, mapping.Input{Objects: objects, Image: image.GetSays()}); err != nil {
+				return err
+			}
+			w.making = making
+		}
+		environment, err := making.plan.Environment(making.stores)
+		if err != nil {
+			return err
+		}
+		services, err := making.plan.ForkServices(machine)
+		if err != nil {
+			return err
+		}
+		// The services come last: that they are the pod's says that all of this is done.
+		if _, err := w.p.Virtax.Inside.Environment(ctx, &insidepb.EnvironmentRequest{Machine: machine.GetId(), Environment: environment}); err != nil {
+			w.making = nil // a store of it may be gone
+			w.p.forgetStores(err, making.stores)
+			return fmt.Errorf("its variables and files: %w", err)
+		}
+		if _, err := w.p.Virtax.Inside.Services(ctx, &insidepb.ServicesRequest{Machine: machine.GetId(), Services: services}); err != nil {
+			return fmt.Errorf("the agent's configuration: %w", err)
+		}
+		if machine.Inside == nil {
+			machine.Inside = &modelpb.Inside{}
+		}
+		machine.Inside.Services = services
+	}
+	config, ok := mapping.AgentConfig(machine)
+	if !ok {
+		return errors.New("the machine has no agent of vxlet's")
+	}
+	ctx, cancel := context.WithTimeout(ctx, identityTime)
+	defer cancel()
+	agent := agentv1.NewAgentClient(w.p.Virtax.GuestConn(machine.GetId(), agentv1.ServiceName))
+	return w.reidentify(ctx, agent, pod, machine, config)
+}
+
+// made is what a pod's machine is made with.
+type made struct {
+	plan   *mapping.Plan
+	stores map[string]string // the ids of its secret stores, by name
+}
+
+// make plans the pod's machine and fills the secret stores that it needs.
+func (w *worker) make(ctx context.Context, pod *corev1.Pod, in mapping.Input) (*made, error) {
+	in.Pod, in.Cluster, in.AgentToken = pod, w.p.Cluster, rand.Text()
+	var err error
+	if in.ClaimDisks, err = w.p.claimDisks(ctx, pod); err != nil {
+		return nil, err
+	}
+	plan, err := mapping.New(in)
+	if err != nil {
+		return nil, err
+	}
+	stores := map[string]string{}
+	for _, store := range plan.Stores {
+		if store.Name != plan.PodStore {
+			stores[store.Name], err = w.p.sharedStore(ctx, store)
+		} else {
+			for _, token := range plan.Tokens {
+				if store.Data[token.Entry], err = w.p.token(ctx, pod, token); err != nil {
+					return nil, err
+				}
+			}
+			w.renewAt = renewal(plan.Tokens, time.Now())
+			stores[store.Name], err = w.p.fill(ctx, store)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("the secret store %s: %w", store.Name, err)
+		}
+	}
+	return &made{plan, stores}, nil
+}
+
+// forgetStores is for a call that failed because a store that it names is not there after all.
+func (p *Provider) forgetStores(err error, stores map[string]string) {
+	if client.Is(err, "no-such-store") || client.Is(err, "no-such-secret") {
+		for name := range stores {
+			p.stores.forget(name)
+		}
+	}
+}
+
+// release lets a capture of a machine that is to stop come to its end, in the background. It gives what is
+// closed then, and nil when there is nothing to wait for.
+func (w *worker) release(pod *corev1.Pod, machine *clusterpb.Placed) chan struct{} {
+	if !w.scales(pod) || forks(machine) {
+		return nil
+	}
+	released := make(chan struct{})
+	go func() {
+		defer w.wake()
+		defer close(released)
+		_ = w.p.Forks.Release(w.p.ctx, machine.GetId()) // only when this controller ends
+	}()
+	return released
+}

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"google.golang.org/protobuf/proto"
 	authv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -251,7 +252,7 @@ func (p *Provider) owners(ctx context.Context) (owners map[types.UID]types.Names
 	for _, machine := range machines.GetMachines() {
 		note(machine.GetLabels())
 	}
-	disks, err := p.Virtax.Disk.List(ctx, &diskpb.ListRequest{Matching: matching(state.RolePod)})
+	disks, err := p.Virtax.Disk.List(ctx, &diskpb.ListRequest{Matching: matching(state.RolePod), Frozen: proto.Bool(false)})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -263,7 +264,13 @@ func (p *Provider) owners(ctx context.Context) (owners map[types.UID]types.Names
 		return nil, nil, err
 	}
 	for _, one := range list.GetStores() {
-		note(one.GetLabels())
+		held, err := p.holds(ctx, types.UID(one.GetLabels()[state.LabelPodUID]))
+		if err != nil {
+			return nil, nil, err
+		}
+		if !held {
+			note(one.GetLabels())
+		}
 		if one.GetLabels()[state.LabelObject] != "" {
 			shared = append(shared, one)
 		}
@@ -271,11 +278,19 @@ func (p *Provider) owners(ctx context.Context) (owners map[types.UID]types.Names
 	return owners, shared, nil
 }
 
+// holds says whether a point refers to the pod's own store.
+func (p *Provider) holds(ctx context.Context, uid types.UID) (bool, error) {
+	if p.Forks == nil || uid == "" {
+		return false, nil
+	}
+	return p.Forks.Holds(ctx, uid)
+}
+
 // leftovers removes what a pod had besides its machine: its root disk and its own store.
 func (p *Provider) leftovers(ctx context.Context, uid types.UID) error {
 	labels := p.labels(uid)
 	labels[state.LabelRole] = string(state.RolePod) // never a volume
-	disks, err := p.Virtax.Disk.List(ctx, &diskpb.ListRequest{Matching: &modelpb.Matching{Labels: labels}})
+	disks, err := p.Virtax.Disk.List(ctx, &diskpb.ListRequest{Matching: &modelpb.Matching{Labels: labels}, Frozen: proto.Bool(false)})
 	if err != nil {
 		return err
 	}
@@ -284,6 +299,10 @@ func (p *Provider) leftovers(ctx context.Context, uid types.UID) error {
 		if err != nil && !client.Is(err, "no-such-disk") {
 			return fmt.Errorf("remove the disk %s: %w", disk.GetName(), err)
 		}
+	}
+	// The store that a point refers to is removed at a later look, once the point is gone.
+	if held, err := p.holds(ctx, uid); held || err != nil {
+		return err
 	}
 	labels[state.LabelRole] = string(state.RoleSecret)
 	list, err := p.Virtax.Secret.ListStores(ctx, &secretpb.ListStoresRequest{Matching: &modelpb.Matching{Labels: labels}})

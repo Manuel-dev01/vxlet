@@ -79,4 +79,8 @@ kubectl apply -f deploy/metrics-server.yaml   # kubectl top works some 30 s late
 
 `journalctl -u vxlet -f` shows its log. For a new build: `make build`, install it again, `sudo systemctl restart vxlet`. The pods go on meanwhile.
 
+For PersistentVolumeClaims and snapshots, go on with [csi/README.md](csi/README.md).
+
+To have a Deployment scale by fork, put the annotation `vxlet.dev/scale: fork` on its pod template (`spec.template.metadata.annotations`). The first replica starts from the image, and the others from its memory. `kubectl describe pod` says which pod a replica was forked from, and the ReplicaSet's events say why when its pods cannot be forked.
+
 `deploy/k3s-down.sh` removes the k3s port, machine and disks, and `--keep-data` leaves the data disk. The API on port 7400 is plaintext with a bearer key: close it to the outside in the provider's firewall.

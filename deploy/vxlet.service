@@ -13,7 +13,9 @@ User=SSH_USER
 # VIRTAX_API, VIRTAX_API_KEY and KUBECONFIG. It holds the cluster's key: mode 600, and
 # outside every repository.
 EnvironmentFile=/etc/vxlet/env
-ExecStart=/usr/local/bin/vxlet up --cluster dev
+ExecStart=/usr/local/bin/vxlet up --cluster dev --csi-socket /run/vxlet/csi.sock
+RuntimeDirectory=vxlet
+RuntimeDirectoryMode=0700
 Restart=always
 RestartSec=2
 TimeoutStopSec=30

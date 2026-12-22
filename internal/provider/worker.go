@@ -3,8 +3,6 @@ package provider
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -21,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
+	"github.com/Manuel-dev01/vxlet/internal/forkscale"
 	"github.com/Manuel-dev01/vxlet/internal/inside"
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/internal/state"
@@ -80,6 +79,9 @@ type worker struct {
 	image   string            // the pod's image by digest, when this controller fetched it
 	renewAt time.Time
 	poll    time.Duration
+	waits   *Waiting  // what the pod waits for that has no machine yet
+	making  *made     // what its machine was made with, until a fork has it all
+	forming time.Time // since when a fork runs without an identity of its own
 
 	// The run of the container, as far as this controller knows it.
 	boot      string         // the guest's boot, and
@@ -255,7 +257,7 @@ func (w *worker) tell(seen sight) {
 		w.log.Info("phase", "was", w.latest.Status.Phase, "is", status.Phase, "machine", w.machine)
 	}
 	w.latest.Status = status
-	w.forked = seen.machine.GetLabels()[state.LabelForkedFrom] != "" && status.ContainerStatuses[0].RestartCount == 0
+	w.forked = forks(seen.machine) && status.ContainerStatuses[0].RestartCount == 0
 	w.mu.Unlock()
 	w.send(drifted)
 }
@@ -377,16 +379,23 @@ func (w *worker) live(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 			w.tell(sight{gone: true})
 			return idle, nil
 		}
-		w.tell(sight{})
-		err := w.create(ctx, pod)
+		w.tell(sight{waiting: w.waits})
+		after, err := w.create(ctx, pod)
 		if errors.Is(err, errUnwanted) {
 			return 0, nil
 		}
 		if err != nil {
+			w.waits = nil
 			w.tell(sight{waiting: waitingFor(err)})
 			return 0, err
 		}
-		return 0, nil
+		w.tell(sight{waiting: w.waits})
+		return after, nil
+	}
+	if nascent(pod, machine) {
+		if done, after, err := w.form(ctx, pod, machine); !done {
+			return after, err
+		}
 	}
 	return w.watch(ctx, pod, machine)
 }
@@ -454,6 +463,11 @@ func (w *worker) find(ctx context.Context) (*clusterpb.Placed, error) {
 
 // destroy stops and removes a machine that never served anyone.
 func (w *worker) destroy(ctx context.Context, id string) error {
+	if w.p.Forks != nil {
+		if err := w.p.Forks.Release(ctx, id); err != nil {
+			return err
+		}
+	}
 	_, err := w.p.Virtax.Machine.Stop(ctx, &machinepb.StopRequest{Machine: id, Force: proto.Bool(true)})
 	if err == nil {
 		_, err = w.p.Virtax.UntilPhase(ctx, id, modelpb.Phase_PHASE_STOPPED)
@@ -467,24 +481,63 @@ func (w *worker) destroy(ctx context.Context, id string) error {
 	return err
 }
 
-// create makes the pod's machine from its image.
-func (w *worker) create(ctx context.Context, pod *corev1.Pod) error {
+// create makes the pod's machine, from its image or from the memory of another replica. For a pod that has to
+// wait first it says until when, and w.waits says for what.
+func (w *worker) create(ctx context.Context, pod *corev1.Pod) (time.Duration, error) {
 	if err := mapping.Supported(pod); err != nil {
-		return err // before an image is fetched for nothing
+		return 0, err // before an image is fetched for nothing
 	}
 	image, err := w.fetch(ctx, pod)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if digest := image.GetLabels()[state.LabelImageDigest]; digest != "" {
-		w.image = image.GetLabels()[state.LabelImage] + "@" + digest
+	objects, err := w.p.objects(pod.Namespace)
+	if err != nil {
+		return 0, err
 	}
-	root, err := w.root(ctx, pod, image)
+	digest := image.GetLabels()[state.LabelImageDigest]
+	hash, err := w.inputs(pod, objects, digest)
+	if err != nil {
+		return 0, err
+	}
+	var point *modelpb.Point
+	if hash != "" {
+		var next forkscale.Decision
+		if next, point, err = w.p.Forks.Next(ctx, pod, hash); err != nil {
+			return 0, err
+		}
+		if next.Action == forkscale.ActionWait {
+			w.waits = &Waiting{Reason: reasonCreating, Message: next.Message}
+			if next.Until.IsZero() {
+				return idle, nil
+			}
+			return min(idle, max(0, time.Until(next.Until))), nil
+		}
+	}
+	w.waits = nil
+
+	err = w.start(ctx, pod, image, point, hash)
+	if failed, ok := errors.AsType[forkFailed](err); ok && point != nil {
+		w.p.Forks.Forked(pod, point.GetId(), failed.error)
+	}
+	if errors.Is(err, errChanged) {
+		return 0, nil
+	}
+	return 0, err
+}
+
+// errChanged says that the pod would get something else by now than when it was said how it starts.
+var errChanged = errors.New("what the pod gets has changed")
+
+// start makes the pod's machine from a point, or from the image when there is none. hash is of what the pod
+// was to get when that was decided.
+func (w *worker) start(ctx context.Context, pod *corev1.Pod, image *modelpb.Disk, point *modelpb.Point, hash string) error {
+	root, err := w.root(ctx, pod, image, point)
 	if errors.Is(err, errUnwanted) {
 		return err
 	}
 	if err != nil {
-		return fmt.Errorf("the root disk: %w", err)
+		return fmt.Errorf("the root disk: %w", forkFailed{err})
 	}
 	select {
 	case w.p.creating <- struct{}{}:
@@ -494,51 +547,47 @@ func (w *worker) create(ctx context.Context, pod *corev1.Pod) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	objects, err := w.p.objects(pod.Namespace)
+	objects, err := w.p.objects(pod.Namespace) // as they are after the wait
 	if err != nil {
 		return err
 	}
-	plan, err := mapping.New(mapping.Input{
-		Pod: pod, Objects: objects, Cluster: w.p.Cluster, Image: image.GetSays(), RootDisk: root, AgentToken: rand.Text(),
-	})
+	now, err := w.inputs(pod, objects, image.GetLabels()[state.LabelImageDigest])
 	if err != nil {
 		return err
 	}
-	stores := map[string]string{}
-	for _, store := range plan.Stores {
-		if store.Name != plan.PodStore {
-			stores[store.Name], err = w.p.sharedStore(ctx, store)
-		} else {
-			for _, token := range plan.Tokens {
-				if store.Data[token.Entry], err = w.p.token(ctx, pod, token); err != nil {
-					return err
-				}
-			}
-			w.renewAt = renewal(plan.Tokens, time.Now())
-			stores[store.Name], err = w.p.fill(ctx, store)
-		}
-		if err != nil {
-			return fmt.Errorf("the secret store %s: %w", store.Name, err)
-		}
+	if now != hash {
+		return errChanged
 	}
-	request, err := plan.Request(stores)
+	making, err := w.make(ctx, pod, mapping.Input{Objects: objects, Image: image.GetSays(), RootDisk: root, InputsHash: hash})
+	if err != nil {
+		return err
+	}
+	var request *machinepb.CreateRequest
+	if point != nil {
+		if request, err = making.plan.ForkRequest(point); err != nil {
+			err = forkFailed{err}
+		}
+	} else {
+		request, err = making.plan.Request(making.stores)
+	}
 	if err != nil {
 		return err
 	}
 	machine, err := w.p.Virtax.Machine.Create(ctx, request)
 	if err != nil {
-		if client.Is(err, "no-such-store") || client.Is(err, "no-such-secret") {
-			for name := range stores {
-				w.p.stores.forget(name)
-			}
-		}
-		return fmt.Errorf("the machine: %w", err)
+		w.p.forgetStores(err, making.stores)
+		return fmt.Errorf("the machine: %w", forkFailed{err})
 	}
-	for _, warning := range plan.Warnings {
+	for _, warning := range making.plan.Warnings {
 		w.log.Warn("not as on another node", "warning", warning)
 	}
-	w.log.Info("made the machine", "machine", machine.GetId())
-	w.event(corev1.EventTypeNormal, eventCreated, "Created machine %s", machine.GetId())
+	w.log.Info("made the machine", "machine", machine.GetId(), "point", point.GetId())
+	if point != nil {
+		w.making = making
+		w.event(corev1.EventTypeNormal, eventCreated, "Created machine %s from the memory of the pod %s", machine.GetId(), point.GetLabels()[state.LabelPod])
+	} else {
+		w.event(corev1.EventTypeNormal, eventCreated, "Created machine %s", machine.GetId())
+	}
 	w.has(machine.GetId())
 	return nil
 }
@@ -551,6 +600,10 @@ func (w *worker) fetch(ctx context.Context, pod *corev1.Pod) (*modelpb.Disk, err
 	image, err := w.p.Image(ctx, pod, &pod.Spec.Containers[0])
 	if err != nil && context.Cause(ctx) == errUnwanted {
 		return nil, errUnwanted
+	}
+	if digest := image.GetLabels()[state.LabelImageDigest]; err == nil && digest != "" {
+		w.image = image.GetLabels()[state.LabelImage] + "@" + digest
+		w.p.digests.Store(pod.Spec.Containers[0].Image, digest)
 	}
 	return image, err
 }
@@ -605,24 +658,37 @@ func (p *Provider) objects(namespace string) (mapping.Objects, error) {
 	return objects, nil
 }
 
-// root is the pod's own disk, a copy of its image's.
-func (w *worker) root(ctx context.Context, pod *corev1.Pod, image *modelpb.Disk) (string, error) {
+// root is the pod's own disk: a copy of its image's, or of the one that goes with the memory of a point.
+func (w *worker) root(ctx context.Context, pod *corev1.Pod, image *modelpb.Disk, point *modelpb.Point) (string, error) {
 	name := state.RootName(string(pod.UID))
 	want := state.ForPod(w.p.Cluster.Name, state.RolePod, state.Pod{
 		UID: string(pod.UID), Namespace: pod.Namespace, Name: pod.Name, Run: pod.Labels[state.LabelRun],
 	})
-	list, err := w.p.Virtax.Disk.List(ctx, &diskpb.ListRequest{Matching: &modelpb.Matching{Name: &name, Labels: want}})
+	copies := &diskpb.CopyRequest{Disk: image.GetId(), Described: &modelpb.Described{Name: &name, Labels: &modelpb.Labels{Labels: want}}}
+	if point != nil {
+		var err error
+		if copies, err = mapping.ForkDisk(w.p.Cluster.Name, pod, point); err != nil {
+			return "", err
+		}
+	}
+	list, err := w.p.Virtax.Disk.List(ctx, &diskpb.ListRequest{Matching: &modelpb.Matching{Name: &name, Labels: want}, Frozen: proto.Bool(false)})
 	if err != nil {
 		return "", err
 	}
-	disks := slices.DeleteFunc(list.GetDisks(), func(d *modelpb.Disk) bool { return d.Failed != nil }) // removed with the pod
 	var id string
-	if len(disks) > 0 {
-		id = disks[0].GetId()
-	} else {
-		disk, err := w.p.Virtax.Disk.Copy(ctx, &diskpb.CopyRequest{
-			Disk: image.GetId(), Described: &modelpb.Described{Name: &name, Labels: &modelpb.Labels{Labels: want}},
-		})
+	for _, disk := range list.GetDisks() {
+		switch {
+		case disk.Failed != nil: // removed with the pod
+		case disk.GetLabels()[state.LabelPoint] != point.GetId(): // of a try to start the pod in another way
+			if _, err := w.p.Virtax.Disk.Remove(ctx, &diskpb.RemoveRequest{Disk: disk.GetId()}); err != nil && !client.Is(err, "no-such-disk") {
+				return "", err
+			}
+		case id == "":
+			id = disk.GetId()
+		}
+	}
+	if id == "" {
+		disk, err := w.p.Virtax.Disk.Copy(ctx, copies)
 		if err != nil {
 			return "", err
 		}
@@ -723,7 +789,7 @@ func (w *worker) serve(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 		w.poll = min(2*w.poll, lastPoll)
 		return after, nil
 	}
-	config, ok := agentConfig(machine)
+	config, ok := mapping.AgentConfig(machine)
 	if !ok {
 		seen.message = "the machine has no agent of vxlet's"
 		return idle, nil
@@ -785,6 +851,9 @@ func (w *worker) serve(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 		w.startProber(pod, machine)
 	}
 	w.serves(seen)
+	if seen.ready {
+		w.offer(pod, machine)
+	}
 	return w.renew(ctx, pod)
 }
 
@@ -817,19 +886,9 @@ func (w *worker) reidentify(ctx context.Context, agent agentv1.AgentClient, pod 
 	}
 	answer, err := agent.Reidentify(ctx, identity)
 	if err == nil && answer.GetOnForkExit() != 0 {
-		err = fmt.Errorf("the on-fork command ended with %d: %s", answer.GetOnForkExit(), answer.GetOnForkOutput())
+		err = onForkFailed{fmt.Errorf("the on-fork command ended with %d: %s", answer.GetOnForkExit(), answer.GetOnForkOutput())}
 	}
 	return err
-}
-
-// agentConfig is what the agent of a machine is configured with. Its token is kept nowhere else.
-func agentConfig(machine *clusterpb.Placed) (config agentv1.Config, ok bool) {
-	for _, service := range machine.GetInside().GetServices() {
-		if service.GetService() == agentv1.ServiceName {
-			return config, json.Unmarshal([]byte(service.GetConfig()), &config) == nil
-		}
-	}
-	return config, false
 }
 
 // clear stops the pod's machine, removes it, and then all else that was the pod's.

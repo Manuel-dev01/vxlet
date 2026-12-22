@@ -9,7 +9,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/Manuel-dev01/vxlet/internal/inside"
-	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
 	machinepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/machine"
@@ -43,7 +42,9 @@ type halt struct {
 	cancel func()        // ends the hook
 	least  time.Time     // until when the container may take after its hook, whatever the grace
 	asked  bool          // the machine was asked to stop
-	forced time.Time     // when it was last forced to
+	// release is closed once no capture needs the machine any more; nil when none can.
+	release chan struct{}
+	forced  time.Time // when it was last forced to
 }
 
 // kill says that the container is stopped to be started again.
@@ -143,7 +144,7 @@ func (w *worker) startProber(pod *corev1.Pod, machine *clusterpb.Placed) {
 // boots from its disk.
 func (w *worker) comesWarm(pod *corev1.Pod, machine *clusterpb.Placed) bool {
 	again := len(pod.Status.ContainerStatuses) > 0 && pod.Status.ContainerStatuses[0].RestartCount > 0
-	return machine.GetLabels()[state.LabelForkedFrom] != "" && !again && w.anew.IsZero()
+	return forks(machine) && !again && w.anew.IsZero()
 }
 
 // stopProber ends what is known of the run of the container. No callback of the prober comes after it.
@@ -230,7 +231,7 @@ func graceOf(seconds *int64) time.Duration {
 func (w *worker) stop(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed, grace time.Duration) (time.Duration, error) {
 	now, h := time.Now(), &w.halt
 	if h.since.IsZero() {
-		h.since = now
+		h.since, h.release = now, w.release(pod, machine)
 		runs := machine.GetPhase() == modelpb.Phase_PHASE_RUNNING && len(pod.Spec.Containers) > 0
 		if grace > 0 && runs && pod.Spec.Containers[0].Lifecycle != nil && pod.Spec.Containers[0].Lifecycle.PreStop != nil {
 			ended := make(chan struct{})
@@ -260,6 +261,17 @@ func (w *worker) stop(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 		until = h.least
 	}
 	if left := until.Sub(now); left > 0 {
+		if !h.asked && h.release != nil {
+			// The capture may take half of the grace. The rest is for the container to stop by itself.
+			most := h.since.Add(grace / 2).Sub(now)
+			select {
+			case <-h.release:
+			default:
+				if most > 0 {
+					return most, nil
+				}
+			}
+		}
 		if !h.asked {
 			_, err := w.p.Virtax.Machine.Stop(ctx, &machinepb.StopRequest{
 				Machine: machine.GetId(), Grace: proto.Uint64(uint64(left.Milliseconds())),

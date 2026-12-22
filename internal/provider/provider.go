@@ -25,6 +25,7 @@ import (
 	"k8s.io/client-go/tools/record"
 
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
+	"github.com/Manuel-dev01/vxlet/internal/forkscale"
 	"github.com/Manuel-dev01/vxlet/internal/inside"
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/internal/state"
@@ -51,6 +52,10 @@ type Config struct {
 	ConfigMaps corev1listers.ConfigMapLister
 	Secrets    corev1listers.SecretLister
 	Services   corev1listers.ServiceLister
+	// Claims and Volumes are for pods with PersistentVolumeClaims. Call ClaimChanged when one of the claims is
+	// another than before.
+	Claims  corev1listers.PersistentVolumeClaimLister
+	Volumes corev1listers.PersistentVolumeLister
 
 	// Image gives the ready disk of the image of a pod's container. An error of it that is a *Waiting says
 	// what the container waits for.
@@ -58,6 +63,12 @@ type Config struct {
 	// Table is the newest Service table, with no token, and nil while there is none. A pod is not ready before
 	// it has it. Call ServicesChanged when there is a newer one. Without Table no pod gets one.
 	Table func() *agentv1.ServiceTable
+	// Forks says how the pods start that scale by fork. Its Changed is ForksChanged, and somebody else has to
+	// call its Run. When it is nil, all pods start from their images.
+	Forks *forkscale.Scaler
+	// AgentVersion is that of the agent that a machine gets. A pod does not start from the memory of one that has
+	// another.
+	AgentVersion string
 	// Events takes what happens to the pods, for kubectl describe. It may be nil.
 	Events record.EventRecorder
 
@@ -71,10 +82,12 @@ type Provider struct {
 	began    time.Time
 	streams  *inside.Streams
 	stores   stores
+	digests  sync.Map // by image, as pods name it: the digest it was last fetched with
 	creating chan struct{}
 	look     chan struct{} // has room for one: everything is to be looked at
 	// The kubelet's own, and shorter in tests.
 	crashFirst, crashMost time.Duration
+	formTime              time.Duration // formTime, and shorter in tests
 
 	mu       sync.Mutex
 	pods     map[types.UID]*worker
@@ -90,7 +103,7 @@ func New(ctx context.Context, config Config) *Provider {
 	}
 	return &Provider{
 		Config: config, ctx: ctx, began: time.Now(), streams: inside.NewStreams(config.Virtax),
-		creating: make(chan struct{}, createsAtOnce), look: make(chan struct{}, 1), crashFirst: crashFirst, crashMost: crashMost,
+		creating: make(chan struct{}, createsAtOnce), look: make(chan struct{}, 1), crashFirst: crashFirst, crashMost: crashMost, formTime: formTime,
 		pods: map[types.UID]*worker{}, names: map[types.NamespacedName]types.UID{}, machines: map[string]*worker{},
 	}
 }

@@ -19,14 +19,15 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	appsv1listers "k8s.io/client-go/listers/apps/v1"
 	corev1listers "k8s.io/client-go/listers/core/v1"
 	clienttesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/record"
 
-	"github.com/Manuel-dev01/vxlet/agent/guest"
 	"github.com/Manuel-dev01/vxlet/agent/guest/guesttest"
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
+	"github.com/Manuel-dev01/vxlet/internal/forkscale"
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
@@ -41,15 +42,13 @@ import (
 
 // inGuest is the agent in a fake machine, which a test can have hang.
 type inGuest struct {
-	*guest.Server
+	*guesttest.Machine
 	r *rig
 }
 
-func (inGuest) Memory() any { return nil }
-
 // Register has the calls come here, and not to the Server at once.
 func (g inGuest) Register(to grpc.ServiceRegistrar) {
-	initpb.RegisterGuestServer(to, g.Server)
+	initpb.RegisterGuestServer(to, g.Machine)
 	agentv1.RegisterAgentServer(to, g)
 }
 
@@ -58,7 +57,7 @@ func (g inGuest) Status(ctx context.Context, r *agentv1.StatusRequest) (*agentv1
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
-	return g.Server.Status(ctx, r)
+	return g.Machine.Status(ctx, r)
 }
 
 func (g inGuest) Probe(ctx context.Context, r *agentv1.ProbeRequest) (*agentv1.ProbeResult, error) {
@@ -67,6 +66,15 @@ func (g inGuest) Probe(ctx context.Context, r *agentv1.ProbeRequest) (*agentv1.P
 		return nil, ctx.Err()
 	}
 	return &agentv1.ProbeResult{Success: true}, nil
+}
+
+func (g inGuest) Reidentify(ctx context.Context, to *agentv1.Identity) (*agentv1.Reidentified, error) {
+	if instead := g.r.reidentify.Load(); instead != nil {
+		if answer, err := (*instead)(to); answer != nil || err != nil {
+			return answer, err
+		}
+	}
+	return g.Machine.Reidentify(ctx, to)
 }
 
 // rig is a fake cluster with a provider.
@@ -79,29 +87,34 @@ type rig struct {
 	pods       cache.Indexer
 	configMaps cache.Indexer
 	secrets    cache.Indexer
+	sets       cache.Indexer
+	claims     cache.Indexer
+	volumes    cache.Indexer
 	table      atomic.Pointer[agentv1.ServiceTable]
 	image      *modelpb.Disk
 	events     *record.FakeRecorder
 	stopNow    context.CancelFunc
 	// hangs has every agent answer nothing, and probeHangs only no probe.
 	hangs, probeHangs atomic.Bool
+	// reidentify answers in the place of the agents, when it is set and gives something.
+	reidentify atomic.Pointer[func(*agentv1.Identity) (*agentv1.Reidentified, error)]
 
 	mu   sync.Mutex
 	told []*corev1.Pod
 }
 
-func newRig(t *testing.T) *rig {
+func newRig(t *testing.T, options ...fakecontrol.Option) *rig {
 	t.Helper()
-	var boots atomic.Int64
+	boot := guesttest.Boots(t)
 	index := func() cache.Indexer {
 		return cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
 	}
 	r := &rig{
-		t: t, kube: fake.NewClientset(), pods: index(), configMaps: index(), secrets: index(), events: record.NewFakeRecorder(1000),
+		t: t, kube: fake.NewClientset(), pods: index(), configMaps: index(), secrets: index(), sets: index(), claims: index(), volumes: index(), events: record.NewFakeRecorder(1000),
 	}
-	r.cluster = fakecontrol.New(t, fakecontrol.GuestService(agentv1.ServiceName, func(host fakecontrol.Host, _ any) fakecontrol.Guest {
-		return inGuest{guest.New(guest.Options{Root: t.TempDir(), System: guesttest.Kernel{Host: host, Boot: fmt.Sprint("boot-", boots.Add(1))}}), r}
-	}))
+	r.cluster = fakecontrol.New(t, append(options, fakecontrol.GuestService(agentv1.ServiceName, func(host fakecontrol.Host, from any) fakecontrol.Guest {
+		return inGuest{boot(host, from), r}
+	}))...)
 	r.api = r.cluster.Dial()
 	r.kube.PrependReactor("create", "serviceaccounts", func(action clienttesting.Action) (bool, runtime.Object, error) {
 		if action.GetSubresource() != "token" {
@@ -112,7 +125,8 @@ func newRig(t *testing.T) *rig {
 	})
 	r.table.Store(&agentv1.ServiceTable{Version: 5})
 	made, err := r.api.Disk.FromImage(t.Context(), &diskpb.FromImageRequest{Image: "nginx", Described: &modelpb.Described{
-		Name: proto.String("img-0"), Labels: &modelpb.Labels{Labels: state.ForCluster("test", state.RoleImage)}}})
+		Name: proto.String("img-0"), Labels: &modelpb.Labels{Labels: state.ForCluster("test", state.RoleImage).
+			With(state.LabelImage, "docker.io/library/nginx").With(state.LabelImageDigest, "sha256:0a1b")}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,15 +150,22 @@ func (r *rig) restart() {
 		r.t.Fatal(err)
 	}
 	services := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
-	r.Provider = New(ctx, Config{
+	var p *Provider // the one that these forks are for, also after another restart
+	forks := forkscale.New(ctx, forkscale.Config{
+		Virtax: r.api, Cluster: "test", Pods: corev1listers.NewPodLister(r.pods), ReplicaSets: appsv1listers.NewReplicaSetLister(r.sets),
+		Changed: func(rs types.UID) { p.ForksChanged(rs) },
+	})
+	p = New(ctx, Config{
 		Virtax: r.api, Kube: r.kube,
 		Cluster: mapping.Cluster{Name: "test", NetworkID: network, NodeName: "virtax-amd64", HostIP: "10.64.255.250",
 			Domain: "cluster.local", DNS: "10.43.0.10", ServiceCIDR: "10.43.0.0/16"},
 		Pods: corev1listers.NewPodLister(r.pods), ConfigMaps: corev1listers.NewConfigMapLister(r.configMaps),
 		Secrets: corev1listers.NewSecretLister(r.secrets), Services: corev1listers.NewServiceLister(services),
 		Image: func(context.Context, *corev1.Pod, *corev1.Container) (*modelpb.Disk, error) { return r.image, nil },
-		Table: r.table.Load, Events: r.events,
+		Table: r.table.Load, Events: r.events, Forks: forks, AgentVersion: "test",
+		Claims: corev1listers.NewPersistentVolumeClaimLister(r.claims), Volumes: corev1listers.NewPersistentVolumeLister(r.volumes),
 	})
+	r.Provider = p
 	r.crashFirst, r.crashMost = 300*time.Millisecond, 400*time.Millisecond
 	r.NotifyPods(ctx, func(pod *corev1.Pod) {
 		r.mu.Lock()
@@ -159,6 +180,7 @@ func (r *rig) restart() {
 		}
 	})
 	go func() { _ = r.Run(ctx) }()
+	go func() { _ = forks.Run(ctx) }()
 }
 
 func podOf(name string, change ...func(*corev1.Pod)) *corev1.Pod {
@@ -252,7 +274,9 @@ func (r *rig) machines() []*clusterpb.Placed {
 // left counts what the pods have in the cluster, without the image.
 func (r *rig) left() (machines, disks, stores int) {
 	r.t.Helper()
-	list, err := r.api.Disk.List(r.t.Context(), &diskpb.ListRequest{Matching: &modelpb.Matching{Labels: state.ForCluster("test", state.RolePod)}})
+	list, err := r.api.Disk.List(r.t.Context(), &diskpb.ListRequest{
+		Matching: &modelpb.Matching{Labels: state.ForCluster("test", state.RolePod)}, Frozen: proto.Bool(false), // those are of points
+	})
 	if err != nil {
 		r.t.Fatal(err)
 	}

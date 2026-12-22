@@ -22,6 +22,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -31,6 +32,8 @@ import (
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/workqueue"
 
+	"github.com/Manuel-dev01/vxlet/internal/csi"
+	"github.com/Manuel-dev01/vxlet/internal/forkscale"
 	"github.com/Manuel-dev01/vxlet/internal/images"
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/internal/netsvc"
@@ -76,6 +79,10 @@ type Config struct {
 	KubeCA []byte
 	// ClientCAFile holds the CA of the kubelet API's callers. It is read from the cluster when empty.
 	ClientCAFile string
+
+	// CSISocket is where the CSI driver listens for its sidecars. There is none when it is empty: of the nodes of
+	// a cluster only one serves it.
+	CSISocket string
 
 	// Version is shown as the node's kubelet version.
 	Version string
@@ -123,7 +130,11 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	cache := images.New(images.Config{Virtax: cfg.Virtax, Cluster: cfg.Cluster, Log: cfg.Log})
+	disks := images.New(images.Config{Virtax: cfg.Virtax, Cluster: cfg.Cluster, Log: cfg.Log})
+	forks := forkscale.New(ctx, forkscale.Config{
+		Virtax: cfg.Virtax, Cluster: cfg.Cluster, Pods: pods.Lister(), ReplicaSets: all.Apps().V1().ReplicaSets().Lister(),
+		Events: events, Changed: func(rs types.UID) { p.ForksChanged(rs) }, Log: cfg.Log.With("part", "ready-points"),
+	})
 	p = provider.New(ctx, provider.Config{
 		Virtax: cfg.Virtax, Kube: cfg.Kube,
 		Cluster: mapping.Cluster{
@@ -131,13 +142,20 @@ func Run(ctx context.Context, cfg Config) error {
 			Domain: cfg.Domain, DNS: cfg.DNS.String(), ServiceCIDR: cfg.ServiceCIDR.String(),
 		},
 		Pods: pods.Lister(), ConfigMaps: core.ConfigMaps().Lister(), Secrets: core.Secrets().Lister(), Services: core.Services().Lister(),
-		Image: image(cache, core.Secrets().Lister(), cfg.Architecture, cfg.Log),
-		Table: services.Table, Events: events, Log: cfg.Log,
+		Claims: core.PersistentVolumeClaims().Lister(), Volumes: core.PersistentVolumes().Lister(),
+		Image: image(disks, core.Secrets().Lister(), cfg.Architecture, cfg.Log),
+		Table: services.Table, Forks: forks, AgentVersion: cfg.Version, Events: events, Log: cfg.Log,
 	})
 	if err := follow(ctx, core.Secrets().Informer(), core.ConfigMaps().Informer(), p, cfg.Log); err != nil {
 		return err
 	}
 
+	bound := func(claim any) { p.ClaimChanged(claim.(*corev1.PersistentVolumeClaim)) }
+	if _, err := core.PersistentVolumeClaims().Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
+		AddFunc: bound, UpdateFunc: func(_, now any) { bound(now) },
+	}); err != nil {
+		return err
+	}
 	if err := release(ctx, pods.Informer(), cfg.Kube, p, cfg.Log); err != nil {
 		return err
 	}
@@ -205,6 +223,11 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	start("the Services", services.Run)
 	start("the pods", p.Run)
+	start("the ready-points", forks.Run)
+	if cfg.CSISocket != "" {
+		driver := csi.New(csi.Config{Virtax: cfg.Virtax, Cluster: cfg.Cluster, Version: cfg.Version, Log: cfg.Log.With("part", "csi")})
+		start("the CSI driver", func(ctx context.Context) error { return driver.Serve(ctx, cfg.CSISocket) })
+	}
 	start("the certificate", func(ctx context.Context) error { certificate.Run(ctx); return nil })
 	start("the kubelet API", func(context.Context) error {
 		return server.Serve(tls.NewListener(listener, node.TLSConfig(certificate)))

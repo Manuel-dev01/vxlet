@@ -50,6 +50,7 @@ func readUp(args []string, stderr io.Writer) (cfg controller.Config, kubeconfig 
 	services := flags.String("service-cidr", "10.43.0.0/16", "the `range` of the Services' addresses")
 	flags.StringVar(&cfg.ClientCAFile, "client-ca", "", "a `file` with the CA of the kubelet API's callers (read from the cluster when empty)")
 	flags.StringVar(&cfg.Dir, "dir", "", "the `directory` for the node's certificate (~/.local/state/vxlet/<cluster>)")
+	flags.StringVar(&cfg.CSISocket, "csi-socket", "", "the `file` where the CSI driver listens, for PersistentVolumeClaims (none when empty)")
 	debug := flags.Bool("debug", false, "log every step")
 	if err := parse(flags, args, stderr); err != nil {
 		return cfg, "", err

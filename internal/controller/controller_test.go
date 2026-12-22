@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/big"
@@ -28,6 +29,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/registry"
 	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	appsv1 "k8s.io/api/apps/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	certificatesv1 "k8s.io/api/certificates/v1"
@@ -177,7 +179,7 @@ func until(t *testing.T, what string, is func() bool) {
 // A pod goes through virtual-kubelet, the provider, a machine and its agent, and kubectl reaches it as it
 // does on a real node, through the kubelet's API.
 func TestRun(t *testing.T) {
-	k, control := newKube(t), fakecontrol.New(t, guesttest.Agent(t))
+	k, control := newKube(t), fakecontrol.New(t, guesttest.Agent(t), fakecontrol.PointsReadyAtOnce())
 	free, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -188,6 +190,12 @@ func TestRun(t *testing.T) {
 	if err := os.WriteFile(callers, k.caPEM(), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	short, err := os.MkdirTemp("", "v") // a socket's path has about a hundred characters at most
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(short) }()
+	socket := filepath.Join(short, "csi.sock")
 	var log bytes.Buffer
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
@@ -197,7 +205,7 @@ func TestRun(t *testing.T) {
 			Virtax: control.Dial(), Kube: k, Cluster: "test", Architecture: modelpb.Architecture_ARCHITECTURE_X86_64,
 			Address: netip.MustParseAddr("127.0.0.1"), Listen: listen,
 			Domain: "cluster.local", DNS: netip.MustParseAddr("10.43.0.10"), ServiceCIDR: netip.MustParsePrefix("10.43.0.0/16"),
-			KubeCA: k.caPEM(), ClientCAFile: callers, Version: "v1.37.1+vxlet.test", Log: slog.New(slog.NewTextHandler(&log, nil)),
+			KubeCA: k.caPEM(), ClientCAFile: callers, CSISocket: socket, Version: "v1.37.1+vxlet.test", Log: slog.New(slog.NewTextHandler(&log, nil)),
 		})
 	}()
 
@@ -212,12 +220,15 @@ func TestRun(t *testing.T) {
 	})
 	pods := k.CoreV1().Pods("default")
 	app := appImage(t)
-	create := func(name string, uid types.UID) {
-		_, err := pods.Create(ctx, &corev1.Pod{
+	create := func(name string, uid types.UID, change ...func(*corev1.Pod)) {
+		pod := &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name, UID: uid},
 			Spec:       corev1.PodSpec{NodeName: "virtax-amd64", Containers: []corev1.Container{{Name: "main", Image: app}}},
-		}, metav1.CreateOptions{})
-		if err != nil {
+		}
+		for _, one := range change {
+			one(pod)
+		}
+		if _, err := pods.Create(ctx, pod, metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -329,6 +340,53 @@ func TestRun(t *testing.T) {
 	})
 	control.Latency("Machine.Stop", 1500*time.Millisecond)
 	remove("db", 1)
+	control.Latency("Machine.Stop", 0)
+
+	// The replicas of a Deployment that asks for it start from the memory of the first.
+	replicas := int32(4)
+	rs, err := k.AppsV1().ReplicaSets("default").Create(ctx, &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "api-5d4", UID: "aaaabbbb-0000-4000-8000-000000000001", Labels: map[string]string{"pod-template-hash": "5d4"}},
+		Spec:       appsv1.ReplicaSetSpec{Replicas: &replicas},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range replicas {
+		create(fmt.Sprint("api-", i), types.UID(fmt.Sprintf("%08d-0000-4000-8000-000000000003", i)), func(pod *corev1.Pod) {
+			pod.Labels, pod.Annotations = map[string]string{"pod-template-hash": "5d4"}, map[string]string{"vxlet.dev/scale": "fork"}
+			pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(rs, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))}
+		})
+	}
+	addresses := map[string]bool{}
+	for i := range replicas {
+		until(t, "the replica is ready", func() bool {
+			of := statusOf(fmt.Sprint("api-", i)).ContainerStatuses
+			return len(of) > 0 && of[0].Ready
+		})
+		addresses[statusOf(fmt.Sprint("api-", i)).PodIP] = true
+	}
+	if len(addresses) != int(replicas) {
+		t.Errorf("%d replicas have the addresses %v", replicas, addresses)
+	}
+	if list, err = control.Dial().Machine.List(ctx, &machinepb.ListRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	forks := 0
+	for _, machine := range list.GetMachines() {
+		if machine.GetLabels()["vxlet.dev/forked-from"] != "" {
+			forks++
+		}
+	}
+	if forks != int(replicas)-1 {
+		t.Errorf("%d of %d replicas were forked", forks, replicas)
+	}
+
+	sidecar, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)
+	if err != nil {
+		t.Errorf("the CSI driver: %v", err)
+	} else {
+		_ = sidecar.Close()
+	}
 
 	stop()
 	select {

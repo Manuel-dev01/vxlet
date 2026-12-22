@@ -6,15 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"net/netip"
-	"os"
 	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -25,7 +22,6 @@ import (
 	corev1listers "k8s.io/client-go/listers/core/v1"
 	"k8s.io/client-go/tools/cache"
 
-	"github.com/Manuel-dev01/vxlet/agent/guest"
 	"github.com/Manuel-dev01/vxlet/agent/guest/guesttest"
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
@@ -37,89 +33,9 @@ import (
 	machinepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/machine"
 	networkpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/network"
 	pointpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/point"
-	initpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/init"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 	"github.com/Manuel-dev01/vxlet/virtax-go/testing/fakecontrol"
 )
-
-// kernel can also say that the machine has its source's address, while the agent of a fork is brought to where
-// its source's was.
-type kernel struct {
-	guesttest.Kernel
-	was *string
-}
-
-func (k *kernel) Address() (netip.Addr, error) {
-	if k.was != nil {
-		return netip.ParseAddr(*k.was)
-	}
-	return k.Kernel.Address()
-}
-
-// inGuest is the real agent in a fake machine. Unlike that of guesttest, a fork gets its memory and files.
-type inGuest struct {
-	*guest.Server
-	t      *testing.T
-	kernel *kernel
-	root   string
-
-	mu   sync.Mutex
-	last *initpb.ConfigureRequest
-}
-
-type memory struct {
-	boot, address, root string
-	last                *initpb.ConfigureRequest
-}
-
-func newGuest(t *testing.T) fakecontrol.NewGuest {
-	var mu sync.Mutex
-	boots := 0
-	return func(host fakecontrol.Host, from any) fakecontrol.Guest {
-		g := &inGuest{t: t, kernel: &kernel{Kernel: guesttest.Kernel{Host: host}}, root: t.TempDir()}
-		if from == nil {
-			mu.Lock()
-			boots++
-			g.kernel.Boot = fmt.Sprint("boot-", boots)
-			mu.Unlock()
-			g.Server = guest.New(guest.Options{Root: g.root, System: g.kernel})
-			return g
-		}
-		had := from.(memory)
-		if err := os.CopyFS(g.root, os.DirFS(had.root)); err != nil {
-			t.Error(err)
-		}
-		g.kernel.Boot, g.kernel.was = had.boot, &had.address
-		g.Server = guest.New(guest.Options{Root: g.root, System: g.kernel})
-		if _, err := g.Configure(context.Background(), had.last); err != nil {
-			t.Error(err)
-		}
-		g.kernel.was = nil
-		return g
-	}
-}
-
-func (g *inGuest) Configure(ctx context.Context, request *initpb.ConfigureRequest) (*initpb.ConfigureAnswer, error) {
-	g.mu.Lock()
-	g.last = request
-	g.mu.Unlock()
-	return g.Server.Configure(ctx, request)
-}
-
-func (g *inGuest) Memory() any {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	had := memory{boot: g.kernel.Boot, address: g.kernel.Host.Address(), root: g.t.TempDir(), last: g.last}
-	if err := os.CopyFS(had.root, os.DirFS(g.root)); err != nil {
-		g.t.Error(err)
-	}
-	return had
-}
-
-func (g *inGuest) Register(to grpc.ServiceRegistrar) {
-	initpb.RegisterGuestServer(to, g)
-	agentv1.RegisterAgentServer(to, g.Server)
-}
 
 // told is an event on a ReplicaSet.
 type told struct {
@@ -202,7 +118,7 @@ func newRig(t *testing.T, options ...fakecontrol.Option) *rig {
 	}
 	r := &rig{
 		t: t, pods: index(), sets: index(), changed: map[types.UID]int{},
-		cluster: fakecontrol.New(t, append(options, fakecontrol.GuestService(agentv1.ServiceName, newGuest(t)))...),
+		cluster: fakecontrol.New(t, append(options, guesttest.Agent(t))...),
 	}
 	r.api = r.cluster.Dial()
 	network, err := r.api.Network.Create(t.Context(), &networkpb.CreateRequest{})
