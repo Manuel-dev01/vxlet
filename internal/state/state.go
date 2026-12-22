@@ -30,6 +30,10 @@ const (
 	LabelRun          = "vxlet.dev/run"
 	LabelImage        = "vxlet.dev/image"
 	LabelImageDigest  = "vxlet.dev/image-digest"
+	// LabelPoint is on a fork's root disk and machine: the id of the point they were made from. A root
+	// disk without it is a copy of the image, and must not be given to a fork, whose memory expects the
+	// files of its point.
+	LabelPoint = "vxlet.dev/point"
 )
 
 // Role says what an object is for: the value of LabelRole.
