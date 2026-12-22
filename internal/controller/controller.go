@@ -63,8 +63,6 @@ type Config struct {
 	Port    int32
 	// Listen is where the kubelet API listens: the relay's target.
 	Listen string
-	// Overcommit is the workers' setting, and 0 when they have none.
-	Overcommit float64
 
 	// Domain, DNS and ServiceCIDR are the Kubernetes cluster's.
 	Domain      string
@@ -97,7 +95,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	nodeConfig := node.Config{
 		Virtax: cfg.Virtax, Cluster: cfg.Cluster, Architecture: cfg.Architecture, Address: cfg.Address, Port: cfg.Port,
-		Overcommit: cfg.Overcommit, Version: cfg.Version, Log: cfg.Log,
+		Version: cfg.Version, Log: cfg.Log,
 	}
 	status, err := node.New(nodeConfig)
 	if err != nil {

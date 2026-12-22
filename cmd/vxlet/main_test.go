@@ -66,8 +66,8 @@ func TestReadUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := fmt.Sprint(cfg.Cluster, cfg.Architecture, cfg.Address, cfg.Port, cfg.Listen, cfg.Overcommit, cfg.Domain, cfg.DNS, cfg.ServiceCIDR, cfg.Dir, cfg.Version, kubeconfig)
-	want := fmt.Sprint("demo", modelpb.Architecture_ARCHITECTURE_ARM64, "10.64.255.250", 10250, "127.0.0.1:10250", 2, "cluster.local", "10.43.0.10", "10.43.0.0/16",
+	got := fmt.Sprint(cfg.Cluster, cfg.Architecture, cfg.Address, cfg.Port, cfg.Listen, cfg.Domain, cfg.DNS, cfg.ServiceCIDR, cfg.Dir, cfg.Version, kubeconfig)
+	want := fmt.Sprint("demo", modelpb.Architecture_ARCHITECTURE_ARM64, "10.64.255.250", 10250, "127.0.0.1:10250", "cluster.local", "10.43.0.10", "10.43.0.0/16",
 		filepath.Join("state", "vxlet", "demo"), "v1.37.1+vxlet.dev", "")
 	if strings.ReplaceAll(got, " ", "") != strings.ReplaceAll(want, " ", "") {
 		t.Errorf("got  %s\nwant %s", got, want)

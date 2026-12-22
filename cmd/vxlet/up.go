@@ -45,7 +45,6 @@ func readUp(args []string, stderr io.Writer) (cfg controller.Config, kubeconfig 
 	address := flags.String("kubelet-address", "10.64.255.250", "the `address` of the relay vxlet-kubelet: \"at\" in cluster.toml")
 	port := flags.Int("kubelet-port", kubeletPort, "the relay's `port`")
 	flags.StringVar(&cfg.Listen, "listen", fmt.Sprint("127.0.0.1:", kubeletPort), "where to serve the kubelet API: the relay's target")
-	flags.Float64Var(&cfg.Overcommit, "overcommit", 2, "the workers' overcommit in cluster.toml; 0 when it is \"disabled\"")
 	flags.StringVar(&cfg.Domain, "cluster-domain", "cluster.local", "the Kubernetes cluster's DNS `domain`")
 	dns := flags.String("cluster-dns", "10.43.0.10", "the `address` of the Kubernetes cluster's DNS Service")
 	services := flags.String("service-cidr", "10.43.0.0/16", "the `range` of the Services' addresses")

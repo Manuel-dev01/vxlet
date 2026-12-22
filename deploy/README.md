@@ -1,4 +1,4 @@
-# From a fresh server to a ready k3s
+# From a fresh server to pods on virtax
 
 For Ubuntu 26.04 with KVM, as a user with passwordless `sudo`. Every script takes `--help` and is safe to run again. Steps 1 to 4 are done once.
 
@@ -15,16 +15,17 @@ gh auth login -s write:packages && gh repo clone Manuel-dev01/vxlet ~/vxlet && c
 deploy/preflight.sh                       # goes on only when nothing is missing
 ```
 
-**2. The relay's image.** It comes before virtax, because adding it later means stopping every machine.
+**2. The images of the relay and the agent.** They come before virtax, because adding them later means stopping every machine.
 
 ```bash
 TAG=v0.1.0; IMAGE=ghcr.io/manuel-dev01/vxlet-kubelet-relay:$TAG      # never reuse a tag
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=$TAG" -o out/relay/vxlet ./cmd/vxlet
 podman build --platform linux/amd64 -f deploy/relay.Containerfile -t $IMAGE out/relay
 gh auth token | podman login ghcr.io -u manuel-dev01 --password-stdin && podman push $IMAGE
+make agent-image VERSION=$TAG && podman push ghcr.io/manuel-dev01/vxlet-agent:$TAG
 ```
 
-Make the package public on GitHub (Packages, Package settings), then check that it can be had signed out: `podman logout ghcr.io && podman pull $IMAGE`.
+Make both packages public on GitHub (Packages, Package settings), then check that each can be had signed out: `podman logout ghcr.io && podman pull $IMAGE`.
 
 **3. virtax.** The installer works over SSH, here to the server itself.
 
@@ -38,7 +39,7 @@ R=https://storage.googleapis.com/virtax-releases/releases/0.1.18
 curl -fsSLO $R/virtax-install-linux-x86_64 && curl -fsSL $R/SHA256SUMS | grep ' virtax-install-linux-x86_64$' | sha256sum -c -
 mv virtax-install-linux-x86_64 virtax-install && chmod +x virtax-install
 sed "s/SSH_USER/$USER/; s/SERVER_IP/$IP/g; s/OUTSIDE_CARD/$CARD/" ~/vxlet/deploy/cluster.toml.example > cluster.toml
-sed -i '/^# \[\[cluster.host_services\]\]/,/^# config/s/^# //' cluster.toml      # the relay's image exists now
+sed -i '/^# \[\[cluster.host_services\]\]/,/^# config/s/^# //; /^# \[\[cluster.guest_services\]\]/,/^# hooks/s/^# //' cluster.toml      # their images exist now
 "${EDITOR:-nano}" cluster.toml            # the pool's size, if preflight.sh warned about the disk
 ./virtax-install up cluster.toml --dry-run && ./virtax-install up cluster.toml
 ```
@@ -62,5 +63,19 @@ deploy/k3s-up.sh                          # writes ~/.kube/config-vxlet-dev, mod
 export KUBECONFIG=~/.kube/config-vxlet-dev
 kubectl get --raw /readyz
 ```
+
+**6. vxlet.** Try it in the terminal first: `make build && bin/vxlet up`. It logs `the node is up`, and Ctrl-C ends it. Then run it as a service:
+
+```bash
+sudo install -m 755 bin/vxlet /usr/local/bin/vxlet
+sudo install -d -m 755 /etc/vxlet && sudo install -m 600 /dev/null /etc/vxlet/env
+printf 'VIRTAX_API=%s\nVIRTAX_API_KEY=%s\nKUBECONFIG=%s\n' "$VIRTAX_API" "$VIRTAX_API_KEY" "$KUBECONFIG" | sudo tee /etc/vxlet/env >/dev/null
+sed "s/SSH_USER/$USER/" deploy/vxlet.service | sudo tee /etc/systemd/system/vxlet.service >/dev/null
+sudo systemctl daemon-reload && sudo systemctl enable --now vxlet
+kubectl get nodes                         # virtax-amd64 is Ready
+kubectl run nginx --image=nginx && kubectl get pod nginx -o wide -w
+```
+
+`journalctl -u vxlet -f` shows its log. For a new build: `make build`, install it again, `sudo systemctl restart vxlet`. The pods go on meanwhile.
 
 `deploy/k3s-down.sh` removes the k3s port, machine and disks, and `--keep-data` leaves the data disk. The API on port 7400 is plaintext with a bearer key: close it to the outside in the provider's firewall.

@@ -31,6 +31,9 @@ const (
 	DefaultPort = 10250
 
 	maxPods = 1000
+
+	// defaultOvercommit is virtax's own, for a worker that has not said how many times its memory it gives.
+	defaultOvercommit = 2.0
 )
 
 // The reasons of the node's Ready condition.
@@ -59,9 +62,6 @@ type Config struct {
 	// Port is the port of the kubelet API there. The nodes of two architectures share the relay's address,
 	// so the second one needs another port.
 	Port int32
-	// Overcommit is the workers' setting: how many times its memory a worker may give to machines. 0 is
-	// "disabled", which sets no such limit.
-	Overcommit float64
 	// Version is shown as the node's kubelet version.
 	Version string
 
@@ -123,70 +123,73 @@ func NodeSpec(cfg Config) corev1.Node {
 }
 
 // capacity follows virtax's rule for the memory of a worker: what it has given to its machines, the new one
-// included, stays within its memory times the overcommit. The scheduler then refuses what virtax would. The
+// included, stays within its memory times its overcommit. The scheduler then refuses what virtax would. The
 // sum over the workers hides that a pod may fit on none of them; virtax answers NoRoom to that one.
 //
-// Without a ratio virtax adds nothing up, and only looks at whether the new machine fits beside the memory in
-// use now. Kubernetes has no such rule. A ratio of 1 would refuse most of what virtax takes. So the node
-// reports its memory once for every pod it may hold: no sum of pods that fit a worker reaches that, the
+// Without a ratio a worker adds nothing up, and only looks at whether the new machine fits beside the memory
+// in use now. Kubernetes has no such rule. A ratio of 1 would refuse most of what virtax takes. So such a
+// worker counts once for every pod the node may hold: no sum of pods that fit a worker reaches that, the
 // scheduler never stops at memory, and virtax alone decides.
 //
-// Whether Totals still counts a worker that is dead or drained is unverified until S3.
-func capacity(cfg Config, totals *clusterapi.Totals, machines []*clusterpb.Placed) (all, free corev1.ResourceList) {
-	var workers uint32
-	var cpus, memory uint64
-	if len(totals.GetByArchitecture()) > 0 {
-		for _, t := range totals.GetByArchitecture() {
-			if t.GetArchitecture() == cfg.Architecture {
-				workers, cpus, memory = t.GetWorkers(), t.GetCpus(), t.GetMemory()
-			}
+// Only workers that take machines count: not one that is dead, drained or excluded.
+func capacity(cfg Config, members []*clusterpb.Member, machines []*clusterpb.Placed) (all, free corev1.ResourceList) {
+	others := givenToOthers(cfg, machines)
+	var cpus, pods int64
+	var most, left float64
+	for _, member := range members {
+		worker := member.GetNode().GetWorker()
+		if worker == nil || member.GetHealth() != clusterpb.Health_HEALTH_ALIVE ||
+			member.GetMembership() != clusterpb.Membership_MEMBERSHIP_SERVING ||
+			member.GetPlacement() != clusterpb.Placement_PLACEMENT_INCLUDED ||
+			member.GetHas().GetArchitecture() != cfg.Architecture { // one that has not said is x86-64, the zero value
+			continue
 		}
-	} else if cfg.Architecture == modelpb.Architecture_ARCHITECTURE_X86_64 { // a cluster before rules 8
-		workers, cpus, memory = totals.GetWorkers(), totals.GetCpus(), totals.GetMemory()
-	}
-
-	most, others := float64(memory)*cfg.Overcommit, 0.0
-	if cfg.Overcommit == 0 {
-		most = float64(memory) * maxPods
-	} else {
-		others = float64(givenToOthers(cfg, machines))
-	}
-	pods := int64(maxPods)
-	if workers == 0 {
-		pods = 0 // or a pod that asks for nothing would be sent here
+		pods = maxPods // with no worker it stays 0, or a pod that asks for nothing would be sent here
+		cpus += int64(member.GetCpus())
+		memory := float64(member.GetMemoryTotal())
+		if member.GetOvercommit().GetDisabled() {
+			most += memory * maxPods
+			left += memory * maxPods
+			continue
+		}
+		times := defaultOvercommit
+		if said, ok := member.GetOvercommit().GetMost().(*clusterpb.Overcommit_Times); ok {
+			times = said.Times
+		}
+		most += memory * times
+		left += memory*times - float64(others[worker.GetName()])
 	}
 	list := func(memory float64) corev1.ResourceList {
 		return corev1.ResourceList{
-			corev1.ResourceCPU:    *resource.NewQuantity(int64(cpus), resource.DecimalSI),
+			corev1.ResourceCPU:    *resource.NewQuantity(cpus, resource.DecimalSI),
 			corev1.ResourceMemory: *resource.NewQuantity(int64(min(max(memory, 0), math.MaxInt64/2)), resource.BinarySI),
 			corev1.ResourcePods:   *resource.NewQuantity(pods, resource.DecimalSI),
 		}
 	}
-	return list(most), list(most - others)
+	return list(most), list(left)
 }
 
-// givenToOthers is the memory of the machines that the scheduler knows nothing of: the k3s server, and what
-// is not vxlet's. Memory is given by a worker, so a machine that is on none counts for nothing, and one that
-// moves counts on both sides.
-func givenToOthers(cfg Config, machines []*clusterpb.Placed) uint64 {
-	var sum uint64
+// givenToOthers is the memory that each worker has given to machines the scheduler knows nothing of: the k3s
+// server, and what is not vxlet's. A machine that is on no worker counts for nothing, and one that moves
+// counts on both.
+func givenToOthers(cfg Config, machines []*clusterpb.Placed) map[string]uint64 {
+	given := map[string]uint64{}
 	ours := state.ForCluster(cfg.Cluster, state.RolePod)
 	for _, m := range machines {
 		pod := true
 		for key, value := range ours {
 			pod = pod && m.GetLabels()[key] == value
 		}
-		if pod || m.GetNeeds().GetArchitecture() != cfg.Architecture {
+		if pod {
 			continue
 		}
-		if m.On != nil {
-			sum += m.GetShape().GetMemory()
-		}
-		if m.Moving != nil {
-			sum += m.GetShape().GetMemory()
+		for _, worker := range []*string{m.On, m.Moving} {
+			if worker != nil {
+				given[*worker] += m.GetShape().GetMemory()
+			}
 		}
 	}
-	return sum
+	return given
 }
 
 // Provider keeps a node's status true. It is virtual-kubelet's node.NodeProvider.
@@ -195,11 +198,8 @@ type Provider struct {
 	log *slog.Logger
 }
 
-// New makes the Provider of a node. It refuses an Overcommit that no worker can have.
+// New makes the Provider of a node.
 func New(cfg Config) (*Provider, error) {
-	if !(cfg.Overcommit >= 0) || math.IsInf(cfg.Overcommit, 0) {
-		return nil, fmt.Errorf("an overcommit of %v is not a ratio", cfg.Overcommit)
-	}
 	if !cfg.Address.IsValid() {
 		return nil, fmt.Errorf("the node %s has no address", Name(cfg.Architecture))
 	}
@@ -229,13 +229,13 @@ func (p *Provider) NotifyNodeStatus(ctx context.Context, notify func(*corev1.Nod
 		answered := time.Now()
 		for {
 			before := node.DeepCopy()
-			totals, machines, err := p.ask(ctx)
+			members, machines, err := p.ask(ctx)
 			switch {
 			case ctx.Err() != nil:
 				return
 			case err == nil:
 				answered = time.Now()
-				node.Status.Capacity, node.Status.Allocatable = capacity(p.cfg, totals, machines)
+				node.Status.Capacity, node.Status.Allocatable = capacity(p.cfg, members, machines)
 				ready(&node, corev1.ConditionTrue, ReasonReady, "virtax answers")
 			default:
 				p.log.Warn("virtax does not answer", "since", answered, "error", err)
@@ -258,15 +258,15 @@ func (p *Provider) NotifyNodeStatus(ctx context.Context, notify func(*corev1.Nod
 	}()
 }
 
-func (p *Provider) ask(ctx context.Context) (*clusterapi.Totals, []*clusterpb.Placed, error) {
+func (p *Provider) ask(ctx context.Context) ([]*clusterpb.Member, []*clusterpb.Placed, error) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	totals, err := p.cfg.Virtax.Cluster.Totals(ctx, &clusterapi.TotalsRequest{})
+	nodes, err := p.cfg.Virtax.Cluster.Nodes(ctx, &clusterapi.NodesRequest{})
 	if err != nil {
 		return nil, nil, err
 	}
 	machines, err := p.cfg.Virtax.Machine.List(ctx, &machinepb.ListRequest{})
-	return totals, machines.GetMachines(), err
+	return nodes.GetMembers(), machines.GetMachines(), err
 }
 
 func ready(node *corev1.Node, status corev1.ConditionStatus, reason, message string) {
