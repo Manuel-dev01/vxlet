@@ -18,8 +18,8 @@ import (
 )
 
 // gather is the least time between two tables. Each one goes to every pod, and a Deployment that grows
-// changes its endpoints many times in a second.
-const gather = 50 * time.Millisecond
+// changes its endpoints many times in a second. A change after a quiet time goes out at once.
+const gather = 250 * time.Millisecond
 
 // Watcher keeps the table of the cluster's Services up to date.
 type Watcher struct {

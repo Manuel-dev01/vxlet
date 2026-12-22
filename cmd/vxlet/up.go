@@ -39,7 +39,7 @@ var clusterName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?$`)
 // readUp makes the controller's configuration of the command line, without its two clients.
 func readUp(args []string, stderr io.Writer) (cfg controller.Config, kubeconfig string, err error) {
 	flags := flag.NewFlagSet("up", flag.ContinueOnError)
-	flags.StringVar(&cfg.Cluster, "cluster", "dev", "the vxlet cluster's `name`: all that vxlet makes in virtax is labelled with it")
+	flags.StringVar(&cfg.Cluster, "cluster", "dev", "the vxlet cluster's `name`: all that vxlet makes in virtax is labelled with it. Give each Kubernetes cluster its own")
 	flags.StringVar(&kubeconfig, "kubeconfig", "", "the `file` that opens the Kubernetes API ($KUBECONFIG, or ~/.kube/config)")
 	arch := flags.String("arch", "amd64", "the processors of the node's machines: amd64 or arm64")
 	address := flags.String("kubelet-address", "10.64.255.250", "the `address` of the relay vxlet-kubelet: \"at\" in cluster.toml")

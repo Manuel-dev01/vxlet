@@ -118,7 +118,7 @@ func Run(ctx context.Context, cfg Config) error {
 	pods, core := mine.Core().V1().Pods(), all.Core().V1()
 
 	var p *provider.Provider
-	services, err := netsvc.NewWatcher(all, cfg.ServiceCIDR, func() { p.Wake() }, cfg.Log)
+	services, err := netsvc.NewWatcher(all, cfg.ServiceCIDR, func() { p.ServicesChanged() }, cfg.Log)
 	if err != nil {
 		return err
 	}
@@ -137,14 +137,15 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 
-	if err := release(ctx, pods.Informer(), cfg.Kube, cfg.Log); err != nil {
+	if err := release(ctx, pods.Informer(), cfg.Kube, p, cfg.Log); err != nil {
 		return err
 	}
 
 	podController, err := vknode.NewPodController(vknode.PodControllerConfig{
-		PodClient: cfg.Kube.CoreV1(), PodInformer: pods, EventRecorder: events, Provider: p,
+		PodClient: podClient{cfg.Kube.CoreV1(), p}, PodInformer: pods, EventRecorder: events, Provider: p,
 		ConfigMapInformer: core.ConfigMaps(), SecretInformer: core.Secrets(), ServiceInformer: core.Services(),
 		SyncPodsFromKubernetesRateLimiter: retries(), DeletePodsFromKubernetesRateLimiter: retries(), SyncPodStatusFromProviderRateLimiter: retries(),
+		DeletePodsFromKubernetesShouldRetryFunc: again, SyncPodStatusFromProviderShouldRetryFunc: again,
 		SkipDownwardAPIResolution: true, // mapping does it
 	})
 	if err != nil {
@@ -229,6 +230,42 @@ func retries() workqueue.TypedRateLimiter[any] {
 	return workqueue.NewTypedItemExponentialFailureRateLimiter[any](5*time.Millisecond, time.Minute)
 }
 
+// again has virtual-kubelet try for as long as it takes. By default it gives up after twenty times, and a status
+// or a deletion would be lost when the API server is away for some minutes.
+func again(_ context.Context, _ string, _ int, _ time.Time, err error) (*time.Duration, error) {
+	if errors.Is(err, errStillRuns) {
+		soon := time.Second
+		return &soon, nil
+	}
+	return nil, nil // by the rate limiter
+}
+
+// errStillRuns is why a deleted pod does not leave the Kubernetes API yet.
+var errStillRuns = errors.New("the pod still runs")
+
+// podClient is what virtual-kubelet works on pods with. It deletes a pod when its time to stop is over, whether
+// or not it has stopped, and one that waits at once. The kubelet does so only once nothing of the pod runs.
+type podClient struct {
+	corev1client.PodsGetter
+	provider *provider.Provider
+}
+
+func (c podClient) Pods(namespace string) corev1client.PodInterface {
+	return podsOf{c.PodsGetter.Pods(namespace), c.provider}
+}
+
+type podsOf struct {
+	corev1client.PodInterface
+	provider *provider.Provider
+}
+
+func (c podsOf) Delete(ctx context.Context, name string, options metav1.DeleteOptions) error {
+	if of := options.Preconditions; of != nil && of.UID != nil && !c.provider.MayGo(*of.UID) {
+		return errStillRuns
+	}
+	return c.PodInterface.Delete(ctx, name, options)
+}
+
 // kubelet serves what kubectl and the API server ask of a kubelet.
 func kubelet(p *provider.Provider, pods corev1listers.PodLister) http.Handler {
 	return api.PodHandler(api.PodHandlerConfig{
@@ -270,12 +307,17 @@ func image(cache *images.Cache, secrets corev1listers.SecretLister, architecture
 	}
 }
 
-// release takes a deleted pod out of the Kubernetes API as soon as it has ended, as the kubelet does. By itself
+// release tells the provider of what changes in the pods, and takes a deleted pod out of the Kubernetes API as soon as it has ended, as the kubelet does. By itself
 // virtual-kubelet does so when the pod's time to stop is over, whenever the pod ended, and only then can a
 // StatefulSet replace it.
-func release(ctx context.Context, pods cache.SharedIndexInformer, kube kubernetes.Interface, log *slog.Logger) error {
-	_, err := pods.AddEventHandler(cache.ResourceEventHandlerFuncs{UpdateFunc: func(was, is any) {
+func release(ctx context.Context, pods cache.SharedIndexInformer, kube kubernetes.Interface, p *provider.Provider, log *slog.Logger) error {
+	_, err := pods.AddEventHandler(cache.ResourceEventHandlerFuncs{DeleteFunc: func(gone any) {
+		if _, missed := gone.(cache.DeletedFinalStateUnknown); missed {
+			p.Resync() // virtual-kubelet does nothing with this one
+		}
+	}, UpdateFunc: func(was, is any) {
 		pod := is.(*corev1.Pod)
+		p.Seen(pod)
 		ended := pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed
 		if pod.DeletionTimestamp == nil || !ended || was.(*corev1.Pod).Status.Phase == pod.Status.Phase {
 			return

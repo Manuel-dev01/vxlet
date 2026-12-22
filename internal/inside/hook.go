@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -36,19 +35,14 @@ func Hook(
 		if err != nil {
 			return err
 		}
-		how := ""
+		// What it wrote is not told, as it can hold a secret.
 		switch {
 		case result.Signal != "":
-			how = "the command was ended by signal " + result.Signal
+			return errors.New("the command was ended by signal " + result.Signal)
 		case result.Code != 0:
-			how = fmt.Sprintf("the command exited with code %d", result.Code)
-		default:
-			return nil
+			return fmt.Errorf("the command exited with code %d", result.Code)
 		}
-		if said := strings.TrimSpace(string(result.Output) + string(result.Errors)); said != "" {
-			how += ": " + said
-		}
-		return errors.New(failure(how).message) // cut to a length that fits an event
+		return nil
 	case handler.HTTPGet != nil:
 		request, err := agentRequest(&corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: handler.HTTPGet}}, container)
 		if err != nil {
