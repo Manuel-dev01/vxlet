@@ -4,7 +4,9 @@ import (
 	"context"
 
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/protobuf/proto"
 
+	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
 	clusterapi "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/cluster"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 )
@@ -137,6 +139,31 @@ func (s clusterServer) Totals(context.Context, *clusterapi.TotalsRequest) (*clus
 		Workers: sum.Workers, Machines: sum.Machines, Cpus: sum.Cpus, Memory: sum.Memory, MemoryUsed: sum.MemoryUsed,
 		Pool: 1024 * gib, PoolUsed: 0, ByArchitecture: []*clusterapi.ArchitectureTotals{sum},
 	}, nil
+}
+
+// Nodes gives the workers alone: the fake has no control nodes to speak of.
+func (s clusterServer) Nodes(context.Context, *clusterapi.NodesRequest) (*clusterapi.NodesAnswer, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	answer := &clusterapi.NodesAnswer{}
+	for _, w := range s.workers {
+		member := &clusterpb.Member{
+			Node:        &clusterpb.Learner{Kind: &clusterpb.Learner_Worker{Worker: &clusterpb.Worker{Name: w.name}}},
+			Cpus:        proto.Uint32(w.cpus),
+			MemoryTotal: proto.Uint64(w.memory),
+			MemoryInUse: proto.Uint64(w.inUse),
+			MemoryGiven: proto.Uint64(s.given(w)),
+			Overcommit:  &clusterpb.Overcommit{Most: &clusterpb.Overcommit_Times{Times: w.overcommit}},
+		}
+		if w.overcommit == 0 {
+			member.Overcommit.Most = &clusterpb.Overcommit_Disabled{Disabled: true}
+		}
+		if w.dead {
+			member.Health = clusterpb.Health_HEALTH_DEAD
+		}
+		answer.Members = append(answer.Members, member)
+	}
+	return answer, nil
 }
 
 func (s clusterServer) Version(context.Context, *clusterapi.VersionRequest) (*clusterapi.VersionAnswer, error) {

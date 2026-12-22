@@ -90,6 +90,10 @@ type agent struct {
 	probe func(context.Context, *agentv1.ProbeRequest) (*agentv1.ProbeResult, error)
 }
 
+func (a *agent) Status(context.Context, *agentv1.StatusRequest) (*agentv1.PodStatus, error) {
+	return &agentv1.PodStatus{}, nil
+}
+
 func (a *agent) Probe(ctx context.Context, r *agentv1.ProbeRequest) (*agentv1.ProbeResult, error) {
 	return a.probe(ctx, r)
 }

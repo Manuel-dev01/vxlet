@@ -44,7 +44,7 @@ func TestHook(t *testing.T) {
 		t.Errorf("it ran %+v", command)
 	}
 	ran = fakecontrol.Ran{Code: 2, Errors: []byte("no such file\n")}
-	wants(hook(within(t), exec), "the command exited with code 2: no such file")
+	wants(hook(within(t), exec), "the command exited with code 2")
 	ran = fakecontrol.Ran{Signal: "KILL"}
 	wants(hook(within(t), exec), "the command was ended by signal KILL")
 

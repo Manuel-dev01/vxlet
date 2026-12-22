@@ -44,6 +44,8 @@ const (
 	callTime = 15 * time.Minute
 	// defaultGrace is for a pod that does not say how long it takes to stop.
 	defaultGrace = 30 * time.Second
+	// driftTime is how long a status that was told may take to show in Kubernetes before it is told again.
+	driftTime = 2 * time.Second
 )
 
 // errDone says that nothing is left of the pod.
@@ -63,11 +65,14 @@ type worker struct {
 	// latest is the pod as Kubernetes last gave it, with the status that was last told.
 	latest   *corev1.Pod
 	told     bool // the status in latest was passed on
+	toldAt   time.Time
+	again    int // how often one was told again that did not arrive
 	removing bool
 	unwanted chan struct{} // closed once removing is true
 	grace    time.Duration
 	machine  string         // virtax's id, once known
 	failed   *inside.Failed // what the prober says of a container that has to be killed
+	backsOff bool           // a step failed, and the next one waits
 
 	// The rest is for the worker's own goroutine.
 	last    *clusterpb.Placed // the machine as last seen
@@ -86,6 +91,7 @@ type worker struct {
 
 	halt halt
 	kill *kill // set while the container is stopped to be started again
+	down bool  // the machine was seen stopped, and not since to be on its way up
 	// ended is when it ended, while it waits to be started again.
 	ended     time.Time
 	crashes   crashes
@@ -108,13 +114,77 @@ func (w *worker) wake() {
 	}
 }
 
+// nudge is wake for what can wait: a step that failed is not tried again before its time.
+func (w *worker) nudge() {
+	w.mu.Lock()
+	waits := w.backsOff
+	w.mu.Unlock()
+	if !waits {
+		w.wake()
+	}
+}
+
 func (w *worker) update(pod *corev1.Pod) {
 	w.mu.Lock()
-	status := w.latest.Status // the worker knows better
-	w.latest = pod.DeepCopy()
-	w.latest.Status = status
+	w.replace(pod)
 	w.mu.Unlock()
 	w.wake()
+}
+
+// replace takes over all of the pod as Kubernetes has it but for the part of the status that is the worker's,
+// who knows better. With w.mu held.
+func (w *worker) replace(pod *corev1.Pod) {
+	status := w.latest.Status
+	status.Conditions = append(conditions(status, true), conditions(pod.Status, false)...)
+	w.latest = pod.DeepCopy()
+	w.latest.Status = status
+}
+
+// inKubernetes is the pod as the lister has it, and nil when it has another of its name or none.
+func (w *worker) inKubernetes() *corev1.Pod {
+	of := nameOf(w.pod())
+	pod, err := w.p.Pods.Pods(of.Namespace).Get(of.Name)
+	if err != nil || pod.UID != w.uid {
+		return nil
+	}
+	return pod
+}
+
+// refresh takes over what others changed in the pod. virtual-kubelet does not hand over all of it, such as a
+// condition or a finalizer, and what it writes later would undo the change.
+func (w *worker) refresh() {
+	if pod := w.inKubernetes(); pod != nil {
+		w.mu.Lock()
+		w.replace(pod)
+		w.mu.Unlock()
+	}
+}
+
+// drifted says whether Kubernetes has another status than the one that was told, for longer than that takes
+// to arrive: somebody else wrote it, or the write was given up.
+func (w *worker) drifted() bool {
+	pod := w.inKubernetes()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return pod != nil && w.told && time.Since(w.toldAt) >= driftTime && !sameStatus(pod.Status, w.latest.Status)
+}
+
+// seen is for a pod that changed in Kubernetes.
+func (w *worker) seen(pod *corev1.Pod) {
+	w.mu.Lock()
+	news := !equality.Semantic.DeepEqual(conditions(pod.Status, false), conditions(w.latest.Status, false))
+	differs := !sameStatus(pod.Status, w.latest.Status)
+	w.mu.Unlock()
+	if news {
+		w.wake()
+	}
+	if differs { // most often because the last status is still on its way
+		time.AfterFunc(driftTime+firstRetry, func() {
+			if w.drifted() {
+				w.wake()
+			}
+		})
+	}
 }
 
 // remove has the pod stopped and removed. grace is in seconds, and nil when only the pod says it. A second
@@ -167,14 +237,16 @@ func (w *worker) has(id string) {
 
 // tell passes on what is seen, if it is news.
 func (w *worker) tell(seen sight) {
+	w.refresh()
+	drifted := w.drifted()
 	w.mu.Lock()
 	if len(w.latest.Spec.Containers) == 0 { // all that is known of the pod is its name
 		w.mu.Unlock()
 		return
 	}
 	seen.image = w.image
-	status := podStatus(w.latest, w.p.Cluster.HostIP, metav1.Now(), seen)
-	if w.told && equality.Semantic.DeepEqual(status, w.latest.Status) {
+	status := podStatus(w.latest, w.p.Cluster.HostIP, metav1.Now().Rfc3339Copy(), seen) // as exact as Kubernetes keeps it
+	if w.told && !drifted && equality.Semantic.DeepEqual(status, w.latest.Status) {
 		w.mu.Unlock()
 		return
 	}
@@ -182,13 +254,24 @@ func (w *worker) tell(seen sight) {
 		w.log.Info("phase", "was", w.latest.Status.Phase, "is", status.Phase, "machine", w.machine)
 	}
 	w.latest.Status = status
+	w.mu.Unlock()
+	w.send(drifted)
+}
+
+// send passes on the status as it is. again is for one that was passed on before: virtual-kubelet takes no
+// notice of a pod that equals the last one, and it puts in the right version itself.
+func (w *worker) send(again bool) {
+	w.mu.Lock()
 	w.told = false
 	pod := w.latest.DeepCopy()
+	if again {
+		w.again++
+		pod.ResourceVersion += fmt.Sprint("+", w.again)
+	}
 	w.mu.Unlock()
-
 	if w.p.tell(pod) {
 		w.mu.Lock()
-		w.told = true
+		w.told, w.toldAt = true, time.Now()
 		w.mu.Unlock()
 	}
 }
@@ -210,6 +293,9 @@ func (w *worker) run(ctx context.Context) {
 		default:
 			retry = firstRetry
 		}
+		w.mu.Lock()
+		w.backsOff = err != nil
+		w.mu.Unlock()
 		timer := time.NewTimer(after)
 		select {
 		case <-ctx.Done():
@@ -222,6 +308,7 @@ func (w *worker) run(ctx context.Context) {
 
 // step does what is next for the pod, and says when to look again.
 func (w *worker) step(ctx context.Context) (time.Duration, error) {
+	w.refresh()
 	w.mu.Lock()
 	pod, removing, grace := w.latest.DeepCopy(), w.removing, w.grace
 	w.mu.Unlock()
@@ -238,8 +325,49 @@ func (w *worker) step(ctx context.Context) (time.Duration, error) {
 	}
 	if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
 		w.stopProber()
+		if w.mu.Lock(); w.told {
+			w.mu.Unlock()
+			if w.drifted() {
+				w.send(true)
+			}
+		} else {
+			w.mu.Unlock()
+			w.send(false)
+		}
 		return idle, nil // it stays as it ended until it is deleted
 	}
+	until := deadline(pod)
+	if !until.IsZero() && !time.Now().Before(until) {
+		return w.expire(ctx, pod, machine)
+	}
+	after, err := w.live(ctx, pod, machine)
+	if !until.IsZero() {
+		after = min(after, max(0, time.Until(until)))
+	}
+	return after, err
+}
+
+// deadline is when a pod with activeDeadlineSeconds has to have ended, and zero for one without.
+func deadline(pod *corev1.Pod) time.Time {
+	if pod.Spec.ActiveDeadlineSeconds == nil || pod.Status.StartTime == nil {
+		return time.Time{}
+	}
+	return pod.Status.StartTime.Add(time.Duration(*pod.Spec.ActiveDeadlineSeconds) * time.Second)
+}
+
+// expire ends a pod that ran for longer than it may.
+func (w *worker) expire(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed) (time.Duration, error) {
+	stopped := modelpb.Phase_PHASE_STOPPED
+	if machine != nil && (machine.GetPhase() != stopped || machine.GetWanted() != stopped) {
+		return w.stop(ctx, pod, machine, graceOf(pod.Spec.TerminationGracePeriodSeconds))
+	}
+	w.stopProber()
+	w.tell(sight{machine: machine, gone: machine == nil && (w.last != nil || hadMachine(pod)), expired: true, why: expiredMessage})
+	return idle, nil
+}
+
+// live takes the next step of a pod that is to run.
+func (w *worker) live(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed) (time.Duration, error) {
 	if machine == nil {
 		if w.last != nil || hadMachine(pod) {
 			w.stopProber()
@@ -349,6 +477,13 @@ func (w *worker) create(ctx context.Context, pod *corev1.Pod) error {
 	if digest := image.GetLabels()[state.LabelImageDigest]; digest != "" {
 		w.image = image.GetLabels()[state.LabelImage] + "@" + digest
 	}
+	root, err := w.root(ctx, pod, image)
+	if errors.Is(err, errUnwanted) {
+		return err
+	}
+	if err != nil {
+		return fmt.Errorf("the root disk: %w", err)
+	}
 	select {
 	case w.p.creating <- struct{}{}:
 		defer func() { <-w.p.creating }()
@@ -360,10 +495,6 @@ func (w *worker) create(ctx context.Context, pod *corev1.Pod) error {
 	objects, err := w.p.objects(pod.Namespace)
 	if err != nil {
 		return err
-	}
-	root, err := w.root(ctx, pod, image)
-	if err != nil {
-		return fmt.Errorf("the root disk: %w", err)
 	}
 	plan, err := mapping.New(mapping.Input{
 		Pod: pod, Objects: objects, Cluster: w.p.Cluster, Image: image.GetSays(), RootDisk: root, AgentToken: rand.Text(),
@@ -413,20 +544,31 @@ func (w *worker) create(ctx context.Context, pod *corev1.Pod) error {
 // fetch waits for the pod's image, for as long as the pod is wanted. The steps after it are short and are
 // not cut off: a change whose answer nobody waits for can still be made, after the look for what is left.
 func (w *worker) fetch(ctx context.Context, pod *corev1.Pod) (*modelpb.Disk, error) {
-	ctx, cancel := context.WithCancelCause(ctx)
+	ctx, cancel := w.whileWanted(ctx, pod)
 	defer cancel(nil)
+	image, err := w.p.Image(ctx, pod, &pod.Spec.Containers[0])
+	if err != nil && context.Cause(ctx) == errUnwanted {
+		return nil, errUnwanted
+	}
+	return image, err
+}
+
+// whileWanted ends a wait, which changes nothing, when the pod is deleted or its time is over.
+func (w *worker) whileWanted(ctx context.Context, pod *corev1.Pod) (context.Context, context.CancelCauseFunc) {
+	stop := func() {}
+	if until := deadline(pod); !until.IsZero() {
+		ctx, stop = context.WithDeadline(ctx, until)
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
 	go func() {
+		defer stop()
 		select {
 		case <-w.unwanted:
 			cancel(errUnwanted)
 		case <-ctx.Done():
 		}
 	}()
-	image, err := w.p.Image(ctx, pod, &pod.Spec.Containers[0])
-	if err != nil && context.Cause(ctx) == errUnwanted {
-		return nil, errUnwanted
-	}
-	return image, err
+	return ctx, cancel
 }
 
 // objects are what the pods of a namespace can name.
@@ -484,13 +626,24 @@ func (w *worker) root(ctx context.Context, pod *corev1.Pod, image *modelpb.Disk)
 		}
 		id = disk.GetId()
 	}
+	ctx, cancel := w.whileWanted(ctx, pod)
+	defer cancel(nil)
 	_, err = w.p.Virtax.DiskReady(ctx, id)
+	if err != nil && context.Cause(ctx) == errUnwanted {
+		return "", errUnwanted
+	}
 	return id, err
 }
 
 // watch sees to a machine that is there.
 func (w *worker) watch(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed) (time.Duration, error) {
 	seen := sight{machine: machine}
+	if stopped := modelpb.Phase_PHASE_STOPPED; machine.GetPhase() == stopped && machine.GetWanted() == stopped {
+		w.down = true
+	} else if w.down {
+		// It was started again, also when the answer to that was lost. What it was stopped for is over.
+		w.down, w.ended, w.halt, w.kill = false, time.Time{}, halt{}, nil
+	}
 	switch machine.GetPhase() {
 	case modelpb.Phase_PHASE_RUNNING:
 		var after time.Duration
@@ -550,7 +703,7 @@ func (w *worker) serves(seen *sight) bool {
 	if w.prober == nil {
 		return false
 	}
-	seen.started, seen.ready, seen.message = w.prober.Result()
+	seen.started, seen.ready, _ = w.prober.Result() // why it is not is in the events: it can hold what a command wrote
 	return true
 }
 
