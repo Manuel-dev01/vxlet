@@ -1,0 +1,39 @@
+# One of everything the mapping supports.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: worker-0
+  namespace: shop
+  uid: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
+  labels: {app: worker}
+  annotations: {vxlet.dev/on-fork: "kill -HUP 1"}
+spec:
+  enableServiceLinks: false
+  hostname: worker
+  subdomain: workers
+  restartPolicy: OnFailure
+  dnsConfig: {options: [{name: ndots, value: "2"}]}
+  hostAliases: [{ip: 10.0.0.1, hostnames: [legacy]}]
+  securityContext: {runAsUser: 1000, fsGroup: 2000}
+  containers:
+    - name: worker
+      image: worker
+      command: [/bin/worker]
+      args: ["--db=$(DB_URL)", "--mode=$(MODE)"]
+      workingDir: /srv
+      env:
+        - {name: MODE, valueFrom: {configMapKeyRef: {name: app, key: MODE}}}
+        - {name: DB_PASSWORD, valueFrom: {secretKeyRef: {name: db, key: PASSWORD}}}
+        - {name: DB_URL, value: "pg://app:$(DB_PASSWORD)@db"}
+      resources: {requests: {cpu: 500m, memory: 300Mi}, limits: {cpu: "2", memory: 1Gi}}
+      resizePolicy: [{resourceName: memory, restartPolicy: NotRequired}]
+      volumeMounts:
+        - {name: data, mountPath: /data}
+        - {name: config, mountPath: /etc/app.yaml, subPath: app.yaml}
+        - {name: shm, mountPath: /dev/shm}
+        - {name: info, mountPath: /etc/podinfo}
+  volumes:
+    - {name: data, persistentVolumeClaim: {claimName: data}}
+    - {name: config, configMap: {name: app}}
+    - {name: shm, emptyDir: {medium: Memory, sizeLimit: 64Mi}}
+    - {name: info, downwardAPI: {items: [{path: labels, fieldRef: {fieldPath: metadata.labels}}]}}

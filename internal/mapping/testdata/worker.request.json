@@ -1,0 +1,145 @@
+{
+  "request": {
+    "described": {
+      "labels": {
+        "labels": {
+          "vxlet.dev/cluster": "dev",
+          "vxlet.dev/namespace": "shop",
+          "vxlet.dev/pod": "worker-0",
+          "vxlet.dev/pod-uid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "vxlet.dev/role": "pod"
+        }
+      },
+      "name": "p-aaaaaaaaaaaa"
+    },
+    "devices": [
+      {
+        "net": {
+          "name": "eth0",
+          "network": "net_1"
+        }
+      },
+      {
+        "block": {
+          "disk": "dsk_data",
+          "mountAt": "/data",
+          "name": "vol-data"
+        }
+      }
+    ],
+    "start": {
+      "oci": {
+        "disk": "dsk_root",
+        "inside": {
+          "environment": {
+            "env": {
+              "DB_PASSWORD": {
+                "secret": {
+                  "name": "PASSWORD",
+                  "store": "sto_of_sec-5ec5ec5ec5ec"
+                }
+              },
+              "DB_URL": {
+                "secret": {
+                  "name": "env.DB_URL",
+                  "store": "sto_of_sec-aaaaaaaaaaaa"
+                }
+              },
+              "KUBERNETES_PORT": {
+                "value": "tcp://10.43.0.1:443"
+              },
+              "KUBERNETES_PORT_443_TCP": {
+                "value": "tcp://10.43.0.1:443"
+              },
+              "KUBERNETES_PORT_443_TCP_ADDR": {
+                "value": "10.43.0.1"
+              },
+              "KUBERNETES_PORT_443_TCP_PORT": {
+                "value": "443"
+              },
+              "KUBERNETES_PORT_443_TCP_PROTO": {
+                "value": "tcp"
+              },
+              "KUBERNETES_SERVICE_HOST": {
+                "value": "10.43.0.1"
+              },
+              "KUBERNETES_SERVICE_PORT": {
+                "value": "443"
+              },
+              "KUBERNETES_SERVICE_PORT_HTTPS": {
+                "value": "443"
+              },
+              "MODE": {
+                "value": "fast"
+              }
+            },
+            "files": [
+              {
+                "mode": 420,
+                "path": "/etc/app.yaml",
+                "secret": {
+                  "name": "app.yaml",
+                  "store": "sto_of_sec-c0c0c0c0c0c0"
+                }
+              },
+              {
+                "mode": 420,
+                "path": "/etc/podinfo/labels",
+                "secret": {
+                  "name": "file.info.labels",
+                  "store": "sto_of_sec-aaaaaaaaaaaa"
+                }
+              }
+            ]
+          },
+          "run": {
+            "args": [
+              "--db=pg://app:hunter2@db",
+              "--mode=fast"
+            ],
+            "command": [
+              "/bin/worker"
+            ],
+            "user": "1000",
+            "whenItEnds": "WHEN_IT_ENDS_RESTART_ON_FAILURE",
+            "workdir": "/srv"
+          },
+          "services": [
+            {
+              "config": "{\"v\":1,\"token\":\"dG9rZW4=\",\"pod\":{\"namespace\":\"shop\",\"name\":\"worker-0\",\"uid\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"hostname\":\"worker\",\"subdomain\":\"workers\"},\"cluster\":{\"domain\":\"cluster.local\",\"dns\":\"10.43.0.10\",\"serviceCIDR\":\"10.43.0.0/16\"},\"dns\":{\"nameservers\":[\"10.43.0.10\"],\"search\":[\"shop.svc.cluster.local\",\"svc.cluster.local\",\"cluster.local\"],\"options\":[\"ndots:2\"]},\"hostAliases\":[{\"ip\":\"10.0.0.1\",\"hostnames\":[\"legacy\"]}],\"emptyDirs\":[{\"path\":\"/dev/shm\",\"memory\":true,\"sizeBytes\":67108864}],\"onFork\":\"kill -HUP 1\",\"generation\":1}",
+              "service": "vxlet-agent"
+            }
+          ]
+        },
+        "size": {
+          "cpus": 2,
+          "memory": "1073741824",
+          "most": {
+            "cpus": 2,
+            "memory": "2147483648"
+          }
+        }
+      }
+    }
+  },
+  "stores": {
+    "sec-5ec5ec5ec5ec": [
+      "PASSWORD",
+      "USER"
+    ],
+    "sec-aaaaaaaaaaaa": [
+      "env.DB_URL",
+      "file.info.labels"
+    ],
+    "sec-c0c0c0c0c0c0": [
+      "MODE",
+      "app.yaml",
+      "blob"
+    ]
+  },
+  "tokens": null,
+  "warnings": [
+    "securityContext.fsGroup is not applied",
+    "the command names the secret variable DB_URL, so its value is part of the machine's command, which virtax shows"
+  ]
+}

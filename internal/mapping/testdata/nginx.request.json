@@ -1,0 +1,147 @@
+{
+  "request": {
+    "described": {
+      "labels": {
+        "labels": {
+          "vxlet.dev/cluster": "dev",
+          "vxlet.dev/namespace": "shop",
+          "vxlet.dev/pod": "nginx",
+          "vxlet.dev/pod-uid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "vxlet.dev/role": "pod",
+          "vxlet.dev/run": "r7"
+        }
+      },
+      "name": "p-aaaaaaaaaaaa"
+    },
+    "devices": [
+      {
+        "net": {
+          "name": "eth0",
+          "network": "net_1"
+        }
+      }
+    ],
+    "start": {
+      "oci": {
+        "disk": "dsk_root",
+        "inside": {
+          "environment": {
+            "env": {
+              "KUBERNETES_PORT": {
+                "value": "tcp://10.43.0.1:443"
+              },
+              "KUBERNETES_PORT_443_TCP": {
+                "value": "tcp://10.43.0.1:443"
+              },
+              "KUBERNETES_PORT_443_TCP_ADDR": {
+                "value": "10.43.0.1"
+              },
+              "KUBERNETES_PORT_443_TCP_PORT": {
+                "value": "443"
+              },
+              "KUBERNETES_PORT_443_TCP_PROTO": {
+                "value": "tcp"
+              },
+              "KUBERNETES_SERVICE_HOST": {
+                "value": "10.43.0.1"
+              },
+              "KUBERNETES_SERVICE_PORT": {
+                "value": "443"
+              },
+              "KUBERNETES_SERVICE_PORT_HTTPS": {
+                "value": "443"
+              },
+              "REDIS_MASTER_PORT": {
+                "value": "tcp://10.43.17.4:6379"
+              },
+              "REDIS_MASTER_PORT_6379_TCP": {
+                "value": "tcp://10.43.17.4:6379"
+              },
+              "REDIS_MASTER_PORT_6379_TCP_ADDR": {
+                "value": "10.43.17.4"
+              },
+              "REDIS_MASTER_PORT_6379_TCP_PORT": {
+                "value": "6379"
+              },
+              "REDIS_MASTER_PORT_6379_TCP_PROTO": {
+                "value": "tcp"
+              },
+              "REDIS_MASTER_SERVICE_HOST": {
+                "value": "10.43.17.4"
+              },
+              "REDIS_MASTER_SERVICE_PORT": {
+                "value": "6379"
+              }
+            },
+            "files": [
+              {
+                "mode": 420,
+                "path": "/var/run/secrets/kubernetes.io/serviceaccount/token",
+                "secret": {
+                  "name": "token.kube-api-access-x7k2p.token",
+                  "store": "sto_of_sec-aaaaaaaaaaaa"
+                }
+              },
+              {
+                "mode": 420,
+                "path": "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt",
+                "secret": {
+                  "name": "ca.crt",
+                  "store": "sto_of_sec-cacacacacaca"
+                }
+              },
+              {
+                "mode": 420,
+                "path": "/var/run/secrets/kubernetes.io/serviceaccount/namespace",
+                "secret": {
+                  "name": "file.kube-api-access-x7k2p.namespace",
+                  "store": "sto_of_sec-aaaaaaaaaaaa"
+                }
+              }
+            ]
+          },
+          "run": {
+            "args": [
+              "serve"
+            ],
+            "command": [
+              "/entry"
+            ],
+            "whenItEnds": "WHEN_IT_ENDS_RESTART"
+          },
+          "services": [
+            {
+              "config": "{\"v\":1,\"token\":\"dG9rZW4=\",\"pod\":{\"namespace\":\"shop\",\"name\":\"nginx\",\"uid\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"hostname\":\"nginx\"},\"cluster\":{\"domain\":\"cluster.local\",\"dns\":\"10.43.0.10\",\"serviceCIDR\":\"10.43.0.0/16\"},\"dns\":{\"nameservers\":[\"10.43.0.10\"],\"search\":[\"shop.svc.cluster.local\",\"svc.cluster.local\",\"cluster.local\"],\"options\":[\"ndots:5\"]},\"generation\":1}",
+              "service": "vxlet-agent"
+            }
+          ]
+        },
+        "size": {
+          "cpus": 1,
+          "memory": "1073741824",
+          "most": {
+            "cpus": 1,
+            "memory": "1073741824"
+          }
+        }
+      }
+    }
+  },
+  "stores": {
+    "sec-aaaaaaaaaaaa": [
+      "file.kube-api-access-x7k2p.namespace",
+      "token.kube-api-access-x7k2p.token"
+    ],
+    "sec-cacacacacaca": [
+      "ca.crt"
+    ]
+  },
+  "tokens": [
+    {
+      "Entry": "token.kube-api-access-x7k2p.token",
+      "Audience": "",
+      "ExpirationSeconds": 3607
+    }
+  ],
+  "warnings": null
+}

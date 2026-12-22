@@ -1,0 +1,26 @@
+# kubectl run nginx --image=nginx, as the API server hands it to the kubelet.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: nginx
+  namespace: shop
+  uid: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
+  labels: {run: nginx, vxlet.dev/run: r7}
+spec:
+  containers:
+    - name: nginx
+      image: nginx
+      volumeMounts:
+        - {name: kube-api-access-x7k2p, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
+  enableServiceLinks: true
+  serviceAccountName: default
+  restartPolicy: Always
+  dnsPolicy: ClusterFirst
+  volumes:
+    - name: kube-api-access-x7k2p
+      projected:
+        defaultMode: 420
+        sources:
+          - serviceAccountToken: {expirationSeconds: 3607, path: token}
+          - configMap: {name: kube-root-ca.crt, items: [{key: ca.crt, path: ca.crt}]}
+          - downwardAPI: {items: [{path: namespace, fieldRef: {apiVersion: v1, fieldPath: metadata.namespace}}]}
