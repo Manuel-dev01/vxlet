@@ -1,0 +1,220 @@
+package guest
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
+)
+
+// The agent's own files. RunDir is expected to be a tmpfs, so that a fork finds the files in its
+// memory and a boot does not; each file says its boot all the same.
+const (
+	RunDir       = "/run/vxlet"
+	readyFile    = RunDir + "/ready"
+	identityFile = RunDir + "/identity.json"
+	tableFile    = RunDir + "/table.pb"
+	backingDir   = "/var/lib/vxlet/empty-dirs"
+)
+
+// put writes a file whole. Someone who reads it meanwhile sees the old one or the new one, except
+// where a rename is not possible, as over a file that is itself a mount.
+func put(path string, content []byte, mode fs.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	draft, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(draft.Name())
+	_, err = draft.Write(content)
+	err = errors.Join(err, draft.Chmod(mode), draft.Close())
+	if err != nil {
+		return err
+	}
+	if os.Rename(draft.Name(), path) == nil {
+		return nil
+	}
+	return os.WriteFile(path, content, mode)
+}
+
+// hosts is /etc/hosts, in the form the kubelet gives it.
+func hosts(pod agentv1.ConfigPod, domain, address string, aliases []agentv1.ConfigHostAlias) []byte {
+	var b bytes.Buffer
+	b.WriteString("# Written by vxlet.\n" +
+		"127.0.0.1\tlocalhost\n" +
+		"::1\tlocalhost ip6-localhost ip6-loopback\n" +
+		"fe00::0\tip6-localnet\n" +
+		"fe00::0\tip6-mcastprefix\n" +
+		"fe00::1\tip6-allnodes\n" +
+		"fe00::2\tip6-allrouters\n")
+	if address != "" && pod.Hostname != "" {
+		names := pod.Hostname
+		if pod.Subdomain != "" {
+			names = fmt.Sprintf("%s.%s.%s.svc.%s\t%s", pod.Hostname, pod.Subdomain, pod.Namespace, domain, pod.Hostname)
+		}
+		fmt.Fprintf(&b, "%s\t%s\n", address, names)
+	}
+	for _, alias := range aliases {
+		fmt.Fprintf(&b, "%s\t%s\n", alias.IP, strings.Join(alias.Hostnames, "\t"))
+	}
+	return b.Bytes()
+}
+
+// resolvConf is /etc/resolv.conf. With UseMachine it is the machine's own with what dns adds. What is
+// there already is not added again, so the result is the same however often it is made.
+func resolvConf(dns agentv1.ConfigDNS, machine []byte) []byte {
+	var servers, search, options, other []string
+	if dns.UseMachine {
+		if len(dns.Nameservers)+len(dns.Search)+len(dns.Options) == 0 {
+			return machine
+		}
+		for line := range strings.Lines(string(machine)) {
+			line = strings.TrimSpace(line)
+			words := strings.Fields(line)
+			switch {
+			case len(words) == 0:
+			case words[0] == "nameserver" && len(words) > 1:
+				servers = append(servers, words[1])
+			case words[0] == "search", words[0] == "domain":
+				search = words[1:]
+			case words[0] == "options":
+				options = append(options, words[1:]...)
+			default:
+				other = append(other, line)
+			}
+		}
+	}
+	add := func(to, more []string) []string {
+		for _, one := range more {
+			if !slices.Contains(to, one) {
+				to = append(to, one)
+			}
+		}
+		return to
+	}
+	// An option given again, such as ndots with another number, replaces the machine's.
+	name := func(option string) string { before, _, _ := strings.Cut(option, ":"); return before }
+	options = slices.DeleteFunc(options, func(old string) bool {
+		return slices.ContainsFunc(dns.Options, func(given string) bool { return name(given) == name(old) })
+	})
+	servers, search, options = add(servers, dns.Nameservers), add(search, dns.Search), add(options, dns.Options)
+
+	var b bytes.Buffer
+	for _, line := range other {
+		fmt.Fprintln(&b, line)
+	}
+	for _, server := range servers {
+		fmt.Fprintln(&b, "nameserver", server)
+	}
+	if len(search) > 0 {
+		fmt.Fprintln(&b, "search", strings.Join(search, " "))
+	}
+	if len(options) > 0 {
+		fmt.Fprintln(&b, "options", strings.Join(options, " "))
+	}
+	return b.Bytes()
+}
+
+// machineID is the pod's UID in the form of /etc/machine-id: unique, and the same for the pod's whole
+// life. A UID of another form gives a random one.
+func machineID(uid string) string {
+	id := strings.ToLower(strings.ReplaceAll(uid, "-", ""))
+	if raw, err := hex.DecodeString(id); err != nil || len(raw) != 16 {
+		return randomID()
+	}
+	return id
+}
+
+func randomID() string {
+	raw := make([]byte, 16)
+	_, _ = rand.Read(raw) // never fails: it ends the program instead
+	return hex.EncodeToString(raw)
+}
+
+func (s *Server) path(name string) string { return filepath.Join(s.root, name) }
+
+func (s *Server) writeMachineID(id string) error {
+	err := put(s.path("/etc/machine-id"), []byte(id+"\n"), 0o644)
+	// D-Bus reads its own, which is most often a link to the other.
+	dbus := s.path("/var/lib/dbus/machine-id")
+	if at, there := os.Lstat(dbus); there == nil && at.Mode().IsRegular() {
+		err = errors.Join(err, put(dbus, []byte(id+"\n"), 0o644))
+	}
+	return err
+}
+
+// writeNames gives the machine the names of its pod.
+func (s *Server) writeNames(config *agentv1.Config, address string) error {
+	var failed []error
+	if config.Pod.Hostname != "" {
+		failed = append(failed,
+			s.system.SetHostname(config.Pod.Hostname),
+			put(s.path("/etc/hostname"), []byte(config.Pod.Hostname+"\n"), 0o644))
+	}
+	failed = append(failed,
+		put(s.path("/etc/hosts"), hosts(config.Pod, config.Cluster.Domain, address, config.HostAliases), 0o644),
+		s.writeMachineID(machineID(config.Pod.UID)))
+
+	resolv := s.path("/etc/resolv.conf")
+	was, err := os.ReadFile(resolv)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		failed = append(failed, err)
+	}
+	if now := resolvConf(config.DNS, was); !bytes.Equal(now, was) {
+		failed = append(failed, put(resolv, now, 0o644))
+	}
+	return errors.Join(failed...)
+}
+
+// makeEmptyDirs makes the pod's emptyDir volumes. One that is there already stays as it is: an emptyDir
+// lives as long as its pod, and a fork keeps what its source had in it.
+func (s *Server) makeEmptyDirs(dirs []agentv1.ConfigEmptyDir) error {
+	var failed []error
+	for i, dir := range dirs {
+		at := s.path(dir.Path)
+		if err := os.MkdirAll(at, 0o777); err != nil {
+			failed = append(failed, err)
+			continue
+		}
+		if s.system.Mounted(at) {
+			continue
+		}
+		var backing string
+		if !dir.Memory {
+			backing = s.path(fmt.Sprintf("%s/%d", backingDir, i))
+			_, err := os.Stat(backing)
+			made := err == nil
+			has, err := os.ReadDir(at)
+			// What the image has at this path must not show in the volume, so an empty directory goes
+			// over it. A path with nothing in it is used as it is: the main command may be in it already.
+			if err == nil && len(has) == 0 && !made {
+				failed = append(failed, os.Chmod(at, 0o777))
+				err = put(s.path(fmt.Sprintf("%s/%d.plain", backingDir, i)), nil, 0o600)
+				failed = append(failed, err)
+				continue
+			}
+			if _, err := os.Stat(backing + ".plain"); err == nil {
+				continue // it was empty when the pod began, so what is in it is the pod's
+			}
+			if err := os.MkdirAll(backing, 0o777); err != nil {
+				failed = append(failed, err)
+				continue
+			}
+			failed = append(failed, os.Chmod(backing, 0o777))
+		}
+		if err := s.system.MountEmpty(at, backing, dir.SizeBytes); err != nil {
+			failed = append(failed, fmt.Errorf("emptyDir %s: %w", dir.Path, err))
+		}
+	}
+	return errors.Join(failed...)
+}

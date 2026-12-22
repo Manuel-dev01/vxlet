@@ -1,0 +1,551 @@
+package guest
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
+	initpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/init"
+)
+
+// fake is a kernel that keeps a list of what was done to it.
+type fake struct {
+	mu       sync.Mutex
+	address  string
+	boot     string
+	did      []string
+	scripts  []string
+	flows    []Flow
+	nft      func(script string) error
+	destroy  error
+	shell    func() (string, int, error)
+	mounted  map[string]string
+	hostname string
+}
+
+func (f *fake) note(what string) { f.mu.Lock(); f.did = append(f.did, what); f.mu.Unlock() }
+
+func (f *fake) Address() (netip.Addr, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return netip.ParseAddr(f.address)
+}
+func (f *fake) BootID() string { return f.boot }
+func (f *fake) SetHostname(name string) error {
+	f.hostname = name
+	f.note("hostname " + name)
+	return nil
+}
+func (f *fake) NFT(_ context.Context, script string) error {
+	f.scripts = append(f.scripts, script)
+	if strings.Contains(script, "vxlet-fork") {
+		f.note("silence")
+	} else {
+		f.note("services")
+	}
+	if f.nft != nil {
+		return f.nft(script)
+	}
+	return nil
+}
+func (f *fake) DestroySockets(addr netip.Addr) (int, error) {
+	f.note("destroy " + addr.String())
+	return 2, f.destroy
+}
+func (f *fake) ForgetFlows(drop func(Flow) bool) (int, error) {
+	f.note("forget")
+	before := len(f.flows)
+	f.flows = slices.DeleteFunc(f.flows, drop)
+	return before - len(f.flows), nil
+}
+func (f *fake) MountEmpty(path, backing string, _ int64) error {
+	f.mounted[filepath.ToSlash(path)] = filepath.ToSlash(backing)
+	return nil
+}
+func (f *fake) Mounted(path string) bool { _, there := f.mounted[filepath.ToSlash(path)]; return there }
+func (f *fake) Sync() error              { f.note("sync"); return nil }
+func (f *fake) Disk() (DiskUse, error)   { return DiskUse{Capacity: 100, Used: 40, InodesUsed: 7}, nil }
+func (f *fake) Shell(_ context.Context, command string, env []string) ([]byte, int, error) {
+	f.note("shell " + command + " as " + env[2])
+	output, exit, err := f.shell()
+	return []byte(output), exit, err
+}
+
+const sourceUID, forkUID = "6f1c2d3e-0000-4000-8000-0000000000aa", "6f1c2d3e-0000-4000-8000-0000000000bb"
+
+func configOf(name, uid, token string, generation uint64) agentv1.Config {
+	return agentv1.Config{
+		Version: 1, Token: token, Generation: generation,
+		Pod:     agentv1.ConfigPod{Namespace: "default", Name: name, UID: uid, Hostname: name},
+		Cluster: agentv1.ConfigCluster{Domain: "cluster.local", DNS: "10.43.0.10", ServiceCIDR: "10.43.0.0/16"},
+		DNS:     agentv1.ConfigDNS{Nameservers: []string{"10.43.0.10"}, Search: []string{"default.svc.cluster.local"}, Options: []string{"ndots:5"}},
+	}
+}
+
+type pod struct {
+	*Server
+	t      *testing.T
+	kernel *fake
+	root   string
+}
+
+func newPod(t *testing.T) *pod {
+	t.Helper()
+	p := &pod{t: t, root: t.TempDir(), kernel: &fake{address: "10.64.0.10", boot: "boot-1", mounted: map[string]string{}}}
+	p.restart()
+	return p
+}
+
+// restart is an agent that ends and is started again, in the same machine.
+func (p *pod) restart() { p.Server = New(Options{System: p.kernel, Root: p.root}) }
+
+func (p *pod) configure(config agentv1.Config) {
+	p.t.Helper()
+	text, _ := json.Marshal(config)
+	if _, err := p.Configure(p.t.Context(), &initpb.ConfigureRequest{Config: string(text), Machine: "mch_1"}); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+func (p *pod) hook(moment initpb.Hook) {
+	p.t.Helper()
+	if _, err := p.Hook(p.t.Context(), &initpb.HookRequest{Moment: moment}); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+func (p *pod) file(name string) string {
+	p.t.Helper()
+	text, err := os.ReadFile(filepath.Join(p.root, name))
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	return string(text)
+}
+
+func (p *pod) isReady() bool {
+	ctx, cancel := context.WithTimeout(p.t.Context(), time.Millisecond)
+	defer cancel()
+	return WaitReady(ctx, p.root, p.kernel.boot)
+}
+
+func (p *pod) status() *agentv1.PodStatus {
+	got, _ := p.Status(p.t.Context(), nil)
+	return got
+}
+
+func identityOf(name, uid, token string, generation uint64) *agentv1.Identity {
+	return &agentv1.Identity{Token: token, Generation: generation, Namespace: "default", Name: name, Uid: uid, Hostname: name, ForkedFrom: "source"}
+}
+
+func table(version uint64, token string, endpoint string) *agentv1.ServiceTable {
+	return &agentv1.ServiceTable{Token: token, Version: version, Services: []*agentv1.Service{{
+		Namespace: "kube-system", Name: "kube-dns", ClusterIp: "10.43.0.10",
+		Ports: []*agentv1.ServicePort{{Name: "dns", Protocol: agentv1.Protocol_PROTOCOL_UDP, Port: 53, Endpoints: []*agentv1.Endpoint{{Address: endpoint, Port: 53}}}},
+	}}}
+}
+
+func wantCode(t *testing.T, err error, want codes.Code) {
+	t.Helper()
+	if status.Code(err) != want {
+		t.Fatalf("got %v, want %v", err, want)
+	}
+}
+
+func TestColdPod(t *testing.T) {
+	p := newPod(t)
+	p.configure(configOf("source", sourceUID, "a", 1))
+	if p.isReady() {
+		t.Error("ready before the first Service table")
+	}
+	if got := p.file("/etc/hosts"); !strings.Contains(got, "10.64.0.10\tsource\n") || !strings.Contains(got, "127.0.0.1\tlocalhost\n") {
+		t.Errorf("hosts:\n%s", got)
+	}
+	if got, want := p.file("/etc/resolv.conf"), "nameserver 10.43.0.10\nsearch default.svc.cluster.local\noptions ndots:5\n"; got != want {
+		t.Errorf("resolv.conf: %q", got)
+	}
+	if got := p.file("/etc/machine-id"); got != "6f1c2d3e0000400080000000000000aa\n" {
+		t.Errorf("machine-id %q", got)
+	}
+	if p.kernel.hostname != "source" || p.file("/etc/hostname") != "source\n" {
+		t.Error("the host name is not the pod's")
+	}
+	if _, err := p.ApplyServices(t.Context(), table(4, "a", "10.64.0.9")); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.status(); !p.isReady() || !got.Reidentified || got.Generation != 1 || got.TableVersion != 4 || got.Address != "10.64.0.10" || len(got.Warnings) > 0 {
+		t.Errorf("status %v", got)
+	}
+}
+
+// Without a Service range there is no table to wait for, as in spike S1.
+func TestReadyWithoutServices(t *testing.T) {
+	p := newPod(t)
+	config := configOf("s1", sourceUID, "a", 1)
+	config.Cluster = agentv1.ConfigCluster{}
+	p.configure(config)
+	if !p.isReady() {
+		t.Error("not ready")
+	}
+}
+
+func TestConfigureRefuses(t *testing.T) {
+	p := newPod(t)
+	for _, text := range []string{"", "[]", `{"v":2,"generation":1}`, `{"v":1}`, `{"v":1,"token":"very-secret","generation":"x"}`} {
+		_, err := p.Configure(t.Context(), &initpb.ConfigureRequest{Config: text})
+		wantCode(t, err, codes.InvalidArgument)
+		if strings.Contains(err.Error(), "very-secret") {
+			t.Error("the error shows the token")
+		}
+	}
+}
+
+func fork(t *testing.T) *pod {
+	p := newPod(t)
+	p.configure(configOf("source", sourceUID, "a", 1))
+	if _, err := p.ApplyServices(t.Context(), table(4, "a", "10.64.0.9")); err != nil {
+		t.Fatal(err)
+	}
+	p.hook(initpb.Hook_HOOK_BEFORE_CAPTURE)
+	// From here on p is the fork: the same memory, with another address.
+	p.kernel.address, p.kernel.did = "10.64.0.33", nil
+	return p
+}
+
+func TestFork(t *testing.T) {
+	p := fork(t)
+	p.kernel.flows = []Flow{
+		{Protocol: 6, From: netip.MustParseAddrPort("10.64.0.10:4000"), To: netip.MustParseAddrPort("10.43.0.1:443")},
+		{Protocol: 6, From: netip.MustParseAddrPort("10.64.0.7:4000"), To: netip.MustParseAddrPort("10.64.0.10:80")},
+		{Protocol: 6, From: netip.MustParseAddrPort("127.0.0.1:4000"), To: netip.MustParseAddrPort("127.0.0.1:80")},
+	}
+	p.hook(initpb.Hook_HOOK_AFTER_START_FROM_POINT)
+	// A socket destroyed first would send a reset from the source's address, and end the source's connection.
+	if want := []string{"silence", "destroy 10.64.0.10", "forget"}; !slices.Equal(p.kernel.did, want) {
+		t.Errorf("did %q, want %q", p.kernel.did, want)
+	}
+	if !strings.Contains(p.kernel.scripts[len(p.kernel.scripts)-1], "ip saddr 10.64.0.10 drop") {
+		t.Error("the old address is not silenced")
+	}
+	if len(p.kernel.flows) != 1 {
+		t.Errorf("flows left: %v", p.kernel.flows)
+	}
+	if id := p.file("/etc/machine-id"); id == "6f1c2d3e0000400080000000000000aa\n" || len(id) != 33 {
+		t.Errorf("machine-id %q is the source's, or none", id)
+	}
+	if p.status().Reidentified {
+		t.Error("still has the source's identity")
+	}
+	probe, err := p.Probe(t.Context(), &agentv1.ProbeRequest{Kind: &agentv1.ProbeRequest_Tcp{Tcp: &agentv1.TCPSocket{Port: 1}}})
+	if err != nil || probe.Success || !strings.Contains(probe.Message, "identity") {
+		t.Errorf("probe of a fork with no identity: %v, %v", probe, err)
+	}
+
+	// The source's token is of no use for the fork's identity once the fork has its own.
+	p.configure(configOf("fork", forkUID, "b", 2))
+	if p.status().Reidentified {
+		t.Error("a configuration alone makes no identity")
+	}
+	answer, err := p.Reidentify(t.Context(), identityOf("fork", forkUID, "b", 2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer.Address != "10.64.0.33" || answer.Generation != 2 {
+		t.Errorf("answer %v", answer)
+	}
+	if hosts := p.file("/etc/hosts"); !strings.Contains(hosts, "10.64.0.33\tfork\n") || strings.Contains(hosts, "source") {
+		t.Errorf("hosts:\n%s", hosts)
+	}
+	if p.file("/etc/machine-id") != "6f1c2d3e0000400080000000000000bb\n" || p.kernel.hostname != "fork" {
+		t.Error("the names are not the fork's")
+	}
+	if got := p.status(); !got.Reidentified || got.Generation != 2 || got.TableVersion != 4 {
+		t.Errorf("status %v", got)
+	}
+
+	// An answer that was lost: asked again, nothing is done twice.
+	p.kernel.did = nil
+	again, err := p.Reidentify(t.Context(), identityOf("fork", forkUID, "b", 2))
+	if err != nil || again.Address != answer.Address || len(p.kernel.did) > 0 {
+		t.Errorf("again: %v, %v, did %q", again, err, p.kernel.did)
+	}
+}
+
+func TestReidentifyWaitsForItsConfiguration(t *testing.T) {
+	p := fork(t)
+	p.hook(initpb.Hook_HOOK_AFTER_START_FROM_POINT)
+	done := make(chan error)
+	go func() {
+		_, err := p.Reidentify(t.Context(), identityOf("fork", forkUID, "b", 2))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("did not wait: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	p.configure(configOf("fork", forkUID, "b", 2))
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReidentifyRefuses(t *testing.T) {
+	p := fork(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	p.hook(initpb.Hook_HOOK_AFTER_START_FROM_POINT)
+	p.configure(configOf("fork", forkUID, "b", 2))
+	_, err := p.Reidentify(ctx, identityOf("fork", forkUID, "a", 2))
+	wantCode(t, err, codes.PermissionDenied)
+	_, err = p.Reidentify(t.Context(), identityOf("fork", forkUID, "b", 3))
+	wantCode(t, err, codes.InvalidArgument)
+	if p.status().Reidentified {
+		t.Error("a refused identity was taken")
+	}
+}
+
+// The hook can come before the address changes. Nothing may be cut then: the resets would go out.
+func TestHookBeforeTheAddressChanges(t *testing.T) {
+	p := fork(t)
+	p.kernel.address = "10.64.0.10"
+	p.hook(initpb.Hook_HOOK_AFTER_START_FROM_POINT)
+	if len(p.kernel.did) > 0 {
+		t.Errorf("did %q with the source's address in place", p.kernel.did)
+	}
+	p.configure(configOf("fork", forkUID, "b", 2))
+	_, err := p.Reidentify(t.Context(), identityOf("fork", forkUID, "b", 2))
+	wantCode(t, err, codes.Unavailable)
+
+	p.kernel.address = "10.64.0.33"
+	answer, err := p.Reidentify(t.Context(), identityOf("fork", forkUID, "b", 2))
+	if err != nil || answer.SocketsDestroyed != 2 {
+		t.Errorf("got %v, %v", answer, err)
+	}
+	if want := []string{"silence", "destroy 10.64.0.10", "forget", "hostname fork"}; !slices.Equal(p.kernel.did, want) {
+		t.Errorf("did %q, want %q", p.kernel.did, want)
+	}
+}
+
+// When the old address cannot be silenced, no socket is destroyed.
+func TestNoDestroyWithoutSilence(t *testing.T) {
+	p := fork(t)
+	p.kernel.nft = func(string) error { return errors.New("no nft") }
+	p.hook(initpb.Hook_HOOK_AFTER_START_FROM_POINT)
+	if slices.Contains(p.kernel.did, "destroy 10.64.0.10") {
+		t.Error("destroyed sockets whose resets could go out")
+	}
+	if !slices.Contains(p.status().Warnings, "the old address could not be silenced") {
+		t.Errorf("warnings %q", p.status().Warnings)
+	}
+}
+
+func TestNoSockDestroyIsAWarning(t *testing.T) {
+	p := fork(t)
+	p.kernel.destroy = errors.New("not supported")
+	p.hook(initpb.Hook_HOOK_AFTER_START_FROM_POINT)
+	p.configure(configOf("fork", forkUID, "b", 2))
+	if _, err := p.Reidentify(t.Context(), identityOf("fork", forkUID, "b", 2)); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.status(); !got.Reidentified || !slices.Contains(got.Warnings, "sock_destroy unavailable") {
+		t.Errorf("status %v", got)
+	}
+}
+
+func TestOnFork(t *testing.T) {
+	p := fork(t)
+	p.hook(initpb.Hook_HOOK_AFTER_START_FROM_POINT)
+	p.configure(configOf("fork", forkUID, "b", 2))
+	to := identityOf("fork", forkUID, "b", 2)
+	to.OnFork = "reseed"
+
+	p.kernel.shell = func() (string, int, error) { return strings.Repeat("x", 9000) + "no", 3, nil }
+	answer, err := p.Reidentify(t.Context(), to)
+	if err != nil || answer.OnForkExit != 3 || len(answer.OnForkOutput) != maxOnForkOutput || !strings.HasSuffix(answer.OnForkOutput, "no") {
+		t.Fatalf("got exit %d and %d bytes, %v", answer.GetOnForkExit(), len(answer.GetOnForkOutput()), err)
+	}
+	if p.status().Reidentified {
+		t.Error("ready after a failed on-fork command")
+	}
+	p.kernel.shell = func() (string, int, error) { return "", 0, context.DeadlineExceeded }
+	if answer, err = p.Reidentify(t.Context(), to); err != nil || answer.OnForkExit != -1 {
+		t.Fatalf("a command that took too long: %v, %v", answer, err)
+	}
+	p.kernel.shell = func() (string, int, error) { return "ok", 0, nil }
+	if answer, err = p.Reidentify(t.Context(), to); err != nil || answer.OnForkExit != 0 || !p.status().Reidentified {
+		t.Fatalf("got %v, %v", answer, err)
+	}
+	if !slices.Contains(p.kernel.did, "shell reseed as VXLET_POD_NAME=fork") {
+		t.Errorf("did %q", p.kernel.did)
+	}
+}
+
+// A machine that is captured while its on-fork command runs must not give that pod's name to the fork.
+func TestCapturedDuringOnFork(t *testing.T) {
+	p := fork(t)
+	p.hook(initpb.Hook_HOOK_AFTER_START_FROM_POINT)
+	p.configure(configOf("fork", forkUID, "b", 2))
+	to := identityOf("fork", forkUID, "b", 2)
+	to.OnFork = "slow"
+	p.kernel.shell = func() (string, int, error) {
+		p.hook(initpb.Hook_HOOK_AFTER_START_FROM_POINT)
+		return "", 0, nil
+	}
+	_, err := p.Reidentify(t.Context(), to)
+	wantCode(t, err, codes.Aborted)
+	if p.status().Reidentified {
+		t.Error("the fork took the identity of the machine it came from")
+	}
+}
+
+func TestAgentRestarts(t *testing.T) {
+	t.Run("in a cold pod", func(t *testing.T) {
+		p := newPod(t)
+		p.configure(configOf("source", sourceUID, "a", 1))
+		if _, err := p.ApplyServices(t.Context(), table(4, "a", "10.64.0.9")); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(p.file(tableFile), "\x0a\x01a") {
+			t.Error("the token is in the table's file")
+		}
+		p.restart()
+		p.configure(configOf("source", sourceUID, "a", 1))
+		last := p.kernel.scripts[len(p.kernel.scripts)-1]
+		if got := p.status(); got.TableVersion != 4 || !strings.Contains(last, "delete table ip vxlet\n") {
+			t.Errorf("status %v after the script\n%s", got, last)
+		}
+	})
+	t.Run("in a fork with no identity yet", func(t *testing.T) {
+		p := fork(t)
+		p.hook(initpb.Hook_HOOK_AFTER_START_FROM_POINT)
+		p.restart()
+		p.configure(configOf("source", sourceUID, "a", 1)) // the point's configuration, which is not the fork's
+		if p.status().Reidentified || p.kernel.hostname != "source" {
+			t.Error("took the source's identity")
+		}
+		p.configure(configOf("fork", forkUID, "b", 2))
+		if _, err := p.Reidentify(t.Context(), identityOf("fork", forkUID, "b", 2)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("with the machine", func(t *testing.T) {
+		p := fork(t)
+		p.hook(initpb.Hook_HOOK_AFTER_START_FROM_POINT)
+		p.kernel.boot = "boot-2"
+		if p.isReady() {
+			t.Error("ready by the file of another boot")
+		}
+		p.restart()
+		p.configure(configOf("fork", forkUID, "b", 2))
+		if got := p.status(); !got.Reidentified || got.Generation != 2 || got.TableVersion != 0 {
+			t.Errorf("a fork that was rebooted: %v", got)
+		}
+	})
+}
+
+func TestHibernation(t *testing.T) {
+	p := newPod(t)
+	p.configure(configOf("source", sourceUID, "a", 1))
+	p.hook(initpb.Hook_HOOK_BEFORE_CAPTURE)
+	p.hook(initpb.Hook_HOOK_AFTER_WAKE)
+	if got := p.status(); !got.Reidentified || got.Generation != 1 {
+		t.Errorf("status %v", got)
+	}
+}
+
+func TestApplyServices(t *testing.T) {
+	p := newPod(t)
+	_, err := p.ApplyServices(t.Context(), table(1, "a", "10.64.0.9"))
+	wantCode(t, err, codes.FailedPrecondition)
+	p.configure(configOf("source", sourceUID, "a", 1))
+	_, err = p.ApplyServices(t.Context(), table(1, "wrong", "10.64.0.9"))
+	wantCode(t, err, codes.PermissionDenied)
+
+	if _, err = p.ApplyServices(t.Context(), table(5, "a", "10.64.0.9")); err != nil {
+		t.Fatal(err)
+	}
+	scripts := len(p.kernel.scripts)
+	late, err := p.ApplyServices(t.Context(), table(4, "a", "10.64.0.8"))
+	if err != nil || late.Version != 5 || len(p.kernel.scripts) != scripts {
+		t.Errorf("an old table: %v, %v", late, err)
+	}
+
+	client, server := netip.MustParseAddrPort("10.64.0.10:4000"), netip.MustParseAddrPort("10.43.0.10:53")
+	p.kernel.flows = []Flow{
+		{Protocol: 17, From: client, To: server, Answers: netip.MustParseAddrPort("10.64.0.9:53")},
+		{Protocol: 17, From: client, To: server, Answers: netip.MustParseAddrPort("10.64.0.12:53")},
+		{Protocol: 6, From: client, To: server, Answers: netip.MustParseAddrPort("10.64.0.9:53")},
+	}
+	if _, err = p.ApplyServices(t.Context(), table(6, "a", "10.64.0.12")); err != nil {
+		t.Fatal(err)
+	}
+	if last := p.kernel.scripts[len(p.kernel.scripts)-1]; strings.Contains(last, "delete table") {
+		t.Errorf("a change replaced the whole table:\n%s", last)
+	}
+	if len(p.kernel.flows) != 2 || p.kernel.flows[0].Answers.String() != "10.64.0.12:53" {
+		t.Errorf("flows left: %v", p.kernel.flows)
+	}
+
+	// Someone in the pod flushed the rules: the change in place fails, and the whole table goes in.
+	p.kernel.nft = func(script string) error {
+		if strings.Contains(script, "delete table ip vxlet") {
+			return nil
+		}
+		return errors.New("no such chain")
+	}
+	if got, err := p.ApplyServices(t.Context(), table(7, "a", "10.64.0.13")); err != nil || got.Version != 7 {
+		t.Errorf("got %v, %v", got, err)
+	}
+	p.kernel.nft = func(string) error { return errors.New("broken") }
+	_, err = p.ApplyServices(t.Context(), table(8, "a", "10.64.0.14"))
+	wantCode(t, err, codes.Internal)
+	if v := p.status().TableVersion; v != 0 {
+		t.Errorf("version %d is said to be in force, and what is in force is not known", v)
+	}
+	_, err = p.ApplyServices(t.Context(), table(9, "a", "not an address"))
+	wantCode(t, err, codes.InvalidArgument)
+}
+
+func TestEmptyDirs(t *testing.T) {
+	p := newPod(t)
+	full := filepath.Join(p.root, "full")
+	if err := errors.Join(os.MkdirAll(full, 0o755), os.WriteFile(filepath.Join(full, "of-the-image"), nil, 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	config := configOf("source", sourceUID, "a", 1)
+	config.EmptyDirs = []agentv1.ConfigEmptyDir{{Path: "/cache"}, {Path: "/full"}, {Path: "/shm", Memory: true, SizeBytes: 1 << 20}}
+	p.configure(config)
+	at := func(name string) string { return filepath.ToSlash(filepath.Join(p.root, name)) }
+	want := map[string]string{at("/full"): at(backingDir + "/1"), at("/shm"): ""}
+	check := func(when string) {
+		t.Helper()
+		if len(p.kernel.mounted) != len(want) || p.kernel.mounted[at("/full")] != want[at("/full")] || !p.kernel.Mounted(at("/shm")) {
+			t.Errorf("%s: mounted %v, want %v", when, p.kernel.mounted, want)
+		}
+	}
+	check("at first")
+	if _, err := os.Stat(filepath.Join(p.root, "cache")); err != nil {
+		t.Error(err)
+	}
+	// What the pod wrote must still be there after a reboot, not hidden by an empty directory.
+	if err := os.WriteFile(filepath.Join(p.root, "cache", "of-the-pod"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p.kernel.boot, p.kernel.mounted = "boot-2", map[string]string{}
+	p.restart()
+	p.configure(config)
+	check("after a reboot")
+}

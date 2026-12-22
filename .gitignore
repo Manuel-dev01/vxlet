@@ -34,3 +34,4 @@ kubeconfig*
 /scratch/
 *.log
 !bench/results/**/*.log
+__pycache__/

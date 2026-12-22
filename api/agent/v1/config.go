@@ -23,6 +23,8 @@ type Config struct {
 	// Generation counts the identities a machine's memory has had: 1 for a pod started cold, and
 	// one more for each fork.
 	Generation uint64 `json:"generation"`
+	// Debug is for the spikes and tests. The controller never sets it.
+	Debug *ConfigDebug `json:"debug,omitempty"`
 }
 
 // ConfigPod is who the pod is.
@@ -62,4 +64,10 @@ type ConfigEmptyDir struct {
 	// Memory asks for a tmpfs, of at most SizeBytes when that is not 0.
 	Memory    bool  `json:"memory,omitempty"`
 	SizeBytes int64 `json:"sizeBytes,omitempty"`
+}
+
+// ConfigDebug makes the agent slow on purpose, to see what waits for it.
+type ConfigDebug struct {
+	// HookDelayMS is added to every hook.
+	HookDelayMS int `json:"hookDelayMs,omitempty"`
 }
