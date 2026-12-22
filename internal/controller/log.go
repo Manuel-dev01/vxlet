@@ -31,10 +31,19 @@ func (l logger) Info(args ...any)                  { l.say(slog.LevelDebug, args
 func (l logger) Infof(format string, args ...any)  { l.sayf(slog.LevelDebug, format, args) }
 func (l logger) Warn(args ...any)                  { l.say(slog.LevelWarn, args) }
 func (l logger) Warnf(format string, args ...any)  { l.sayf(slog.LevelWarn, format, args) }
-func (l logger) Error(args ...any)                 { l.say(slog.LevelError, args) }
 func (l logger) Errorf(format string, args ...any) { l.sayf(slog.LevelError, format, args) }
 func (l logger) Fatal(args ...any)                 { l.say(slog.LevelError, args); os.Exit(1) }
 func (l logger) Fatalf(format string, args ...any) { l.sayf(slog.LevelError, format, args); os.Exit(1) }
+
+// Error leaves out what virtual-kubelet says before it deletes a pod whose time to stop is over: podClient does
+// not let it.
+func (l logger) Error(args ...any) {
+	level := slog.LevelError
+	if len(args) == 1 && args[0] == "Force deleting pod in running state" {
+		level = slog.LevelDebug
+	}
+	l.say(level, args)
+}
 
 func (l logger) WithField(key string, value any) vklog.Logger { return logger{l.to.With(key, value)} }
 

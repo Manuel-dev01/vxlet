@@ -71,6 +71,7 @@ type worker struct {
 	unwanted chan struct{} // closed once removing is true
 	grace    time.Duration
 	machine  string         // virtax's id, once known
+	forked   bool           // what runs in it came out of the memory of another pod's
 	failed   *inside.Failed // what the prober says of a container that has to be killed
 	backsOff bool           // a step failed, and the next one waits
 
@@ -254,6 +255,7 @@ func (w *worker) tell(seen sight) {
 		w.log.Info("phase", "was", w.latest.Status.Phase, "is", status.Phase, "machine", w.machine)
 	}
 	w.latest.Status = status
+	w.forked = seen.machine.GetLabels()[state.LabelForkedFrom] != "" && status.ContainerStatuses[0].RestartCount == 0
 	w.mu.Unlock()
 	w.send(drifted)
 }

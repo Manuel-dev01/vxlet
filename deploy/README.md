@@ -74,6 +74,7 @@ sed "s/SSH_USER/$USER/" deploy/vxlet.service | sudo tee /etc/systemd/system/vxle
 sudo systemctl daemon-reload && sudo systemctl enable --now vxlet
 kubectl get nodes                         # virtax-amd64 is Ready
 kubectl run nginx --image=nginx && kubectl get pod nginx -o wide -w
+kubectl apply -f deploy/metrics-server.yaml   # kubectl top works some 30 s later
 ```
 
 `journalctl -u vxlet -f` shows its log. For a new build: `make build`, install it again, `sudo systemctl restart vxlet`. The pods go on meanwhile.

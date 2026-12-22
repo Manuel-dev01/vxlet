@@ -36,6 +36,7 @@ import (
 	"github.com/Manuel-dev01/vxlet/internal/netsvc"
 	"github.com/Manuel-dev01/vxlet/internal/node"
 	"github.com/Manuel-dev01/vxlet/internal/provider"
+	"github.com/Manuel-dev01/vxlet/internal/stats"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 )
@@ -158,6 +159,9 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 
+	usage := stats.New(stats.Config{
+		Virtax: cfg.Virtax, Node: name, Architecture: cfg.Architecture, Pods: func() []stats.Pod { return running(p) }, Log: cfg.Log,
+	})
 	auth, err := node.Auth(ctx, cfg.Kube, name, cfg.ClientCAFile)
 	if err != nil {
 		return err
@@ -167,7 +171,7 @@ func Run(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("the kubelet API: %w", err)
 	}
 	server := &http.Server{
-		Handler:           nodeutil.WithAuth(auth, kubelet(p, pods.Lister())),
+		Handler:           nodeutil.WithAuth(auth, kubelet(p, usage, pods.Lister())),
 		ReadHeaderTimeout: headerTime,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ErrorLog:          slog.NewLogLogger(cfg.Log.With("part", "kubelet API").Handler(), slog.LevelDebug),
@@ -267,14 +271,28 @@ func (c podsOf) Delete(ctx context.Context, name string, options metav1.DeleteOp
 }
 
 // kubelet serves what kubectl and the API server ask of a kubelet.
-func kubelet(p *provider.Provider, pods corev1listers.PodLister) http.Handler {
+func kubelet(p *provider.Provider, usage *stats.Source, pods corev1listers.PodLister) http.Handler {
 	return api.PodHandler(api.PodHandlerConfig{
 		RunInContainer: p.RunInContainer, AttachToContainer: p.AttachToContainer, PortForward: p.PortForward,
 		GetContainerLogs: p.GetContainerLogs, GetPods: p.GetPods,
 		GetPodsFromKubernetes: func(context.Context) ([]*corev1.Pod, error) { return pods.List(labels.Everything()) },
+		GetStatsSummary:       usage.GetStatsSummary, GetMetricsResource: usage.GetMetricsResource,
 		// virtual-kubelet v1.14.1 takes one for the other in a port-forward, so they are the same.
 		StreamIdleTimeout: streamTime, StreamCreationTimeout: streamTime,
 	}, false)
+}
+
+// running is the pods that have something to say of what they use.
+func running(p *provider.Provider) []stats.Pod {
+	var pods []stats.Pod
+	for _, one := range p.Running() {
+		container := one.Pod.Status.ContainerStatuses[0]
+		pods = append(pods, stats.Pod{
+			Namespace: one.Pod.Namespace, Name: one.Pod.Name, UID: string(one.Pod.UID), Container: container.Name,
+			Machine: one.Machine, StartedAt: container.State.Running.StartedAt.Time, Forked: one.Forked,
+		})
+	}
+	return pods
 }
 
 // image gives a pod's image from the cache, with the pod's own credentials.

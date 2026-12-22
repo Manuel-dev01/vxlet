@@ -34,6 +34,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	authenticationclient "k8s.io/client-go/kubernetes/typed/authentication/v1"
@@ -210,20 +211,25 @@ func TestRun(t *testing.T) {
 		return err == nil && node.Status.Conditions[0].Status == corev1.ConditionTrue
 	})
 	pods := k.CoreV1().Pods("default")
-	_, err = pods.Create(ctx, &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "web", UID: "6f1c2d3e-0000-4000-8000-000000000001"},
-		Spec:       corev1.PodSpec{NodeName: "virtax-amd64", Containers: []corev1.Container{{Name: "main", Image: appImage(t)}}},
-	}, metav1.CreateOptions{})
-	if err != nil {
-		t.Fatal(err)
+	app := appImage(t)
+	create := func(name string, uid types.UID) {
+		_, err := pods.Create(ctx, &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name, UID: uid},
+			Spec:       corev1.PodSpec{NodeName: "virtax-amd64", Containers: []corev1.Container{{Name: "main", Image: app}}},
+		}, metav1.CreateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
-	status := func() corev1.PodStatus {
-		pod, err := pods.Get(ctx, "web", metav1.GetOptions{})
+	create("web", "6f1c2d3e-0000-4000-8000-000000000001")
+	statusOf := func(name string) corev1.PodStatus {
+		pod, err := pods.Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return pod.Status
 	}
+	status := func() corev1.PodStatus { return statusOf("web") }
 	until(t, "the pod is ready", func() bool {
 		now := status()
 		return now.Phase == corev1.PodRunning && now.PodIP != "" && now.ContainerStatuses[0].Ready
@@ -252,6 +258,16 @@ func TestRun(t *testing.T) {
 	}
 	if text, err := io.ReadAll(answer.Body); err != nil || string(text) != "hello\n" {
 		t.Errorf("the logs are %q, %v", text, err)
+	}
+
+	for path, want := range map[string]string{"/stats/summary": `"podRef"`, "/metrics/resource": "node_cpu_usage_seconds_total"} {
+		answer, err = client.Get("https://" + listen + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if text, err := io.ReadAll(answer.Body); err != nil || !strings.Contains(string(text), want) {
+			t.Errorf("%s gives %q, %v", path, text, err)
+		}
 	}
 
 	control.OnExec(func(_ context.Context, c fakecontrol.Command) (fakecontrol.Ran, error) {
@@ -283,24 +299,36 @@ func TestRun(t *testing.T) {
 		t.Errorf("a stranger gets %s", answer.Status)
 	}
 
-	// The API server marks a pod that is to go, and vxlet takes it away once its machine is gone.
-	pod, err := pods.Get(ctx, "web", metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
+	// The API server marks a pod that is to go, and vxlet takes it away once its machine is gone: long before its
+	// time to stop is over, and not before that, however short it is.
+	remove := func(name string, grace int64) {
+		t.Helper()
+		pod, err := pods.Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := metav1.Now()
+		pod.DeletionTimestamp, pod.DeletionGracePeriodSeconds = &now, &grace
+		if _, err := pods.Update(ctx, pod, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		until(t, name+" is gone", func() bool {
+			_, err := pods.Get(ctx, name, metav1.GetOptions{})
+			return err != nil
+		})
+		list, err := control.Dial().Machine.List(ctx, &machinepb.ListRequest{})
+		if err != nil || len(list.GetMachines()) != 0 {
+			t.Errorf("%s is gone, and its machine is not: %v, %v", name, list, err)
+		}
 	}
-	now, grace := metav1.Now(), int64(3600) // it does not take that long
-	pod.DeletionTimestamp, pod.DeletionGracePeriodSeconds = &now, &grace
-	if _, err := pods.Update(ctx, pod, metav1.UpdateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	until(t, "the pod is gone", func() bool {
-		_, err := pods.Get(ctx, "web", metav1.GetOptions{})
-		return err != nil
+	remove("web", 3600)
+	create("db", "6f1c2d3e-0000-4000-8000-000000000002")
+	until(t, "the second pod is ready", func() bool {
+		of := statusOf("db").ContainerStatuses
+		return len(of) > 0 && of[0].Ready
 	})
-	list, err = control.Dial().Machine.List(ctx, &machinepb.ListRequest{})
-	if err != nil || len(list.GetMachines()) != 0 {
-		t.Errorf("machines %v, %v", list, err)
-	}
+	control.Latency("Machine.Stop", 1500*time.Millisecond)
+	remove("db", 1)
 
 	stop()
 	select {

@@ -338,6 +338,30 @@ func (p *Provider) Machine(namespace, name string) (string, error) {
 	return "", errdefs.NotFoundf("pod %s/%s has no machine yet", namespace, name)
 }
 
+// Running is a pod whose container runs.
+type Running struct {
+	Pod     *corev1.Pod
+	Machine string
+	// Forked says that what runs came out of the memory of another pod's machine.
+	Forked bool
+}
+
+// Running lists the pods whose containers run.
+func (p *Provider) Running() []Running {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var running []Running
+	for _, uid := range p.names {
+		w := p.pods[uid]
+		w.mu.Lock()
+		if of := w.latest.Status.ContainerStatuses; w.machine != "" && len(of) > 0 && of[0].State.Running != nil {
+			running = append(running, Running{Pod: w.latest.DeepCopy(), Machine: w.machine, Forked: w.forked})
+		}
+		w.mu.Unlock()
+	}
+	return running
+}
+
 // tell passes a pod's status on. It says whether someone took it.
 func (p *Provider) tell(pod *corev1.Pod) bool {
 	p.mu.Lock()
