@@ -1,0 +1,27 @@
+[Unit]
+Description=Takes and removes the snapshots of volumes through vxlet
+Documentation=https://github.com/kubernetes-csi/external-snapshotter/tree/v8.7.1
+Wants=network-online.target
+After=network-online.target
+# It ends whenever it loses vxlet or the Kubernetes API, and is to come back however often that is.
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/local/lib/vxlet/csi-snapshotter \
+    --csi-address=/run/vxlet/csi.sock \
+    --kubeconfig=/etc/vxlet/kubeconfig \
+    --timeout=60s \
+    --retry-interval-max=30s \
+    --feature-gates=CSIVolumeGroupSnapshot=false
+Restart=always
+RestartSec=2
+# It is root to open vxlet's socket and the kubeconfig, and can do nothing else as root.
+CapabilityBoundingSet=CAP_DAC_OVERRIDE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+
+[Install]
+WantedBy=multi-user.target

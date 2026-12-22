@@ -1,0 +1,9 @@
+# VolumeSnapshots as copies of virtax disks. The CRDs have to be there first: see README.md.
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshotClass
+metadata:
+  name: vxlet
+  annotations:
+    snapshot.storage.kubernetes.io/is-default-class: "true"
+driver: vxlet.dev
+deletionPolicy: Delete
