@@ -632,8 +632,13 @@ func TestObjectChanges(t *testing.T) {
 	if got := value(); got != "one" {
 		t.Errorf("at first %q", got)
 	}
+	// It changes while no controller runs.
+	r.stopNow()
+	secret = secret.DeepCopy()
+	secret.Data["k"] = []byte("meanwhile")
+	_ = r.secrets.Update(secret)
 	r.restart()
-	r.until("the store is taken up", func() bool { return r.stores.get(state.StoreName("5e"), false) != nil })
+	r.until("the change is made up for", func() bool { return value() == "meanwhile" })
 	secret = secret.DeepCopy()
 	secret.Data["k"] = []byte("two")
 	other := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "unused", UID: "ab"}}
@@ -654,6 +659,19 @@ func TestObjectChanges(t *testing.T) {
 	if got, _ := r.cluster.SecretValue(stores.Stores[0].Id, "new"); string(got) != "three" || value() != "two" {
 		t.Errorf("the new key is %q, and the one in use %q", got, value())
 	}
+
+	// The Secret is deleted. Its store stays for as long as the pod does.
+	_ = r.secrets.Delete(secret)
+	r.Resync()
+	r.until("its removal is tried", func() bool { return len(r.cluster.Calls("Secret.RemoveStore")) > 0 })
+	if got := value(); got != "two" {
+		t.Errorf("the pod's secret is %q once its object is gone", got)
+	}
+	r.gone(pod)
+	_ = r.DeletePod(t.Context(), pod)
+	r.until("the machine is gone", func() bool { return len(r.machines()) == 0 })
+	r.Resync()
+	r.nothingLeft()
 }
 
 func TestManyPodsAtOnce(t *testing.T) {
