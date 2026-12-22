@@ -1,0 +1,80 @@
+# vxlet's virtax cluster on one server: control node, worker and ingress node.
+#
+# Copy it to ~/virtax-one/cluster.toml and replace the three words in capitals
+# (deploy/README.md has the command):
+#   SSH_USER      a user with passwordless sudo, who can ssh to this server
+#   SERVER_IP     the address on the server's card, as `ip -br -4 addr` shows it
+#   OUTSIDE_CARD  that card: the "dev" of `ip route get 1.1.1.1`
+#
+# The cluster's keys are kept beside the copy, in .virtax-state/, never in it.
+
+[release]
+# Pinned: virtax-go is generated from this release's protos.
+version = "0.1.18"
+
+[cluster]
+ssh = "SSH_USER@SERVER_IP"
+at = "SERVER_IP"
+name_servers = ["1.1.1.1", "8.8.8.8"]
+
+# Public ports. The span lies below the ports the server uses for its own
+# connections out. The k3s API takes 30643 of it (deploy/k3s-up.sh).
+[[cluster.ranges]]
+name = "ports"
+use = "ports"
+blocks = ["SERVER_IP/32"]
+only = [{ from = 30000, to = 32767 }]
+
+# Names with TLS (`vx host`), on ports 80 and 443 of the same address.
+[[cluster.ranges]]
+name = "hosts"
+use = "hosts"
+blocks = ["SERVER_IP/32"]
+
+# The two services of vxlet. Uncomment each one once its image is pushed and
+# public: a worker fetches it without signing in.
+#
+# On one server a change here changes the only worker, and `up` refuses while
+# machines run. Later on, hibernate them, run `up`, and wake them.
+
+# On the host: carries kubelet connections from the k3s machine to vxlet, since a
+# machine reaches no port of its own host (deploy/relay.Containerfile).
+# [[cluster.host_services]]
+# name = "vxlet-kubelet"
+# at = "10.64.255.250"
+# image = "ghcr.io/manuel-dev01/vxlet-kubelet-relay:v0.1.0"
+# config = { target = "127.0.0.1:10250" }
+
+# In every pod's machine: probes, Service networking, and a new identity after a
+# fork. The virtax docs show `command` as a path from the root of the image.
+# [[cluster.guest_services]]
+# name = "vxlet-agent"
+# image = "ghcr.io/manuel-dev01/vxlet-agent:v0.1.0"
+# command = ["/agent"]
+# hooks = ["before-capture", "after-start-from-point", "after-wake"]
+
+[cluster.worker]
+outside = "OUTSIDE_CARD"
+
+[[control]]
+name = "ctl-0"
+
+[[worker]]
+name = "worker-0"
+# How many times the server's memory its machines may be given in all. virtax
+# counts what each machine declares, also where forks share their pages: 50 forks
+# of a 2 GiB pod count as 100 GiB. The default of 2 gives a 64 GiB server 128 GiB
+# to hand out, so that one Deployment and k3s would nearly fill it, and a smaller
+# server would refuse it. 8 leaves the density runs to end where memory really
+# does: a new machine's memory must still fit beside what is in use. Every density
+# figure states this value.
+overcommit = 8.0
+
+[worker.storage.pools.local]
+file = "/var/lib/virtax/pool.img"
+# What all disks may hold together. The server's disk must have this much free.
+size = "600GiB"
+
+[[ingress]]
+name = "ingress-0"
+addresses = ["SERVER_IP"]
