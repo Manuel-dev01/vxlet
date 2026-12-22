@@ -1,0 +1,19 @@
+{
+  "name": "vxlet-bench-s2",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.6" },
+  "scripts": {
+    "s2": "tsx s2.ts",
+    "check": "tsc",
+    "test": "tsx --test *.test.ts"
+  },
+  "dependencies": {
+    "virtax": "0.1.18"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "tsx": "4.23.16",
+    "typescript": "7.1.2"
+  }
+}
