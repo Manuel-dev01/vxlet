@@ -1,0 +1,59 @@
+# The model server as an ordinary Deployment. The two annotations are all that
+# vxlet needs to start new replicas as forks of the first ready one. Without
+# them, or on another cluster, the replicas start cold and work the same.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: model-server
+  labels:
+    app: model-server
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: model-server
+  template:
+    metadata:
+      labels:
+        app: model-server
+      annotations:
+        vxlet.dev/scale: "fork"
+        # -f, so that a warm-up the server refuses is a failure and not a silent success.
+        vxlet.dev/warmup: "curl -sf -X POST http://127.0.0.1:8080/freeze"
+    spec:
+      # Neither is used here, and both would put one pod's identity into memory that its forks share.
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 5
+      containers:
+        - name: model-server
+          image: ghcr.io/manuel-dev01/vxlet-model-server:s2
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            periodSeconds: 1
+          resources:
+            requests:
+              cpu: "2"
+              memory: 2Gi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: model-server
+  labels:
+    app: model-server
+spec:
+  selector:
+    app: model-server
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
