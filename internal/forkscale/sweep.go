@@ -1,0 +1,291 @@
+package forkscale
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/Manuel-dev01/vxlet/internal/state"
+	"github.com/Manuel-dev01/vxlet/virtax-go/client"
+	pointpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/point"
+	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
+)
+
+const (
+	// sweepEvery is how often the points are looked at when nothing is heard of them.
+	sweepEvery = time.Minute
+	// missingTime is how long a ReplicaSet has to be missing from the lister before it counts as deleted.
+	missingTime = 5 * time.Minute
+	// emptyTime is how long a ReplicaSet with no replicas keeps its point.
+	emptyTime = 10 * time.Minute
+	// hashGrace is how long the point for other inputs stays after they changed. While a change of a
+	// ConfigMap makes its way, two pods can have different ones for a moment.
+	hashGrace = 30 * time.Second
+	// forgetTime is how long something is remembered that nothing speaks of any more.
+	forgetTime = 10 * time.Minute
+)
+
+// sweeps looks at the points now and then, and soon after something happened to them.
+func (s *Scaler) sweeps(ctx context.Context) {
+	tick := time.NewTicker(sweepEvery)
+	defer tick.Stop()
+	for ctx.Err() == nil {
+		if err := s.sweep(ctx); err != nil {
+			if ctx.Err() == nil {
+				s.Log.Warn("the ready-points could not be looked at", "error", err)
+			}
+			sleep(ctx, lastRetry)
+			continue
+		}
+		select {
+		case <-ctx.Done():
+		case <-tick.C:
+		case <-s.look:
+		}
+	}
+}
+
+// sweep looks at all points once: it says what changed, goes on with captures that nobody sees to, and
+// removes the points that are of no more use.
+func (s *Scaler) sweep(ctx context.Context) error {
+	points, err := s.points.get(ctx)
+	if err != nil {
+		return err
+	}
+	sets := map[types.UID][]*modelpb.Point{}
+	for _, point := range points {
+		// The list was asked for by label. What is removed is worth a second look.
+		has := point.GetLabels()
+		if has[state.LabelCluster] == s.Cluster && has[state.LabelRole] == string(state.RoleReadyPoint) && has[state.LabelRSUID] != "" {
+			uid := types.UID(has[state.LabelRSUID])
+			sets[uid] = append(sets[uid], point)
+		}
+	}
+	found := map[types.UID]*appsv1.ReplicaSet{}
+	all, err := s.ReplicaSets.List(labels.Everything())
+	if err != nil {
+		return fmt.Errorf("list the ReplicaSets: %w", err)
+	}
+	for _, rs := range all {
+		found[rs.UID] = rs
+	}
+
+	var tell []types.UID
+	var doomed []*modelpb.Point
+	s.mu.Lock()
+	for uid := range s.sets {
+		if _, there := sets[uid]; !there {
+			sets[uid] = nil
+		}
+	}
+	now := time.Now()
+	for uid, points := range sets {
+		more, changed := s.review(uid, found[uid], points, now)
+		doomed = append(doomed, more...)
+		if changed {
+			tell = append(tell, uid)
+		}
+	}
+	s.prune(points, now)
+	s.mu.Unlock()
+
+	for _, uid := range tell {
+		s.tell(uid)
+	}
+	for _, point := range doomed {
+		s.remove(ctx, point)
+	}
+	return nil
+}
+
+// review looks at one ReplicaSet and its points. It gives the points to remove, marked as such, and says
+// whether its pods should be looked at again. With s.mu held.
+func (s *Scaler) review(uid types.UID, found *appsv1.ReplicaSet, points []*modelpb.Point, now time.Time) (doomed []*modelpb.Point, changed bool) {
+	set := s.sets[uid]
+	if set == nil {
+		set = s.set(owner{uid: uid})
+	}
+	if found != nil {
+		set.missing = time.Time{}
+		set.rs = owner{uid: uid, namespace: found.Namespace, name: found.Name, template: templateHash(found)}
+	} else if set.missing.IsZero() {
+		set.missing = now
+	}
+	if found == nil || found.Spec.Replicas == nil || *found.Spec.Replicas != 0 {
+		set.empty = time.Time{}
+	} else if set.empty.IsZero() {
+		set.empty = now
+	}
+	for machine, again := range set.notBefore {
+		if !now.Before(again) {
+			delete(set.notBefore, machine)
+			changed = true // its pod calls Ready again
+		}
+	}
+
+	current := s.current(points)
+	if set.hash == "" {
+		set.hash = newestHash(current, s.view(set.rs)) // no pod said since the start; the last capture is the best guess
+	}
+	is, chosen, why := DeriveState(current, s.view(set.rs), set.hash)
+	seen := ""
+	if is != StateNone && is != StateInvalid {
+		seen = chosen.GetId()
+		if is.Forks() {
+			seen += " ready"
+		}
+	}
+	if seen != set.seen {
+		set.seen, changed = seen, true
+	}
+	if is == StateCapturing || is.Forks() && chosen.GetPinned() == nil {
+		set.unsettled = true
+		s.start(set)
+	}
+
+	// The controller before this one may have been making forks, and their leases went with it.
+	if now.Sub(s.began) < leaseTime {
+		return nil, changed
+	}
+	var old []*modelpb.Point
+	switch {
+	case found != nil && found.DeletionTimestamp != nil, !set.missing.IsZero() && now.Sub(set.missing) >= missingTime:
+		old, why = current, "its ReplicaSet is gone"
+	case !set.missing.IsZero():
+		// Not sure yet, and what is known of it may be out of date.
+	case !set.empty.IsZero() && now.Sub(set.empty) >= emptyTime:
+		old, why = current, "its ReplicaSet has had no replicas for a while"
+	default:
+		old = Extras(current, s.view(set.rs), set.hash)
+		if is == StateInvalid {
+			old = append(old, chosen)
+		} else {
+			why = "another is used in its place"
+		}
+	}
+	for _, point := range old {
+		if s.spared(set, point, now) {
+			continue
+		}
+		s.removing[point.GetId()] = now
+		s.Log.Info("a ready-point is removed", "point", point.GetId(), "replicaSet", set.rs.namespace+"/"+set.rs.name, "why", why)
+	}
+	for _, point := range points {
+		if _, there := s.removing[point.GetId()]; there {
+			doomed = append(doomed, point) // also one whose removal failed before
+		}
+	}
+	return doomed, changed
+}
+
+// spared says whether a point of no more use has to stay for now. With s.mu held.
+func (s *Scaler) spared(set *set, point *modelpb.Point, now time.Time) bool {
+	for _, until := range s.leases[point.GetId()] {
+		if now.Before(until) {
+			return true // a fork is being made from it
+		}
+	}
+	if point.Failed != nil {
+		return false
+	}
+	if !point.GetReady() && now.Sub(point.GetMade().AsTime()) < captureTime {
+		return true // it is still being written
+	}
+	_, givenUp := point.GetLabels()[LabelInvalid]
+	other := point.GetLabels()[state.LabelInputsHash] != set.hash && point.GetLabels()[state.LabelTemplateHash] == set.rs.template
+	return !givenUp && point.Doubtful == nil && other && now.Sub(set.since) < hashGrace
+}
+
+func templateHash(rs *appsv1.ReplicaSet) string {
+	if hash := rs.Labels[appsv1.DefaultDeploymentUniqueLabelKey]; hash != "" {
+		return hash
+	}
+	return rs.Spec.Template.Labels[appsv1.DefaultDeploymentUniqueLabelKey]
+}
+
+// newestHash is the inputs hash of the newest point that would do for it.
+func newestHash(points []*modelpb.Point, rs ReplicaSetView) string {
+	points = slices.SortedFunc(slices.Values(points), older)
+	for _, point := range slices.Backward(points) {
+		hash := point.GetLabels()[state.LabelInputsHash]
+		if is, _, _ := DeriveState([]*modelpb.Point{point}, rs, hash); is != StateNone && is != StateInvalid {
+			return hash
+		}
+	}
+	return ""
+}
+
+// remove removes a point. When that fails, it is tried again at the next sweep.
+func (s *Scaler) remove(ctx context.Context, point *modelpb.Point) {
+	ctx, cancel := context.WithTimeout(ctx, callTime)
+	defer cancel()
+	var unpin error
+	if point.GetPinned() != nil {
+		_, unpin = s.Virtax.Point.Unpin(ctx, &pointpb.UnpinRequest{Point: point.GetId()})
+	}
+	_, err := s.Virtax.Point.Remove(ctx, &pointpb.RemoveRequest{Point: point.GetId()})
+	s.points.forget()
+	if err != nil && !client.IsClass(err, client.Missing) {
+		s.Log.Warn("a ready-point could not be removed", "point", point.GetId(), "error", errors.Join(unpin, err))
+	}
+}
+
+// prune forgets what is of points and ReplicaSets that are no more. With s.mu held.
+func (s *Scaler) prune(points []*modelpb.Point, now time.Time) {
+	there := map[string]bool{}
+	for _, point := range points {
+		there[point.GetId()] = true
+	}
+	for id, since := range s.removing {
+		// Not at once: somebody may still have a list with the point in it.
+		if !there[id] && now.Sub(since) > time.Minute {
+			delete(s.removing, id)
+		}
+	}
+	for id := range s.givenUp {
+		if _, soon := s.removing[id]; !there[id] && !soon {
+			delete(s.givenUp, id)
+		}
+	}
+	for id := range s.failures {
+		if !there[id] {
+			delete(s.failures, id)
+		}
+	}
+	for id, pods := range s.leases {
+		for pod, until := range pods {
+			if !now.Before(until) {
+				delete(pods, pod)
+			}
+		}
+		if len(pods) == 0 {
+			delete(s.leases, id)
+		}
+	}
+	for machine, since := range s.leaving {
+		if now.Sub(since) > forgetTime {
+			delete(s.leaving, machine)
+		}
+	}
+	for uid, set := range s.sets {
+		for pod, one := range set.pods {
+			if now.Sub(one.last) > forgetTime {
+				delete(set.pods, pod)
+			}
+		}
+		for hash, first := range set.cold {
+			if hash != set.hash && now.Sub(first.since) > forgetTime {
+				delete(set.cold, hash)
+			}
+		}
+		if !set.working && !set.missing.IsZero() && now.Sub(set.missing) > missingTime && set.seen == "" {
+			delete(s.sets, uid)
+		}
+	}
+}

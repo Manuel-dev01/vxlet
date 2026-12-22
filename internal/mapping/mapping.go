@@ -98,6 +98,10 @@ type Input struct {
 	PodIP string
 	// AgentToken guards the agent's calls that change something.
 	AgentToken string
+	// InputsHash is the hash of what the pod gets from outside its template, for a pod that scales by
+	// fork, and empty for any other. The machine is labelled with it, since a point of the machine is
+	// good for as long as new pods have the same.
+	InputsHash string
 }
 
 // Store is a secret store a plan needs. The caller makes it, or brings it up to date.
@@ -179,6 +183,9 @@ func New(in Input) (*Plan, error) {
 		Run: b.pod.Labels[state.LabelRun],
 	}
 	labels := state.ForPod(in.Cluster.Name, state.RolePod, pod)
+	if in.InputsHash != "" {
+		labels = labels.With(state.LabelInputsHash, in.InputsHash)
+	}
 	if err := labels.Validate(); err != nil {
 		return nil, badConfig("the machine's labels: %v", err)
 	}
@@ -213,8 +220,19 @@ func New(in Input) (*Plan, error) {
 
 // Request is the request that makes the machine, with each store's name replaced by its id.
 func (p *Plan) Request(storeIDs map[string]string) (*machinepb.CreateRequest, error) {
+	environment, err := p.Environment(storeIDs)
+	if err != nil {
+		return nil, err
+	}
 	request := proto.CloneOf(p.request)
-	environment := request.GetStart().GetOci().GetInside().GetEnvironment()
+	request.GetStart().GetOci().GetInside().Environment = environment
+	return request, nil
+}
+
+// Environment is the pod's variables and files, with each store's name replaced by its id. Request has it
+// already. A fork starts with its source's, so it is given its own afterwards, with Inside.Environment.
+func (p *Plan) Environment(storeIDs map[string]string) (*modelpb.Environment, error) {
+	environment := proto.CloneOf(p.request.GetStart().GetOci().GetInside().GetEnvironment())
 	bind := func(ref *modelpb.SecretRef) error {
 		id := storeIDs[ref.GetStore()]
 		if id == "" {
@@ -235,7 +253,7 @@ func (p *Plan) Request(storeIDs map[string]string) (*machinepb.CreateRequest, er
 			return nil, err
 		}
 	}
-	return request, nil
+	return environment, nil
 }
 
 // Supported refuses what vxlet cannot run, so that it fails with a reason and not by behaving
