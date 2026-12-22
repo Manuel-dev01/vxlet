@@ -1,0 +1,144 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/netip"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"syscall"
+
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/klog/v2"
+
+	"github.com/Manuel-dev01/vxlet/internal/controller"
+	"github.com/Manuel-dev01/vxlet/virtax-go/client"
+	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
+)
+
+// kubernetesVersion is the version of the Kubernetes libraries that vxlet is built with. A node has to say one.
+const kubernetesVersion = "v1.37.1"
+
+// Fifty pods that start at once make some hundreds of calls, and the default of 5 in a second would be most of
+// the time they take.
+const kubeQPS, kubeBurst = 200, 400
+
+// clusterName is what fits in the names and labels made from it.
+var clusterName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?$`)
+
+// readUp makes the controller's configuration of the command line, without its two clients.
+func readUp(args []string, stderr io.Writer) (cfg controller.Config, kubeconfig string, err error) {
+	flags := flag.NewFlagSet("up", flag.ContinueOnError)
+	flags.StringVar(&cfg.Cluster, "cluster", "dev", "the vxlet cluster's `name`: all that vxlet makes in virtax is labelled with it")
+	flags.StringVar(&kubeconfig, "kubeconfig", "", "the `file` that opens the Kubernetes API ($KUBECONFIG, or ~/.kube/config)")
+	arch := flags.String("arch", "amd64", "the processors of the node's machines: amd64 or arm64")
+	address := flags.String("kubelet-address", "10.64.255.250", "the `address` of the relay vxlet-kubelet: \"at\" in cluster.toml")
+	port := flags.Int("kubelet-port", kubeletPort, "the relay's `port`")
+	flags.StringVar(&cfg.Listen, "listen", fmt.Sprint("127.0.0.1:", kubeletPort), "where to serve the kubelet API: the relay's target")
+	flags.Float64Var(&cfg.Overcommit, "overcommit", 2, "the workers' overcommit in cluster.toml; 0 when it is \"disabled\"")
+	flags.StringVar(&cfg.Domain, "cluster-domain", "cluster.local", "the Kubernetes cluster's DNS `domain`")
+	dns := flags.String("cluster-dns", "10.43.0.10", "the `address` of the Kubernetes cluster's DNS Service")
+	services := flags.String("service-cidr", "10.43.0.0/16", "the `range` of the Services' addresses")
+	flags.StringVar(&cfg.ClientCAFile, "client-ca", "", "a `file` with the CA of the kubelet API's callers (read from the cluster when empty)")
+	flags.StringVar(&cfg.Dir, "dir", "", "the `directory` for the node's certificate (~/.local/state/vxlet/<cluster>)")
+	debug := flags.Bool("debug", false, "log every step")
+	if err := parse(flags, args, stderr); err != nil {
+		return cfg, "", err
+	}
+	bad := func(format string, args ...any) (controller.Config, string, error) {
+		fmt.Fprintf(stderr, "vxlet up: "+format+"\n", args...)
+		return cfg, "", errUsage
+	}
+
+	switch *arch {
+	case "amd64":
+		cfg.Architecture = modelpb.Architecture_ARCHITECTURE_X86_64
+	case "arm64":
+		cfg.Architecture = modelpb.Architecture_ARCHITECTURE_ARM64
+	default:
+		return bad("--arch %s is neither amd64 nor arm64", *arch)
+	}
+	if !clusterName.MatchString(cfg.Cluster) {
+		return bad("--cluster %q: a name has up to 40 small letters, digits and dashes", cfg.Cluster)
+	}
+	if cfg.Address, err = netip.ParseAddr(*address); err != nil {
+		return bad("--kubelet-address: %v", err)
+	}
+	if *port < 1 || *port > 65535 {
+		return bad("--kubelet-port %d is not a port", *port)
+	}
+	cfg.Port = int32(*port)
+	if _, _, err := net.SplitHostPort(cfg.Listen); err != nil {
+		return bad("--listen: %v", err)
+	}
+	if cfg.ServiceCIDR, err = netip.ParsePrefix(*services); err != nil {
+		return bad("--service-cidr: %v", err)
+	}
+	if cfg.DNS, err = netip.ParseAddr(*dns); err != nil {
+		return bad("--cluster-dns: %v", err)
+	}
+	if !cfg.ServiceCIDR.Contains(cfg.DNS) {
+		return bad("--cluster-dns %s is not in --service-cidr %s", cfg.DNS, cfg.ServiceCIDR)
+	}
+	if cfg.Dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return bad("--dir is needed: %v", err)
+		}
+		cfg.Dir = filepath.Join(cmp.Or(os.Getenv("XDG_STATE_HOME"), filepath.Join(home, ".local", "state")), "vxlet", cfg.Cluster)
+	}
+	level := slog.LevelInfo
+	if *debug {
+		level = slog.LevelDebug
+	}
+	cfg.Log = slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: level}))
+	cfg.Version = kubernetesVersion + "+vxlet." + version
+	return cfg, kubeconfig, nil
+}
+
+func runUp(args []string, _, stderr io.Writer) error {
+	cfg, kubeconfig, err := readUp(args, stderr)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	virtax := client.FromEnv()
+	if cfg.Virtax, err = client.Connect(virtax); err != nil {
+		return fmt.Errorf("virtax (VIRTAX_API, VIRTAX_API_KEY): %w", err)
+	}
+	rules := clientcmd.NewDefaultClientConfigLoadingRules()
+	rules.ExplicitPath = kubeconfig
+	kube, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, nil).ClientConfig()
+	if err != nil {
+		return fmt.Errorf("the kubeconfig: %w", err)
+	}
+	if err := rest.LoadTLSFiles(kube); err != nil {
+		return fmt.Errorf("the kubeconfig: %w", err)
+	}
+	kube.QPS, kube.Burst, kube.UserAgent = kubeQPS, kubeBurst, "vxlet/"+version
+	cfg.KubeCA = kube.CAData
+	if cfg.Kube, err = kubernetes.NewForConfig(kube); err != nil {
+		return err
+	}
+	klog.SetSlogLogger(cfg.Log.With("part", "client-go"))
+
+	cfg.Log.Info("starting", "version", version, "cluster", cfg.Cluster, "kubernetes", kube.Host, "relay", cfg.Address)
+	err = controller.Run(ctx, cfg)
+	if err != nil && !errors.Is(err, context.Canceled) {
+		return err
+	}
+	cfg.Log.Info("stopped; the pods go on")
+	return nil
+}

@@ -1,0 +1,344 @@
+package provider
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/Manuel-dev01/vxlet/internal/inside"
+	"github.com/Manuel-dev01/vxlet/internal/state"
+	"github.com/Manuel-dev01/vxlet/virtax-go/client"
+	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
+	machinepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/machine"
+	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
+)
+
+const (
+	// crashFirst and crashMost bound the wait before a container is started again, as in the kubelet.
+	crashFirst, crashMost = 10 * time.Second, 5 * time.Minute
+	// leastGrace is what a container gets to stop after a preStop hook that took all of the grace.
+	leastGrace = 2 * time.Second
+	// forceAgain is how long after a forced stop it is asked for again.
+	forceAgain = 5 * time.Second
+)
+
+// The reasons of the kubelet's events that the provider makes too.
+const (
+	eventCreated    = "Created"
+	eventUnhealthy  = "Unhealthy"
+	eventKilling    = "Killing"
+	eventBackOff    = "BackOff"
+	eventPostStart  = "FailedPostStartHook"
+	eventPreStop    = "FailedPreStopHook"
+	reasonCrashLoop = "CrashLoopBackOff"
+)
+
+// halt is a stop of the machine that is under way.
+type halt struct {
+	since  time.Time
+	hook   chan struct{} // closed when the preStop hook has ended; nil without one
+	least  time.Time     // until when the container may take after its hook, whatever the grace
+	asked  bool          // the machine was asked to stop
+	forced time.Time     // when it was last forced to
+}
+
+// kill says that the container is stopped to be started again.
+type kill struct {
+	why   string
+	grace time.Duration
+}
+
+// crashes is the kubelet's wait before a container that has ended is started again: none the first time,
+// then the first one, which doubles each time. It begins anew once the container has run for long.
+type crashes struct {
+	delay time.Duration
+	last  time.Time
+}
+
+func (c *crashes) next(ended time.Time, first, most time.Duration) time.Duration {
+	wait := c.delay
+	if c.delay == 0 || ended.Sub(c.last) > 2*most {
+		wait, c.delay = 0, first
+	} else {
+		c.delay = min(2*c.delay, most)
+	}
+	c.last = ended.Add(wait)
+	return wait
+}
+
+// event tells the pod's user of something that its status does not keep.
+func (w *worker) event(kind, reason, format string, args ...any) {
+	if w.p.Events == nil {
+		return
+	}
+	pod := w.pod()
+	about := &corev1.ObjectReference{
+		Kind: "Pod", APIVersion: "v1", Namespace: pod.Namespace, Name: pod.Name, UID: pod.UID, ResourceVersion: pod.ResourceVersion,
+	}
+	if len(pod.Spec.Containers) > 0 {
+		about.FieldPath = "spec.containers{" + pod.Spec.Containers[0].Name + "}"
+	}
+	w.p.Events.Eventf(about, kind, reason, format, args...)
+}
+
+// execOptions have a command run as the machine's own.
+func execOptions(machine *clusterpb.Placed) inside.ExecOptions {
+	run := machine.GetInside().GetRun()
+	return inside.ExecOptions{User: run.GetUser(), Cwd: run.GetWorkdir()}
+}
+
+// known is what an earlier controller said last of the pod's container, when it ran.
+func known(pod *corev1.Pod) *inside.Resume {
+	if len(pod.Status.ContainerStatuses) == 0 {
+		return nil
+	}
+	container := pod.Status.ContainerStatuses[0]
+	if container.State.Running == nil || container.Started == nil {
+		return nil
+	}
+	return &inside.Resume{Started: *container.Started, Ready: container.Ready}
+}
+
+// startProber begins to probe the container that runs.
+func (w *worker) startProber(pod *corev1.Pod, machine *clusterpb.Placed) {
+	config := inside.ProberConfig{
+		Client: w.p.Virtax, Machine: machine.GetId(), Container: &pod.Spec.Containers[0], Exec: execOptions(machine),
+		Forked: w.comesWarm(pod, machine), Resume: w.resume, StartedAt: w.anew,
+		OnChange: func(bool, bool, string) { w.wake() },
+		OnUnhealthy: func(_ inside.ProbeKind, message string) {
+			w.event(corev1.EventTypeWarning, eventUnhealthy, "%s", message)
+		},
+		OnFailed: func(failed inside.Failed) {
+			w.mu.Lock()
+			w.failed = &failed
+			w.mu.Unlock()
+			w.wake()
+		},
+	}
+	if len(pod.Status.ContainerStatuses) > 0 && w.anew.IsZero() {
+		if running := pod.Status.ContainerStatuses[0].State.Running; running != nil {
+			config.StartedAt = running.StartedAt.Time
+		}
+	}
+	if w.resume != nil { // otherwise the pods start at times of their own, and so do their probes
+		config.ControllerStarted = w.p.began
+	}
+	w.resume = nil
+
+	prober := inside.NewProber(config)
+	ctx, cancel := context.WithCancel(w.p.ctx)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		prober.Run(ctx)
+	}()
+	w.prober, w.endProber = prober, func() { cancel(); <-ended }
+}
+
+// comesWarm says whether the container that runs came out of the memory of another one. Started again, it
+// boots from its disk.
+func (w *worker) comesWarm(pod *corev1.Pod, machine *clusterpb.Placed) bool {
+	again := len(pod.Status.ContainerStatuses) > 0 && pod.Status.ContainerStatuses[0].RestartCount > 0
+	return machine.GetLabels()[state.LabelForkedFrom] != "" && !again && w.anew.IsZero()
+}
+
+// stopProber ends what is known of the run of the container. No callback of the prober comes after it.
+func (w *worker) stopProber() {
+	if w.prober != nil {
+		w.endProber()
+	}
+	w.prober, w.endProber, w.started = nil, nil, nil
+	w.mu.Lock()
+	w.failed = nil
+	w.mu.Unlock()
+}
+
+func (w *worker) failure() *inside.Failed {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.failed
+}
+
+// hook runs a hook of the container in the background, and wakes the worker when it has ended.
+func (w *worker) hook(
+	pod *corev1.Pod, machine *clusterpb.Placed, handler *corev1.LifecycleHandler, atMost time.Duration, ended func(error),
+) {
+	ctx, cancel := context.WithTimeout(w.p.ctx, atMost)
+	go func() {
+		defer w.wake()
+		defer cancel()
+		ended(inside.Hook(ctx, w.p.Virtax, machine.GetId(), &pod.Spec.Containers[0], handler, execOptions(machine)))
+	}()
+}
+
+// postStart runs the container's postStart hook. As in the kubelet, the container has not started before
+// that has ended, and a hook that fails has it killed. A controller that restarts meanwhile runs it again.
+func (w *worker) postStart(pod *corev1.Pod, machine *clusterpb.Placed) (done bool, err error) {
+	lifecycle := pod.Spec.Containers[0].Lifecycle
+	if lifecycle == nil || lifecycle.PostStart == nil || w.resume != nil && w.resume.Started || w.comesWarm(pod, machine) {
+		return true, nil
+	}
+	if w.started == nil {
+		started := make(chan error, 1)
+		w.started = started
+		w.hook(pod, machine, lifecycle.PostStart, callTime, func(err error) { started <- err })
+	}
+	select {
+	case err := <-w.started:
+		w.started <- err // for the next look
+		return true, err
+	default:
+		return false, nil
+	}
+}
+
+// killed has the container stopped and, when the pod's policy says so, started again.
+func (w *worker) killed(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed, why string, grace *int64) (time.Duration, error) {
+	name := pod.Spec.Containers[0].Name
+	if pod.Spec.RestartPolicy == corev1.RestartPolicyNever {
+		w.event(corev1.EventTypeNormal, eventKilling, "Stopping container %s: %s", name, why)
+	} else {
+		w.event(corev1.EventTypeNormal, eventKilling, "Container %s will be restarted: %s", name, why)
+	}
+	w.log.Info("the container is stopped", "why", why)
+	if grace == nil {
+		grace = pod.Spec.TerminationGracePeriodSeconds
+	}
+	w.kill = &kill{why: why, grace: graceOf(grace)}
+	return w.stop(ctx, pod, machine, w.kill.grace)
+}
+
+func graceOf(seconds *int64) time.Duration {
+	if seconds == nil {
+		return defaultGrace
+	}
+	return max(0, time.Duration(*seconds)*time.Second)
+}
+
+// stop asks the machine to stop once the container's preStop hook has run, and forces it when its time is
+// over. The hook counts against the grace.
+//
+// The provider keeps the time itself: the API does not say what unit the grace is in. It is given in
+// milliseconds, since a stop that is forced too soon loses data, and one that would wait too long is forced
+// from here. Unverified until S3.
+func (w *worker) stop(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed, grace time.Duration) (time.Duration, error) {
+	now, h := time.Now(), &w.halt
+	if h.since.IsZero() {
+		h.since = now
+		runs := machine.GetPhase() == modelpb.Phase_PHASE_RUNNING && len(pod.Spec.Containers) > 0
+		if grace > 0 && runs && pod.Spec.Containers[0].Lifecycle != nil && pod.Spec.Containers[0].Lifecycle.PreStop != nil {
+			ended := make(chan struct{})
+			h.hook = ended
+			w.hook(pod, machine, pod.Spec.Containers[0].Lifecycle.PreStop, grace, func(err error) {
+				if err != nil {
+					w.event(corev1.EventTypeWarning, eventPreStop, "PreStopHook failed: %v", err)
+				}
+				close(ended)
+			})
+		}
+	}
+	until := h.since.Add(grace)
+	if h.hook != nil && grace > 0 {
+		select {
+		case <-h.hook:
+			h.hook, h.least = nil, now.Add(leastGrace)
+		default:
+			return max(until.Sub(now), firstRetry), nil // the hook ends when the grace does
+		}
+	}
+	if grace > 0 && h.least.After(until) {
+		until = h.least
+	}
+	if left := until.Sub(now); left > 0 {
+		if !h.asked {
+			_, err := w.p.Virtax.Machine.Stop(ctx, &machinepb.StopRequest{
+				Machine: machine.GetId(), Grace: proto.Uint64(uint64(left.Milliseconds())),
+			})
+			if err != nil && !client.Is(err, "no-such-machine") {
+				return 0, fmt.Errorf("stop the machine: %w", err)
+			}
+			h.asked = true
+		}
+		return left, nil // an event comes when it has stopped
+	}
+	if left := h.forced.Add(forceAgain).Sub(now); left > 0 {
+		return left, nil
+	}
+	_, err := w.p.Virtax.Machine.Stop(ctx, &machinepb.StopRequest{Machine: machine.GetId(), Force: proto.Bool(true)})
+	if err != nil && !client.Is(err, "no-such-machine") {
+		return 0, fmt.Errorf("force the machine to stop: %w", err)
+	}
+	h.forced = now
+	return forceAgain, nil
+}
+
+// startsAgain says whether a container that has ended is started again. The cluster does so itself when the
+// command ends. This is for a machine that was stopped, by vxlet for a probe that failed or by somebody else.
+func startsAgain(pod *corev1.Pod, machine *clusterpb.Placed, killed bool) bool {
+	switch pod.Spec.RestartPolicy {
+	case corev1.RestartPolicyNever:
+		return false
+	case corev1.RestartPolicyOnFailure:
+		how, exited := machine.GetEnded().(*clusterpb.Placed_Code)
+		return killed || !exited || how.Code != 0
+	}
+	return true // an empty policy means Always
+}
+
+// startAgain starts the machine of a container that has ended, when its wait is over.
+func (w *worker) startAgain(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed, seen *sight) (time.Duration, error) {
+	now := time.Now()
+	if w.ended.IsZero() {
+		w.ended = now
+		w.crashWait = w.crashes.next(now, w.p.crashFirst, w.p.crashMost)
+		if w.crashWait > 0 {
+			w.event(corev1.EventTypeWarning, eventBackOff, "Back-off restarting failed container %s in pod %s_%s(%s)",
+				pod.Spec.Containers[0].Name, pod.Name, pod.Namespace, pod.UID)
+		}
+	}
+	seen.again, seen.waiting = true, &Waiting{Reason: reasonCreating, Message: "the container is started again"}
+	if left := w.ended.Add(w.crashWait).Sub(now); left > 0 {
+		seen.waiting = &Waiting{Reason: reasonCrashLoop, Message: fmt.Sprintf("back-off %s restarting failed container=%s pod=%s_%s(%s)",
+			w.crashWait, pod.Spec.Containers[0].Name, pod.Name, pod.Namespace, pod.UID)}
+		w.tell(*seen)
+		return left, nil
+	}
+	w.tell(*seen)
+	if _, err := w.p.Virtax.Machine.Start(ctx, &machinepb.StartRequest{Machine: machine.GetId()}); err != nil {
+		return 0, fmt.Errorf("start the machine again: %w", err)
+	}
+	// Should the cluster call this start off, the next try waits its turn.
+	w.ended, w.halt, w.kill = time.Time{}, halt{}, nil
+	return idle, nil // an event comes when it runs
+}
+
+// ailing sees to a container whose liveness or startup probe has failed. It says so when there is none to
+// see to, and the probes go on.
+//
+// unanswered is what became of a call to the agent that was made after it: an error, or nil.
+func (w *worker) ailing(
+	ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed, unanswered error,
+) (handled bool, after time.Duration, err error) {
+	failed := w.failure()
+	if failed == nil {
+		return false, 0, nil
+	}
+	if failed.Err != nil {
+		// Nobody in the machine answered in time. Either it hangs, or the way to it did for a while.
+		if unanswered != nil && !client.Is(unanswered, client.CodeTimedOut) {
+			return false, 0, nil // the cluster knows of something else, and serve says it
+		}
+		if unanswered == nil {
+			started, ready, _ := w.prober.Result()
+			w.log.Info("the agent answers again, and the container is probed anew", "probe", failed.Probe)
+			w.stopProber()
+			w.resume = &inside.Resume{Started: started, Ready: ready}
+			return false, 0, nil
+		}
+	}
+	after, err = w.killed(ctx, pod, machine, failed.Message, failed.GracePeriodSeconds)
+	return true, after, err
+}

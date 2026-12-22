@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	authv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -190,10 +192,50 @@ func (p *Provider) renewTokens(ctx context.Context, pod *corev1.Pod, tokens []ma
 	return nil
 }
 
-// owners are the pods that something in the cluster belongs to. On the way it takes up the stores that are
-// shared, so that their files go on being kept up to date.
-func (p *Provider) owners(ctx context.Context) (map[types.UID]types.NamespacedName, error) {
-	owners := map[types.UID]types.NamespacedName{}
+// takeUp brings the store of a Secret or ConfigMap up to date: one of an earlier controller, whose object may
+// have changed while none ran, or one for which that failed. A store whose object is gone is removed, once
+// nothing uses it.
+func (p *Provider) takeUp(ctx context.Context, there *modelpb.SecretStore) error {
+	namespace := there.GetLabels()[state.LabelNamespace]
+	kind, name, _ := strings.Cut(there.GetLabels()[state.LabelObject], ".")
+	var want mapping.Store
+	var err error
+	switch kind {
+	case "secret":
+		var secret *corev1.Secret
+		if secret, err = p.Secrets.Secrets(namespace).Get(name); err == nil {
+			want = mapping.SecretStore(p.Cluster.Name, secret)
+		}
+	case "configmap":
+		var configMap *corev1.ConfigMap
+		if configMap, err = p.ConfigMaps.ConfigMaps(namespace).Get(name); err == nil {
+			want = mapping.ConfigMapStore(p.Cluster.Name, configMap)
+		}
+	default:
+		return nil
+	}
+	switch {
+	case err == nil && want.Name == there.GetName():
+		_, err = p.sharedStore(ctx, want)
+		return err
+	case err != nil && !apierrors.IsNotFound(err):
+		return err
+	}
+	// The object is gone, or another one has its name now.
+	_, err = p.Virtax.Secret.RemoveStore(ctx, &secretpb.RemoveStoreRequest{Store: there.GetId()})
+	switch {
+	case client.Is(err, "store-in-use"), client.Is(err, "secret-in-use"):
+		return nil
+	case err != nil && !client.Is(err, "no-such-store"):
+		return err
+	}
+	p.stores.forget(there.GetName())
+	return nil
+}
+
+// owners are the pods that something in the cluster belongs to. shared are the stores that are not one pod's.
+func (p *Provider) owners(ctx context.Context) (owners map[types.UID]types.NamespacedName, shared []*modelpb.SecretStore, err error) {
+	owners = map[types.UID]types.NamespacedName{}
 	note := func(labels map[string]string) {
 		if uid := labels[state.LabelPodUID]; uid != "" && labels[state.LabelCluster] == p.Cluster.Name {
 			owners[types.UID(uid)] = types.NamespacedName{Namespace: labels[state.LabelNamespace], Name: labels[state.LabelPod]}
@@ -204,29 +246,29 @@ func (p *Provider) owners(ctx context.Context) (map[types.UID]types.NamespacedNa
 	}
 	machines, err := p.Virtax.Machine.List(ctx, &machinepb.ListRequest{Matching: matching(state.RolePod)})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, machine := range machines.GetMachines() {
 		note(machine.GetLabels())
 	}
 	disks, err := p.Virtax.Disk.List(ctx, &diskpb.ListRequest{Matching: matching(state.RolePod)})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, disk := range disks.GetDisks() {
 		note(disk.GetLabels())
 	}
 	list, err := p.Virtax.Secret.ListStores(ctx, &secretpb.ListStoresRequest{Matching: matching(state.RoleSecret)})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, one := range list.GetStores() {
 		note(one.GetLabels())
 		if one.GetLabels()[state.LabelObject] != "" {
-			p.stores.get(one.GetName(), true)
+			shared = append(shared, one)
 		}
 	}
-	return owners, nil
+	return owners, shared, nil
 }
 
 // leftovers removes what a pod had besides its machine: its root disk and its own store.

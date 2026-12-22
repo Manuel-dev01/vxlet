@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -33,17 +34,24 @@ func (w *Waiting) Error() string { return w.Reason + ": " + w.Message }
 type sight struct {
 	// machine is nil while there is none.
 	machine *clusterpb.Placed
+	// image is what the container's image is, by digest, when it was fetched just now.
+	image string
 	// waiting is why there is none yet, or why it does not start.
 	waiting *Waiting
 	// gone says that there is no machine any more. machine is then as last seen, when it was seen.
 	gone, removing bool
+	// again says that the container has ended and will be started again, and why is why it was killed.
+	again bool
+	why   string
 
 	started, ready bool
 	message        string // why it is not ready
-	restarts       int32
+	// restarts is how often the container was started again since the last sight, other than after one that
+	// said again.
+	restarts int32
 }
 
-// ended says how the main command ended for good, or nil when it has not.
+// ended says how the main command ended, or nil when it has not.
 func (s sight) ended() *corev1.ContainerStateTerminated {
 	m := s.machine
 	if m == nil && s.removing {
@@ -66,13 +74,16 @@ func (s sight) ended() *corev1.ContainerStateTerminated {
 		end.Signal, end.Reason = signalNumber(how.Signal), "Error"
 		end.ExitCode, end.Message = 128+end.Signal, "ended by the signal "+how.Signal
 	default:
-		if s.waiting != nil {
-			return nil // it never ran, and will be started again
+		if s.waiting != nil && !s.again {
+			return nil // it never ran
 		}
 		end.ExitCode, end.Reason, end.Message = 137, reasonStopped, "the machine was stopped"
-		if s.removing {
+		if s.removing || s.why != "" {
 			end.Reason = "Error"
 		}
+	}
+	if s.why != "" {
+		end.Message = s.why
 	}
 	return end
 }
@@ -93,8 +104,8 @@ func podStatus(pod *corev1.Pod, hostIP string, now metav1.Time, seen sight) core
 	status.HostIP, status.HostIPs = hostIP, []corev1.HostIP{{IP: hostIP}}
 
 	container := corev1.ContainerStatus{
-		Name: spec.Name, Image: spec.Image, ImageID: before.ImageID, ContainerID: before.ContainerID,
-		RestartCount: max(before.RestartCount, seen.restarts), LastTerminationState: before.LastTerminationState,
+		Name: spec.Name, Image: spec.Image, ImageID: cmp.Or(seen.image, before.ImageID), ContainerID: before.ContainerID,
+		RestartCount: before.RestartCount, LastTerminationState: before.LastTerminationState,
 	}
 	if m := seen.machine; m != nil {
 		container.ContainerID = containerScheme + m.GetId()
@@ -104,7 +115,18 @@ func podStatus(pod *corev1.Pod, hostIP string, now metav1.Time, seen sight) core
 	}
 
 	ran := before.State.Running != nil
-	switch end := seen.ended(); {
+	end := seen.ended()
+	if end != nil && seen.again {
+		if ran || container.LastTerminationState.Terminated == nil { // or else it was told already
+			end.StartedAt, end.FinishedAt = *status.StartTime, now
+			if ran {
+				end.StartedAt = before.State.Running.StartedAt
+			}
+			container.LastTerminationState.Terminated = end
+		}
+		end = nil
+	}
+	switch {
 	case end != nil:
 		if done := before.State.Terminated; done != nil {
 			end = done // it was told already
@@ -123,7 +145,12 @@ func podStatus(pod *corev1.Pod, hostIP string, now metav1.Time, seen sight) core
 		}
 	case seen.machine != nil && seen.machine.GetPhase() != modelpb.Phase_PHASE_STOPPED:
 		running := before.State.Running
-		if running == nil {
+		switch {
+		case !ran && container.LastTerminationState.Terminated != nil:
+			container.RestartCount++
+			running = &corev1.ContainerStateRunning{StartedAt: now}
+		case !ran || seen.restarts > 0:
+			container.RestartCount += seen.restarts
 			running = &corev1.ContainerStateRunning{StartedAt: now}
 		}
 		container.State.Running = running

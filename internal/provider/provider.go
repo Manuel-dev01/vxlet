@@ -8,6 +8,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -19,8 +20,10 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	corev1listers "k8s.io/client-go/listers/core/v1"
+	"k8s.io/client-go/tools/record"
 
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
+	"github.com/Manuel-dev01/vxlet/internal/inside"
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
@@ -29,8 +32,9 @@ import (
 )
 
 const (
-	// resyncEvery is how often everything is looked at, in case an event was missed.
-	resyncEvery = 5 * time.Minute
+	// resyncEvery is how often everything is looked at, in case an event was missed, and resyncAgain when
+	// that has failed.
+	resyncEvery, resyncAgain = 5 * time.Minute, 10 * time.Second
 	// createsAtOnce bounds the pods that are being made at one time.
 	createsAtOnce = 32
 )
@@ -52,24 +56,23 @@ type Config struct {
 	// Table is the newest Service table, with no token, and nil while there is none. A pod is not ready before
 	// it has it. Call Wake when there is a newer one. Without Table no pod gets one.
 	Table func() *agentv1.ServiceTable
-	// Probe starts the probes of a container that runs. Without it a container that runs is ready.
-	Probe func(ctx context.Context, machine string, pod *corev1.Pod, changed func()) Probes
+	// Events takes what happens to the pods, for kubectl describe. It may be nil.
+	Events record.EventRecorder
 
 	Log *slog.Logger
-}
-
-// Probes are the probes of one run of a container. They end with the context they were started with.
-type Probes interface {
-	// Result is what they say now. The message is why it is not ready.
-	Result() (started, ready bool, message string)
 }
 
 // Provider is virtual-kubelet's PodLifecycleHandler and PodNotifier.
 type Provider struct {
 	Config
 	ctx      context.Context // ends the workers
+	began    time.Time
+	streams  *inside.Streams
 	stores   stores
 	creating chan struct{}
+	look     chan struct{} // has room for one: everything is to be looked at
+	// The kubelet's own, and shorter in tests.
+	crashFirst, crashMost time.Duration
 
 	mu       sync.Mutex
 	pods     map[types.UID]*worker
@@ -84,7 +87,8 @@ func New(ctx context.Context, config Config) *Provider {
 		config.Log = slog.New(slog.DiscardHandler)
 	}
 	return &Provider{
-		Config: config, ctx: ctx, creating: make(chan struct{}, createsAtOnce),
+		Config: config, ctx: ctx, began: time.Now(), streams: inside.NewStreams(config.Virtax),
+		creating: make(chan struct{}, createsAtOnce), look: make(chan struct{}, 1), crashFirst: crashFirst, crashMost: crashMost,
 		pods: map[types.UID]*worker{}, names: map[types.NamespacedName]types.UID{}, machines: map[string]*worker{},
 	}
 }
@@ -94,34 +98,40 @@ func New(ctx context.Context, config Config) *Provider {
 func (p *Provider) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	look := make(chan struct{}, 1)
-	again := func() {
-		select {
-		case look <- struct{}{}:
-		default:
-		}
-	}
 	go func() {
-		timer := time.NewTicker(resyncEvery)
-		defer timer.Stop()
+		after := resyncEvery
 		for {
+			timer := time.NewTimer(after)
 			select {
 			case <-ctx.Done():
-				return
 			case <-timer.C:
-			case <-look:
+			case <-p.look:
+			}
+			timer.Stop()
+			if ctx.Err() != nil {
+				return
 			}
 			p.Wake()
+			after = resyncEvery
 			if err := p.adopt(ctx); err != nil && ctx.Err() == nil {
-				p.Log.Warn("could not look for the pods that are there", "error", err)
+				p.Log.Warn("not all that is there could be looked at", "error", err, "again_in", resyncAgain)
+				after = resyncAgain
 			}
 		}
 	}()
 	return p.Virtax.Follow(ctx, client.Handler{
-		Resync: func(context.Context) { again() },
+		Resync: func(context.Context) { p.Resync() },
 		Event:  func(_ context.Context, event *clusterapi.Event) { p.event(event) },
 		Broke:  func(err error) { p.Log.Info("the event stream broke", "error", err) },
 	})
+}
+
+// Resync has everything looked at soon that vxlet has in the cluster.
+func (p *Provider) Resync() {
+	select {
+	case p.look <- struct{}{}:
+	default:
+	}
 }
 
 // event wakes the worker of the machine that an event is about.
@@ -300,13 +310,18 @@ func (p *Provider) tell(pod *corev1.Pod) bool {
 
 // adopt takes up the pods that have something in the cluster and no worker: all of them after a restart.
 // virtual-kubelet does not hand over a pod that has ended, and one can be deleted while no controller runs.
-// A pod that Kubernetes does not have any more is removed.
+// A pod that Kubernetes does not have any more is removed. The stores that pods share are brought up to date.
 func (p *Provider) adopt(ctx context.Context) error {
-	owners, err := p.owners(ctx)
+	owners, shared, err := p.owners(ctx)
 	if err != nil {
 		return err
 	}
 	var failed []error
+	for _, one := range shared {
+		if err := p.takeUp(ctx, one); err != nil {
+			failed = append(failed, fmt.Errorf("the secret store %s: %w", one.GetName(), err))
+		}
+	}
 	for uid, of := range owners {
 		p.mu.Lock()
 		known := p.pods[uid] != nil
