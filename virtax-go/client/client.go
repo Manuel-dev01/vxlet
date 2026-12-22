@@ -59,7 +59,9 @@ type Client struct {
 	UsageReports       usagereportspb.UsageReportsClient
 	Zone               zonepb.ZoneClient
 
-	conn grpc.ClientConnInterface
+	conn   grpc.ClientConnInterface
+	close  func() error // nil when the caller closes conn
+	timing timing
 }
 
 // New makes a client on a connection the caller has made and closes. Use Connect for a cluster;
@@ -88,5 +90,6 @@ func New(conn grpc.ClientConnInterface) *Client {
 		UsageReports:       usagereportspb.NewUsageReportsClient(conn),
 		Zone:               zonepb.NewZoneClient(conn),
 		conn:               conn,
+		timing:             realTiming(),
 	}
 }
