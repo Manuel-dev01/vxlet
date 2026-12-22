@@ -1,8 +1,9 @@
 // Package forkscale decides how a ReplicaSet scales out by fork: whether its pods may be forked,
 // what state its ready-point is in, and what a new pod does while there is no point to start from.
 //
-// Everything here is a pure function of Kubernetes objects, virtax points and the time it is given.
-// Nothing is remembered between calls, so a controller that restarts comes to the same answer.
+// These decisions are pure functions of Kubernetes objects, virtax points and the time they are given, so
+// a controller that restarts comes to the same answer. The Scaler reads what they need, and does what they
+// say: it captures the first replica, and removes the points that are of no more use.
 package forkscale
 
 import (
