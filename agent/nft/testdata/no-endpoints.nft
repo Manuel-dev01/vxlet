@@ -1,0 +1,16 @@
+table ip vxlet
+delete table ip vxlet
+table ip vxlet {
+  map service-ips {
+    type ipv4_addr . inet_proto . inet_service : verdict
+  }
+  chain nat-output {
+    type nat hook output priority -100; policy accept;
+    ip daddr 10.43.0.0/16 ip daddr . meta l4proto . th dport vmap @service-ips
+  }
+  chain filter-output {
+    type filter hook output priority 0; policy accept;
+    ip daddr 10.43.0.0/16 meta l4proto tcp reject with tcp reset
+    ip daddr 10.43.0.0/16 reject with icmp type port-unreachable
+  }
+}

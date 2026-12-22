@@ -1,0 +1,5 @@
+add chain ip vxlet ep-tcp-10-64-0-21-8080
+add rule ip vxlet ep-tcp-10-64-0-21-8080 meta l4proto tcp dnat to 10.64.0.21:8080
+flush chain ip vxlet svc-default-web-76337f45
+add rule ip vxlet svc-default-web-76337f45 numgen random mod 2 == 0 goto ep-tcp-10-64-0-21-8080
+add rule ip vxlet svc-default-web-76337f45 goto ep-tcp-10-64-0-22-8080

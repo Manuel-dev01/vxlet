@@ -1,0 +1,2 @@
+delete element ip vxlet service-ips { 10.43.0.50 . tcp . 80 }
+add element ip vxlet service-ips { 10.43.0.60 . tcp . 80 : goto svc-default-web-76337f45 }

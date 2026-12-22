@@ -1,0 +1,38 @@
+add chain ip vxlet ep-tcp-10-64-0-2-6443
+add rule ip vxlet ep-tcp-10-64-0-2-6443 meta l4proto tcp dnat to 10.64.0.2:6443
+add chain ip vxlet ep-tcp-10-64-0-9-53
+add rule ip vxlet ep-tcp-10-64-0-9-53 meta l4proto tcp dnat to 10.64.0.9:53
+add chain ip vxlet ep-udp-10-64-0-9-53
+add rule ip vxlet ep-udp-10-64-0-9-53 meta l4proto udp dnat to 10.64.0.9:53
+add chain ip vxlet ep-tcp-10-64-0-9-9153
+add rule ip vxlet ep-tcp-10-64-0-9-9153 meta l4proto tcp dnat to 10.64.0.9:9153
+add chain ip vxlet ep-tcp-10-64-0-17-6379
+add rule ip vxlet ep-tcp-10-64-0-17-6379 meta l4proto tcp dnat to 10.64.0.17:6379
+add chain ip vxlet ep-tcp-10-64-0-23-6379
+add rule ip vxlet ep-tcp-10-64-0-23-6379 meta l4proto tcp dnat to 10.64.0.23:6379
+add chain ip vxlet svc-default-kubernetes-https-66f3e4bc
+add rule ip vxlet svc-default-kubernetes-https-66f3e4bc goto ep-tcp-10-64-0-2-6443
+add chain ip vxlet svc-kube-system-kube-dns-dns-tcp-730c40d3
+add rule ip vxlet svc-kube-system-kube-dns-dns-tcp-730c40d3 goto ep-tcp-10-64-0-9-53
+add chain ip vxlet svc-kube-system-kube-dns-dns-29bb5134
+add rule ip vxlet svc-kube-system-kube-dns-dns-29bb5134 goto ep-udp-10-64-0-9-53
+add chain ip vxlet svc-kube-system-kube-dns-metrics-2cf585b3
+add rule ip vxlet svc-kube-system-kube-dns-metrics-2cf585b3 goto ep-tcp-10-64-0-9-9153
+add chain ip vxlet svc-default-redis-master-e77525c7
+add rule ip vxlet svc-default-redis-master-e77525c7 numgen random mod 2 == 0 goto ep-tcp-10-64-0-17-6379
+add rule ip vxlet svc-default-redis-master-e77525c7 goto ep-tcp-10-64-0-23-6379
+delete element ip vxlet service-ips { 10.43.0.51 . udp . 53 }
+delete element ip vxlet service-ips { 10.43.0.52 . tcp . 80 }
+delete element ip vxlet service-ips { 10.43.0.60 . tcp . 80 }
+add element ip vxlet service-ips { 10.43.0.1 . tcp . 443 : goto svc-default-kubernetes-https-66f3e4bc }
+add element ip vxlet service-ips { 10.43.0.10 . tcp . 53 : goto svc-kube-system-kube-dns-dns-tcp-730c40d3 }
+add element ip vxlet service-ips { 10.43.0.10 . udp . 53 : goto svc-kube-system-kube-dns-dns-29bb5134 }
+add element ip vxlet service-ips { 10.43.0.10 . tcp . 9153 : goto svc-kube-system-kube-dns-metrics-2cf585b3 }
+add element ip vxlet service-ips { 10.43.17.4 . tcp . 6379 : goto svc-default-redis-master-e77525c7 }
+delete chain ip vxlet svc-default-echo-d9a1e0a3
+delete chain ip vxlet svc-default-self-0448ea7a
+delete chain ip vxlet svc-default-web-76337f45
+delete chain ip vxlet ep-udp-10-64-0-21-5353
+delete chain ip vxlet ep-tcp-10-64-0-10-8080
+delete chain ip vxlet ep-tcp-10-64-0-21-8080
+delete chain ip vxlet ep-tcp-10-64-0-22-8080

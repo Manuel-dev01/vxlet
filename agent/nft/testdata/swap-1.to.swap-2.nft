@@ -1,0 +1,3 @@
+flush chain ip vxlet svc-default-web-76337f45
+add rule ip vxlet svc-default-web-76337f45 goto ep-tcp-10-64-0-22-8080
+delete chain ip vxlet ep-tcp-10-64-0-21-8080

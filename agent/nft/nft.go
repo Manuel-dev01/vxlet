@@ -41,9 +41,13 @@ type servicePort struct {
 	endpoints []endpoint
 }
 
-// Render writes the ruleset for a table, for nft -f. The text replaces the whole table in one
-// transaction, so either all of it is in force or the old one stays. The output depends only on
-// what the table says, not on the order it says it in.
+// Render writes the whole ruleset for a table, for nft -f, whatever is in force before it. It is for
+// an agent that starts, or that does not know what the kernel has. A table that changes goes through
+// Update: replacing the whole table is one transaction for the ruleset but not for a packet. While
+// the old chains and the new are both hooked, a packet can pass the new one before it counts and the
+// old one after it no longer does. It is then not translated, and the connection is refused.
+//
+// The output depends only on what the table says, not on the order it says it in.
 func Render(table *agentv1.ServiceTable, serviceCIDR netip.Prefix) (string, error) {
 	if !serviceCIDR.IsValid() || !serviceCIDR.Addr().Is4() {
 		return "", fmt.Errorf("%w: the service range %v is not an IPv4 block", ErrRefused, serviceCIDR)
@@ -52,78 +56,146 @@ func Render(table *agentv1.ServiceTable, serviceCIDR netip.Prefix) (string, erro
 	if err != nil {
 		return "", err
 	}
-
-	var b strings.Builder
-	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
-
+	var w writer
 	// The first line makes the table if it is not there, so that the delete cannot fail.
-	line("table ip %s", Table)
-	line("delete table ip %s", Table)
-	line("table ip %s {", Table)
+	w.line("table ip %s", Table)
+	w.line("delete table ip %s", Table)
+	w.line("table ip %s {", Table)
+	w.line("  map service-ips {")
+	w.line("    type ipv4_addr . inet_proto . inet_service : verdict")
+	w.line("  }")
+	w.line("  chain nat-output {")
+	// The number and not "dstnat", which some versions of nft take only for prerouting.
+	w.line("    type nat hook output priority -100; policy accept;")
+	w.line("    ip daddr %s ip daddr . meta l4proto . th dport vmap @service-ips", serviceCIDR.Masked())
+	w.line("  }")
+	// A port with no endpoints is not in the map. Its packets keep the ClusterIP as their
+	// destination, and are rejected here.
+	w.line("  chain filter-output {")
+	w.line("    type filter hook output priority 0; policy accept;")
+	w.line("    ip daddr %s meta l4proto tcp reject with tcp reset", serviceCIDR.Masked())
+	w.line("    ip daddr %s reject with icmp type port-unreachable", serviceCIDR.Masked())
+	w.line("  }")
+	w.line("}")
+	w.change(nil, ports)
+	return w.String(), nil
+}
 
-	written := map[string]bool{}
-	for _, port := range ports {
-		for _, to := range port.endpoints {
-			name := endpointChain(to)
-			if written[name] {
-				continue
-			}
-			written[name] = true
-			line("  chain %s {", name)
-			line("    meta l4proto %s dnat to %s", to.protocol, to.at)
-			line("  }")
-		}
+// Update writes what turns the ruleset of one table into that of another, for nft -f. It changes the
+// chains in place and leaves alone every service that stays as it is, so that no connection fails
+// while it is applied. It is empty when nothing changes. The kernel must hold exactly the old
+// table's ruleset; if nft refuses the update, it does not, and the agent applies Render instead.
+func Update(old, new *agentv1.ServiceTable, serviceCIDR netip.Prefix) (string, error) {
+	before, err := collect(old, serviceCIDR)
+	if err != nil {
+		return "", err
 	}
-	for _, port := range ports {
+	after, err := collect(new, serviceCIDR)
+	if err != nil {
+		return "", err
+	}
+	var w writer
+	w.change(before, after)
+	return w.String(), nil
+}
+
+type writer struct{ strings.Builder }
+
+func (w *writer) line(format string, args ...any) { fmt.Fprintf(w, format+"\n", args...) }
+
+// change writes the difference between two sets of ports. What is referred to is made before what
+// refers to it, and removed after.
+func (w *writer) change(before, after []servicePort) {
+	oldChains, newChains := served(before), served(after)
+	oldEndpoints, hadEndpoint := endpointsOf(before)
+	newEndpoints, hasEndpoint := endpointsOf(after)
+
+	for _, to := range newEndpoints {
+		if hadEndpoint[to] {
+			continue
+		}
+		w.line("add chain ip %s %s", Table, endpointChain(to))
+		w.line("add rule ip %s %s meta l4proto %s dnat to %s", Table, endpointChain(to), to.protocol, to.at)
+	}
+	for _, port := range after {
 		if len(port.endpoints) == 0 {
 			continue
 		}
-		line("  chain %s {", port.chain)
-		if len(port.endpoints) == 1 {
-			line("    goto %s", endpointChain(port.endpoints[0]))
-		} else {
-			line("    numgen random mod %d vmap {", len(port.endpoints))
-			for i, to := range port.endpoints {
-				line("      %d : goto %s%s", i, endpointChain(to), comma(i, len(port.endpoints)))
-			}
-			line("    }")
+		old, there := oldChains[port.chain]
+		switch {
+		case !there:
+			w.line("add chain ip %s %s", Table, port.chain)
+		case slices.Equal(old.endpoints, port.endpoints):
+			continue
+		default:
+			w.line("flush chain ip %s %s", Table, port.chain)
 		}
-		line("  }")
+		w.choose(port)
 	}
-
-	// A port with no endpoints gets no element here. Its packets keep the ClusterIP as their
-	// destination, and filter-output rejects them.
-	served := slices.DeleteFunc(slices.Clone(ports), func(p servicePort) bool { return len(p.endpoints) == 0 })
-	line("  map service-ips {")
-	line("    type ipv4_addr . inet_proto . inet_service : verdict")
-	if len(served) > 0 {
-		line("    elements = {")
-		for i, port := range served {
-			line("      %s . %s . %d : goto %s%s", port.at.Addr(), port.protocol, port.at.Port(), port.chain, comma(i, len(served)))
+	for _, port := range before {
+		if now, stays := newChains[port.chain]; len(port.endpoints) > 0 && (!stays || now.at != port.at) {
+			w.line("delete element ip %s service-ips { %s }", Table, port.key())
 		}
-		line("    }")
 	}
-	line("  }")
-
-	line("  chain nat-output {")
-	// The number and not "dstnat", which some versions of nft take only for prerouting.
-	line("    type nat hook output priority -100; policy accept;")
-	line("    ip daddr %s ip daddr . meta l4proto . th dport vmap @service-ips", serviceCIDR.Masked())
-	line("  }")
-	line("  chain filter-output {")
-	line("    type filter hook output priority 0; policy accept;")
-	line("    ip daddr %s meta l4proto tcp reject with tcp reset", serviceCIDR.Masked())
-	line("    ip daddr %s reject with icmp type port-unreachable", serviceCIDR.Masked())
-	line("  }")
-	line("}")
-	return b.String(), nil
+	for _, port := range after {
+		if old, there := oldChains[port.chain]; len(port.endpoints) > 0 && (!there || old.at != port.at) {
+			w.line("add element ip %s service-ips { %s : goto %s }", Table, port.key(), port.chain)
+		}
+	}
+	for _, port := range before {
+		if _, stays := newChains[port.chain]; len(port.endpoints) > 0 && !stays {
+			w.line("delete chain ip %s %s", Table, port.chain)
+		}
+	}
+	for _, to := range oldEndpoints {
+		if !hasEndpoint[to] {
+			w.line("delete chain ip %s %s", Table, endpointChain(to))
+		}
+	}
 }
 
-func comma(i, n int) string {
-	if i == n-1 {
-		return ""
+// choose writes the rules that send a connection to one of a port's endpoints, each as likely as
+// the others: the first of n takes one in n, the next one in n-1 of the rest, the last all that is
+// left. A verdict map would do it in one rule, but a rule's own map is retired with the rule, and a
+// packet still on the old rule then finds nothing in it.
+func (w *writer) choose(port servicePort) {
+	for i, to := range port.endpoints {
+		if left := len(port.endpoints) - i; left > 1 {
+			w.line("add rule ip %s %s numgen random mod %d == 0 goto %s", Table, port.chain, left, endpointChain(to))
+		} else {
+			w.line("add rule ip %s %s goto %s", Table, port.chain, endpointChain(to))
+		}
 	}
-	return ","
+}
+
+// key is the port's key in the service-ips map.
+func (p servicePort) key() string {
+	return fmt.Sprintf("%s . %s . %d", p.at.Addr(), p.protocol, p.at.Port())
+}
+
+// served are the ports that have endpoints, by the name of their chain.
+func served(ports []servicePort) map[string]servicePort {
+	byChain := map[string]servicePort{}
+	for _, port := range ports {
+		if len(port.endpoints) > 0 {
+			byChain[port.chain] = port
+		}
+	}
+	return byChain
+}
+
+// endpointsOf are the endpoints of all ports, each once, in order and as a set.
+func endpointsOf(ports []servicePort) (all []endpoint, seen map[endpoint]bool) {
+	seen = map[endpoint]bool{}
+	for _, port := range ports {
+		for _, to := range port.endpoints {
+			if !seen[to] {
+				seen[to] = true
+				all = append(all, to)
+			}
+		}
+	}
+	return all, seen
 }
 
 // collect reads and checks the table: everything in it goes into the ruleset's text, so nothing

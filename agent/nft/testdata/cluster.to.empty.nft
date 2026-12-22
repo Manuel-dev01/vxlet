@@ -1,0 +1,16 @@
+delete element ip vxlet service-ips { 10.43.0.1 . tcp . 443 }
+delete element ip vxlet service-ips { 10.43.0.10 . tcp . 53 }
+delete element ip vxlet service-ips { 10.43.0.10 . udp . 53 }
+delete element ip vxlet service-ips { 10.43.0.10 . tcp . 9153 }
+delete element ip vxlet service-ips { 10.43.17.4 . tcp . 6379 }
+delete chain ip vxlet svc-default-kubernetes-https-66f3e4bc
+delete chain ip vxlet svc-kube-system-kube-dns-dns-tcp-730c40d3
+delete chain ip vxlet svc-kube-system-kube-dns-dns-29bb5134
+delete chain ip vxlet svc-kube-system-kube-dns-metrics-2cf585b3
+delete chain ip vxlet svc-default-redis-master-e77525c7
+delete chain ip vxlet ep-tcp-10-64-0-2-6443
+delete chain ip vxlet ep-tcp-10-64-0-9-53
+delete chain ip vxlet ep-udp-10-64-0-9-53
+delete chain ip vxlet ep-tcp-10-64-0-9-9153
+delete chain ip vxlet ep-tcp-10-64-0-17-6379
+delete chain ip vxlet ep-tcp-10-64-0-23-6379
