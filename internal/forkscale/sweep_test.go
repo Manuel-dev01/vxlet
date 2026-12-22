@@ -173,23 +173,24 @@ func TestReplicaSetGoes(t *testing.T) {
 		id := point.GetId()
 		time.Sleep(leaseTime)
 
+		// The times are written out, so that the test does not change with the code's.
 		// A lister that lags for a while costs nothing.
 		found := r.sets.List()[0]
 		_ = r.sets.Delete(found)
-		time.Sleep(missingTime - time.Minute)
+		time.Sleep(4 * time.Minute)
 		_ = r.sets.Add(found)
 		time.Sleep(2 * time.Minute)
 		_ = r.sets.Delete(found)
-		time.Sleep(missingTime - 2*time.Minute)
+		time.Sleep(3 * time.Minute)
 		_ = r.sets.Add(found)
 		time.Sleep(time.Minute)
 
 		r.scale(0)
-		time.Sleep(emptyTime - 2*time.Minute)
+		time.Sleep(8 * time.Minute)
 		r.scale(1)
 		time.Sleep(2 * time.Minute)
 		r.scale(0)
-		time.Sleep(emptyTime - 2*time.Minute)
+		time.Sleep(8 * time.Minute)
 		if !r.there(id) {
 			t.Fatal("the point was removed too soon")
 		}

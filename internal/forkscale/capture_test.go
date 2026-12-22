@@ -228,25 +228,32 @@ func TestWarmupFails(t *testing.T) {
 	}
 }
 
+// The controller that comes after goes on with the capture, also when the source says nothing more.
 func TestRestartDuringCapture(t *testing.T) {
-	inBubble(t, func(t *testing.T, r *rig) {
-		pod := podOf(0)
-		machine := r.cold(pod, hash)
-		r.Ready(pod, machine, hash)
-		synctest.Wait()
-		r.restart()
-		r.Ready(pod, machine, hash)
-		synctest.Wait()
-		r.cluster.AdvancePoint(r.one().GetId())
-		time.Sleep(time.Minute)
-		if point := r.one(); point.GetPinned() == nil || r.captures() != 1 {
-			t.Errorf("%d captures, the point %v", r.captures(), point)
-		}
-		r.wants(podOf(1), ActionFork)
-		if reasons := r.reasons(); !slices.Equal(reasons, []string{EventCaptured}) {
-			t.Errorf("events %v", reasons)
-		}
-	})
+	for _, again := range []bool{true, false} {
+		t.Run(fmt.Sprint("Ready is called again: ", again), func(t *testing.T) {
+			inBubble(t, func(t *testing.T, r *rig) {
+				pod := podOf(0)
+				machine := r.cold(pod, hash)
+				r.Ready(pod, machine, hash)
+				synctest.Wait()
+				r.restart()
+				if again {
+					r.Ready(pod, machine, hash)
+				}
+				synctest.Wait()
+				r.cluster.AdvancePoint(r.one().GetId())
+				time.Sleep(time.Minute)
+				if point := r.one(); point.GetPinned() == nil || r.captures() != 1 {
+					t.Errorf("%d captures, the point %v", r.captures(), point)
+				}
+				r.wants(podOf(1), ActionFork)
+				if reasons := r.reasons(); !slices.Equal(reasons, []string{EventCaptured}) {
+					t.Errorf("events %v", reasons)
+				}
+			})
+		})
+	}
 }
 
 // A point whose capture never ends is given up, and another is made.
