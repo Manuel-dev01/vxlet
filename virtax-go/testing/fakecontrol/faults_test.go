@@ -109,10 +109,18 @@ func TestLatency(t *testing.T) {
 	c := start(t)
 	r := c.request()
 	c.Latency("Machine.Create", time.Hour)
-	short, cancel := context.WithTimeout(c.ctx, 5*time.Millisecond)
-	defer cancel()
-	_, err := c.api.Machine.Create(short, r)
-	refused(t, err, client.CodeTimedOut)
+	short, giveUp := context.WithCancel(c.ctx)
+	defer giveUp()
+	ended := make(chan error, 1)
+	go func() {
+		_, err := c.api.Machine.Create(short, r)
+		ended <- err
+	}()
+	for len(c.Calls("Machine.Create")) == 0 { // it has to be held up before it is given up
+		time.Sleep(time.Millisecond)
+	}
+	giveUp()
+	refused(t, <-ended, client.CodeCancelled)
 	c.Latency("Machine.Create", 0)
 	if n := len(c.machines(nil)); n != 0 {
 		t.Errorf("a call that was given up made %d machines", n)

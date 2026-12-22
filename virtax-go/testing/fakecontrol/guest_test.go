@@ -30,7 +30,15 @@ type agent struct {
 	told []string
 }
 
-func (a *agent) Register(to grpc.ServiceRegistrar) { initpb.RegisterGuestServer(to, a) }
+func (a *agent) Register(to grpc.ServiceRegistrar) {
+	initpb.RegisterGuestServer(to, a)
+	to.RegisterService(&grpc.ServiceDesc{ServiceName: "test.Large", Methods: []grpc.MethodDesc{{
+		MethodName: "Get",
+		Handler: func(any, context.Context, func(any) error, grpc.UnaryServerInterceptor) (any, error) {
+			return &initpb.ConfigureRequest{Config: strings.Repeat("x", 3*answerPiece)}, nil
+		},
+	}}}, a)
+}
 
 func (a *agent) Memory() any {
 	a.mu.Lock()
@@ -48,11 +56,8 @@ func (a *agent) note(what string) {
 }
 
 func (a *agent) Configure(_ context.Context, r *initpb.ConfigureRequest) (*initpb.ConfigureAnswer, error) {
-	switch r.Config {
-	case "echo":
+	if r.Config == "refuse" {
 		return nil, status.Error(codes.FailedPrecondition, "said the guest")
-	case "large":
-		return nil, status.Error(codes.InvalidArgument, strings.Repeat("x", 10))
 	}
 	a.note(fmt.Sprintf("%s %s", strings.TrimPrefix(r.Why.String(), "WHY_"), r.Config))
 	if r.Machine != a.host.Machine() {
@@ -204,7 +209,11 @@ func TestInsideCall(t *testing.T) {
 	}
 	s.told(t, id, "STARTED one", "STARTED called")
 
-	_, err := guest(id, "agent").Configure(c.ctx, &initpb.ConfigureRequest{Config: "echo"})
+	var large initpb.ConfigureRequest // which comes in several pieces
+	if err := c.api.GuestConn(id, "agent").Invoke(c.ctx, "/test.Large/Get", ask, &large); err != nil || len(large.Config) != 3*answerPiece {
+		t.Errorf("got %d bytes and %v, want all %d", len(large.Config), err, 3*answerPiece)
+	}
+	_, err := guest(id, "agent").Configure(c.ctx, &initpb.ConfigureRequest{Config: "refuse"})
 	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "said the guest") {
 		t.Errorf("got %v, want the guest's own status", err)
 	}

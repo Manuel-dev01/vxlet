@@ -146,7 +146,8 @@ func (c *Control) fail(method string, f *fault) {
 	}
 }
 
-// Latency holds each call of a method up for d before it does anything. 0 ends that.
+// Latency holds each call of a method up for d before it does anything. 0 ends that, for the calls that
+// come after it. A call that is given up meanwhile changes nothing.
 func (c *Control) Latency(method string, d time.Duration) {
 	c.t.Helper()
 	named := c.named(method)
