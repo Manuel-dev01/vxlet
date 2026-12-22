@@ -12,9 +12,7 @@ import (
 // has. The main command waits here, in the shim, so that its first connections do not fail.
 func WaitReady(ctx context.Context, root, boot string) bool {
 	for {
-		// A ready file of another boot says nothing: it is there when RunDir is on the disk.
-		text, err := os.ReadFile(filepath.Join(root, readyFile))
-		if err == nil && strings.TrimSpace(string(text)) == boot {
+		if marked(root, readyFile, boot) {
 			return true
 		}
 		select {
@@ -23,4 +21,15 @@ func WaitReady(ctx context.Context, root, boot string) bool {
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
+}
+
+// Held says whether the main command must go on waiting, however long: a volume of the pod is not there,
+// and Kubernetes starts no container without its volumes.
+func Held(root, boot string) bool { return marked(root, heldFile, boot) }
+
+// marked looks for a file of this boot. One of another boot is there when RunDir is on the disk, and says
+// nothing.
+func marked(root, name, boot string) bool {
+	text, err := os.ReadFile(filepath.Join(root, name))
+	return err == nil && strings.TrimSpace(string(text)) == boot
 }

@@ -20,6 +20,8 @@ import (
 const (
 	RunDir       = "/run/vxlet"
 	readyFile    = RunDir + "/ready"
+	heldFile     = RunDir + "/held"
+	ownerFile    = "/var/lib/vxlet/owner.json" // on the disk, for a boot after a fork
 	identityFile = RunDir + "/identity.json"
 	tableFile    = RunDir + "/table.pb"
 	backingDir   = "/var/lib/vxlet/empty-dirs"
@@ -177,44 +179,49 @@ func (s *Server) writeNames(config *agentv1.Config, address string) error {
 }
 
 // makeEmptyDirs makes the pod's emptyDir volumes. One that is there already stays as it is: an emptyDir
-// lives as long as its pod, and a fork keeps what its source had in it.
+// lives as long as its pod, and a fork keeps what its source had in it. It stops at the first that cannot
+// be made: made later, it would hide those inside it.
 func (s *Server) makeEmptyDirs(dirs []agentv1.ConfigEmptyDir) error {
-	var failed []error
-	for i, dir := range dirs {
-		at := s.path(dir.Path)
-		if err := os.MkdirAll(at, 0o777); err != nil {
-			failed = append(failed, err)
-			continue
-		}
-		if s.system.Mounted(at) {
-			continue
-		}
-		var backing string
-		if !dir.Memory {
-			backing = s.path(fmt.Sprintf("%s/%d", backingDir, i))
-			_, err := os.Stat(backing)
-			made := err == nil
-			has, err := os.ReadDir(at)
-			// What the image has at this path must not show in the volume, so an empty directory goes
-			// over it. A path with nothing in it is used as it is: the main command may be in it already.
-			if err == nil && len(has) == 0 && !made {
-				failed = append(failed, os.Chmod(at, 0o777))
-				err = put(s.path(fmt.Sprintf("%s/%d.plain", backingDir, i)), nil, 0o600)
-				failed = append(failed, err)
-				continue
-			}
-			if _, err := os.Stat(backing + ".plain"); err == nil {
-				continue // it was empty when the pod began, so what is in it is the pod's
-			}
-			if err := os.MkdirAll(backing, 0o777); err != nil {
-				failed = append(failed, err)
-				continue
-			}
-			failed = append(failed, os.Chmod(backing, 0o777))
-		}
-		if err := s.system.MountEmpty(at, backing, dir.SizeBytes); err != nil {
-			failed = append(failed, fmt.Errorf("emptyDir %s: %w", dir.Path, err))
+	order := make([]int, len(dirs)) // the place in the list names the backing directory, so it is kept
+	for i := range order {
+		order[i] = i
+	}
+	// A volume inside another one goes on top of it.
+	slices.SortStableFunc(order, func(a, b int) int { return strings.Compare(dirs[a].Path, dirs[b].Path) })
+	for _, i := range order {
+		if err := s.makeEmptyDir(dirs[i], s.path(fmt.Sprintf("%s/%d", backingDir, i))); err != nil {
+			return fmt.Errorf("emptyDir %s: %w", dirs[i].Path, err)
 		}
 	}
-	return errors.Join(failed...)
+	return nil
+}
+
+func (s *Server) makeEmptyDir(dir agentv1.ConfigEmptyDir, backing string) error {
+	at := s.path(dir.Path)
+	if err := os.MkdirAll(at, 0o777); err != nil {
+		return err
+	}
+	if s.system.Mounted(at) {
+		return nil
+	}
+	if dir.Memory {
+		return s.system.MountEmpty(at, "", dir.SizeBytes)
+	}
+	if _, err := os.Stat(backing + ".plain"); err == nil {
+		return nil // it was empty when the pod began, so what is in it is the pod's
+	}
+	// What the image has at this path must not show in the volume, so an empty directory goes over it. A
+	// path with nothing in it is used as it is: the main command may be in it already.
+	_, err := os.Stat(backing)
+	made := err == nil
+	if has, err := os.ReadDir(at); err == nil && len(has) == 0 && !made {
+		if err := os.Chmod(at, 0o777); err != nil {
+			return err
+		}
+		return put(backing+".plain", nil, 0o600) // last: with it there, all of this is done
+	}
+	if err := errors.Join(os.MkdirAll(backing, 0o777), os.Chmod(backing, 0o777)); err != nil {
+		return err
+	}
+	return s.system.MountEmpty(at, backing, dir.SizeBytes)
 }

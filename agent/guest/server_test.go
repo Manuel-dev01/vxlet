@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -32,6 +33,7 @@ type fake struct {
 	destroy  error
 	shell    func() (string, int, error)
 	mounted  map[string]string
+	mount    error
 	hostname string
 }
 
@@ -73,12 +75,23 @@ func (f *fake) ForgetFlows(drop func(Flow) bool) (int, error) {
 	return before - len(f.flows), nil
 }
 func (f *fake) MountEmpty(path, backing string, _ int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.mount != nil {
+		return f.mount
+	}
+	f.did = append(f.did, "mount "+filepath.Base(path))
 	f.mounted[filepath.ToSlash(path)] = filepath.ToSlash(backing)
 	return nil
 }
-func (f *fake) Mounted(path string) bool { _, there := f.mounted[filepath.ToSlash(path)]; return there }
-func (f *fake) Sync() error              { f.note("sync"); return nil }
-func (f *fake) Disk() (DiskUse, error)   { return DiskUse{Capacity: 100, Used: 40, InodesUsed: 7}, nil }
+func (f *fake) Mounted(path string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, there := f.mounted[filepath.ToSlash(path)]
+	return there
+}
+func (f *fake) Sync() error            { f.note("sync"); return nil }
+func (f *fake) Disk() (DiskUse, error) { return DiskUse{Capacity: 100, Used: 40, InodesUsed: 7}, nil }
 func (f *fake) Shell(_ context.Context, command string, env []string) ([]byte, int, error) {
 	f.note("shell " + command + " as " + env[2])
 	output, exit, err := f.shell()
@@ -98,14 +111,15 @@ func configOf(name, uid, token string, generation uint64) agentv1.Config {
 
 type pod struct {
 	*Server
-	t      *testing.T
-	kernel *fake
-	root   string
+	t       *testing.T
+	kernel  *fake
+	root    string
+	machine string
 }
 
 func newPod(t *testing.T) *pod {
 	t.Helper()
-	p := &pod{t: t, root: t.TempDir(), kernel: &fake{address: "10.64.0.10", boot: "boot-1", mounted: map[string]string{}}}
+	p := &pod{t: t, root: t.TempDir(), machine: "mch_1", kernel: &fake{address: "10.64.0.10", boot: "boot-1", mounted: map[string]string{}}}
 	p.restart()
 	return p
 }
@@ -116,7 +130,7 @@ func (p *pod) restart() { p.Server = New(Options{System: p.kernel, Root: p.root}
 func (p *pod) configure(config agentv1.Config) {
 	p.t.Helper()
 	text, _ := json.Marshal(config)
-	if _, err := p.Configure(p.t.Context(), &initpb.ConfigureRequest{Config: string(text), Machine: "mch_1"}); err != nil {
+	if _, err := p.Configure(p.t.Context(), &initpb.ConfigureRequest{Config: string(text), Machine: p.machine}); err != nil {
 		p.t.Fatal(err)
 	}
 }
@@ -234,7 +248,7 @@ func forkOf(t *testing.T, p *pod) *pod {
 		t.Error("captured without the guard")
 	}
 	// From here on p is the fork: the same memory, with another address.
-	p.kernel.address, p.kernel.did = "10.64.0.33", nil
+	p.machine, p.kernel.address, p.kernel.did = "mch_2", "10.64.0.33", nil
 	return p
 }
 
@@ -377,11 +391,42 @@ func TestNoDestroyWithoutSilence(t *testing.T) {
 	if !slices.Contains(p.status().Warnings, "the old address could not be silenced") {
 		t.Errorf("warnings %q", p.status().Warnings)
 	}
+	p.configure(configOf("fork", forkUID, "b", 2))
+	_, err := p.Reidentify(t.Context(), identityOf("fork", forkUID, "b", 2))
+	wantCode(t, err, codes.Unavailable)
+
+	// It is tried again until it is done.
+	p.kernel.nft = noFib
+	answer, err := p.Reidentify(t.Context(), identityOf("fork", forkUID, "b", 2))
+	if err != nil || answer.SocketsDestroyed != 2 {
+		t.Errorf("got %v, %v", answer, err)
+	}
+}
+
+// A socket that could not be ended is the source's, so the fork is not ready with it.
+func TestDestroyIsTriedAgain(t *testing.T) {
+	p := fork(t)
+	p.kernel.destroy = errors.New("interrupted")
+	p.hook(initpb.Hook_HOOK_AFTER_START_FROM_POINT)
+	p.restart() // what is left to do outlives the agent
+	p.configure(configOf("fork", forkUID, "b", 2))
+	_, err := p.Reidentify(t.Context(), identityOf("fork", forkUID, "b", 2))
+	wantCode(t, err, codes.Unavailable)
+	if got := p.status(); got.Reidentified || got.NotReady == "" {
+		t.Errorf("status %v", got)
+	}
+	p.kernel.destroy = nil
+	if _, err := p.Reidentify(t.Context(), identityOf("fork", forkUID, "b", 2)); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.status(); !got.Reidentified || got.NotReady != "" {
+		t.Errorf("status %v", got)
+	}
 }
 
 func TestNoSockDestroyIsAWarning(t *testing.T) {
 	p := fork(t)
-	p.kernel.destroy = errors.New("not supported")
+	p.kernel.destroy = fmt.Errorf("destroy: %w", errors.ErrUnsupported)
 	p.hook(initpb.Hook_HOOK_AFTER_START_FROM_POINT)
 	p.configure(configOf("fork", forkUID, "b", 2))
 	if _, err := p.Reidentify(t.Context(), identityOf("fork", forkUID, "b", 2)); err != nil {
@@ -575,4 +620,225 @@ func TestEmptyDirs(t *testing.T) {
 	p.restart()
 	p.configure(config)
 	check("after a reboot")
+}
+
+// The source is gone, and the cluster gave its address to the fork.
+func TestForkWithTheAddressOfItsSource(t *testing.T) {
+	p := newPod(t)
+	p.kernel.nft = noFib
+	forkOf(t, p)
+	p.kernel.address = "10.64.0.10"
+	p.hook(initpb.Hook_HOOK_AFTER_START_FROM_POINT)
+	p.configure(configOf("fork", forkUID, "b", 2))
+	to := identityOf("fork", forkUID, "b", 2)
+	_, err := p.Reidentify(t.Context(), to)
+	wantCode(t, err, codes.Unavailable) // no one said whether the address is still to change
+	to.Address = "10.64.0.33"
+	_, err = p.Reidentify(t.Context(), to)
+	wantCode(t, err, codes.Unavailable) // it is
+	to.Address = "10.64.0.10"
+	answer, err := p.Reidentify(t.Context(), to)
+	if err != nil || answer.Address != "10.64.0.10" || answer.SocketsDestroyed != 2 {
+		t.Fatalf("got %v, %v", answer, err)
+	}
+	if slices.Contains(p.kernel.did, "silence") {
+		t.Error("the fork's own address is silenced")
+	}
+}
+
+// An old address that was silenced and is the machine's again must be let through.
+func TestSilenceIsLifted(t *testing.T) {
+	p := newPod(t)
+	p.kernel.nft = noFib
+	forkOf(t, p)
+	become := func(name, uid, token string, generation uint64) {
+		t.Helper()
+		p.hook(initpb.Hook_HOOK_AFTER_START_FROM_POINT)
+		p.configure(configOf(name, uid, token, generation))
+		to := identityOf(name, uid, token, generation)
+		to.Address = p.kernel.address
+		if _, err := p.Reidentify(t.Context(), to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	become("fork", forkUID, "b", 2)
+	p.hook(initpb.Hook_HOOK_BEFORE_CAPTURE)
+	p.machine, p.kernel.address = "mch_3", "10.64.0.10"
+	become("third", sourceUID, "c", 3)
+	last := p.kernel.scripts[len(p.kernel.scripts)-1]
+	if strings.Contains(last, "saddr 10.64.0.10 ") || !strings.Contains(last, "saddr 10.64.0.33 drop") {
+		t.Errorf("the last script:\n%s", last)
+	}
+}
+
+// Init may tell a fork its source's configuration before the hook, and the agent may be a new one.
+func TestForkBeforeItsHook(t *testing.T) {
+	for _, c := range []struct{ name, machine, address string }{
+		{"another machine", "mch_2", "10.64.0.10"},
+		{"another address", "", "10.64.0.33"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := fork(t)
+			p.machine, p.kernel.address = c.machine, c.address
+			p.restart()
+			p.configure(configOf("source", sourceUID, "a", 1))
+			if p.status().Reidentified {
+				t.Fatal("took the source's identity")
+			}
+			if slices.Contains(p.kernel.did, "hostname source") {
+				t.Error("took the source's name")
+			}
+			p.hook(initpb.Hook_HOOK_AFTER_START_FROM_POINT)
+			p.kernel.address = "10.64.0.33"
+			p.configure(configOf("fork", forkUID, "b", 2))
+			answer, err := p.Reidentify(t.Context(), identityOf("fork", forkUID, "b", 2))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(p.kernel.did, "destroy 10.64.0.10") {
+				t.Errorf("the source's address was forgotten: %v, did %q", answer, p.kernel.did)
+			}
+		})
+	}
+}
+
+// A fork that is rebooted before it has its own configuration has nothing in memory, and its source's disk.
+func TestForkRebootedWithItsSourcesConfiguration(t *testing.T) {
+	p := fork(t)
+	p.kernel.boot, p.kernel.hostname = "boot-2", ""
+	p.restart()
+	p.configure(configOf("source", sourceUID, "a", 1))
+	if p.status().Reidentified || p.kernel.hostname != "" || p.isReady() || !Held(p.root, "boot-2") {
+		t.Errorf("took the source's identity: %v", p.status())
+	}
+	p.configure(configOf("fork", forkUID, "b", 2))
+	if _, err := p.ApplyServices(t.Context(), table(4, "b", "10.64.0.9")); err != nil {
+		t.Fatal(err)
+	}
+	if p.isReady() {
+		t.Error("the main command starts with no identity")
+	}
+	if _, err := p.Reidentify(t.Context(), identityOf("fork", forkUID, "b", 2)); err != nil {
+		t.Fatal(err)
+	}
+	if !p.isReady() || Held(p.root, "boot-2") {
+		t.Error("the main command is still held back")
+	}
+	// The same machine again, in a boot of its own.
+	p.kernel.boot = "boot-3"
+	p.restart()
+	p.configure(configOf("fork", forkUID, "b", 2))
+	if !p.status().Reidentified {
+		t.Error("a machine does not know its own disk")
+	}
+}
+
+func TestLateHook(t *testing.T) {
+	p := fork(t)
+	p.configure(configOf("fork", forkUID, "b", 2))
+	if _, err := p.Reidentify(t.Context(), identityOf("fork", forkUID, "b", 2)); err != nil {
+		t.Fatal(err)
+	}
+	p.hook(initpb.Hook_HOOK_AFTER_START_FROM_POINT)
+	if !p.status().Reidentified {
+		t.Error("a hook that came late took the fork's identity away")
+	}
+	// A fork of the fork is told by the same hook, also when it still has the address.
+	p.hook(initpb.Hook_HOOK_BEFORE_CAPTURE)
+	p.hook(initpb.Hook_HOOK_AFTER_START_FROM_POINT)
+	if p.status().Reidentified {
+		t.Error("a fork of the fork has its identity")
+	}
+}
+
+func TestOldConfiguration(t *testing.T) {
+	p := newPod(t)
+	p.configure(configOf("fork", forkUID, "b", 2))
+	text, _ := json.Marshal(configOf("source", sourceUID, "a", 1))
+	_, err := p.Configure(t.Context(), &initpb.ConfigureRequest{Config: string(text)})
+	wantCode(t, err, codes.FailedPrecondition)
+	if _, err := p.ApplyServices(t.Context(), table(4, "b", "10.64.0.9")); err != nil {
+		t.Errorf("the old configuration was taken: %v", err)
+	}
+}
+
+// Init may set the machine's own host name again when it wakes.
+func TestWake(t *testing.T) {
+	p := newPod(t)
+	p.configure(configOf("source", sourceUID, "a", 1))
+	p.hook(initpb.Hook_HOOK_BEFORE_CAPTURE)
+	p.kernel.hostname, p.kernel.address = "mch-1", "10.64.0.44"
+	p.hook(initpb.Hook_HOOK_AFTER_WAKE)
+	if hosts := p.file("/etc/hosts"); p.kernel.hostname != "source" || !strings.Contains(hosts, "10.64.0.44\tsource\n") {
+		t.Errorf("host name %q, hosts:\n%s", p.kernel.hostname, hosts)
+	}
+}
+
+func TestVolumeThatFails(t *testing.T) {
+	p := newPod(t)
+	p.kernel.mount = errors.New("no memory")
+	config := configOf("source", sourceUID, "a", 1)
+	config.EmptyDirs = []agentv1.ConfigEmptyDir{{Path: "/a/b", Memory: true}, {Path: "/a", Memory: true}}
+	p.configure(config)
+	if _, err := p.ApplyServices(t.Context(), table(4, "a", "10.64.0.9")); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.status(); p.isReady() || !Held(p.root, "boot-1") || !strings.Contains(got.NotReady, "no memory") {
+		t.Errorf("the pod runs without its volume: %v", got)
+	}
+	probe, err := p.Probe(t.Context(), &agentv1.ProbeRequest{Kind: &agentv1.ProbeRequest_Tcp{Tcp: &agentv1.TCPSocket{Port: 1}}})
+	if err != nil || probe.Success || !strings.Contains(probe.Message, "no memory") {
+		t.Errorf("probe: %v, %v", probe, err)
+	}
+	p.kernel.mu.Lock()
+	p.kernel.mount = nil
+	p.kernel.mu.Unlock()
+	for end := time.Now().Add(5 * time.Second); !p.isReady(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the volumes were not tried again")
+		}
+	}
+	if got := p.status(); got.NotReady != "" || Held(p.root, "boot-1") {
+		t.Errorf("still held back: %v", got)
+	}
+	// The volume inside the other one goes on top of it.
+	p.kernel.mu.Lock()
+	defer p.kernel.mu.Unlock()
+	if a, b := slices.Index(p.kernel.did, "mount a"), slices.Index(p.kernel.did, "mount b"); a < 0 || b < a {
+		t.Errorf("did %q", p.kernel.did)
+	}
+}
+
+// Nothing waits for an nft that hangs but the call that it is for.
+func TestSlowNFT(t *testing.T) {
+	p := newPod(t)
+	config := configOf("source", sourceUID, "a", 1)
+	p.configure(config)
+	if _, err := p.ApplyServices(t.Context(), table(4, "a", "10.64.0.9")); err != nil {
+		t.Fatal(err)
+	}
+	p.restart()
+	for name, call := range map[string]func(){
+		"the table of the agent before": func() { p.configure(config) },
+		"the guard":                     func() { p.hook(initpb.Hook_HOOK_BEFORE_CAPTURE) },
+	} {
+		began, end, done := make(chan bool), make(chan bool), make(chan bool)
+		p.kernel.nft = func(string) error { began <- true; <-end; return nil }
+		go func() { call(); close(done) }()
+		<-began
+		free := make(chan bool)
+		go func() {
+			p.status()
+			_, _ = p.Probe(t.Context(), &agentv1.ProbeRequest{TimeoutMs: 1, Kind: &agentv1.ProbeRequest_Tcp{Tcp: &agentv1.TCPSocket{Host: "127.0.0.1", Port: 1}}})
+			p.hook(initpb.Hook_HOOK_AFTER_WAKE)
+			close(free)
+		}()
+		select {
+		case <-free:
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s holds up the others", name)
+		}
+		close(end)
+		<-done
+	}
 }

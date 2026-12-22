@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -21,17 +22,19 @@ import (
 const nftTime = 4 * time.Second
 
 // services is the Service table in force. Its lock is apart from the Server's, so that a slow nft holds
-// up no hook. The Server's may be held when this one is taken, and never the other way round.
+// up no hook and no probe. The Server's may be taken while this one is held, and never the other way
+// round.
 type services struct {
 	mu sync.Mutex
 	// table is nil until one is applied, and when what the kernel has is not known.
 	table *agentv1.ServiceTable
+	// version is table's, to be read without the lock.
+	version atomic.Uint64
 }
 
-func (v *services) version() uint64 {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	return v.table.GetVersion()
+func (v *services) set(table *agentv1.ServiceTable) {
+	v.table = table
+	v.version.Store(table.GetVersion())
 }
 
 // ApplyServices puts a newer Service table in force.
@@ -66,7 +69,10 @@ func (s *Server) ApplyServices(ctx context.Context, table *agentv1.ServiceTable)
 		return nil, status.Errorf(codes.Internal, "the Service table was not applied: %v", err)
 	}
 	s.keepTable(table)
-	s.ready()
+	s.mu.Lock()
+	s.served = true
+	s.settle()
+	s.mu.Unlock()
 
 	// The old endpoints of UDP Services, such as a DNS server that is gone, would be used for ever.
 	if stale, err := nft.StaleUDP(old, table, cidr); err == nil && len(stale) > 0 {
@@ -95,11 +101,11 @@ func (s *Server) enforce(ctx context.Context, old, table *agentv1.ServiceTable, 
 			return err
 		}
 		if strings.TrimSpace(script) == "" {
-			s.services.table = table
+			s.services.set(table)
 			return nil
 		}
 		if err = s.system.NFT(ctx, script); err == nil {
-			s.services.table = table
+			s.services.set(table)
 			return nil
 		}
 		s.log.Warn("the Service rules could not be changed in place, so they are replaced", "error", err)
@@ -109,11 +115,11 @@ func (s *Server) enforce(ctx context.Context, old, table *agentv1.ServiceTable, 
 		return err
 	}
 	// A script that was cut short may have been applied or not.
-	s.services.table = nil
+	s.services.set(nil)
 	if err := s.system.NFT(ctx, script); err != nil {
 		return err
 	}
-	s.services.table = table
+	s.services.set(table)
 	return nil
 }
 

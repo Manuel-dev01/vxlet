@@ -20,7 +20,8 @@ type System interface {
 	SetHostname(name string) error
 	// NFT applies a script in one transaction.
 	NFT(ctx context.Context, script string) error
-	// DestroySockets ends every TCP and UDP socket whose own address is addr, and says how many.
+	// DestroySockets ends every TCP and UDP socket whose own address is addr, and says how many. It goes on
+	// after one that it cannot end. A kernel that can end none gives errors.ErrUnsupported.
 	DestroySockets(addr netip.Addr) (int, error)
 	// ForgetFlows drops the conntrack entries that drop picks, and says how many.
 	ForgetFlows(drop func(Flow) bool) (int, error)

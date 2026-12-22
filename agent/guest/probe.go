@@ -29,10 +29,10 @@ func (s *Server) Probe(ctx context.Context, request *agentv1.ProbeRequest) (*age
 		return nil, status.Error(codes.InvalidArgument, "the probe is of no kind")
 	}
 	s.mu.Lock()
-	configured, own := s.config != nil, s.identity.Reidentified
+	why := s.notReady()
 	s.mu.Unlock()
-	if !configured || !own {
-		return &agentv1.ProbeResult{Message: "the pod does not have its own identity yet"}, nil
+	if why != "" {
+		return &agentv1.ProbeResult{Message: why}, nil
 	}
 
 	// The kubelet probes the pod's address, so an app that listens on loopback alone fails here too.
@@ -121,8 +121,14 @@ func probeHTTP(ctx context.Context, probe *agentv1.HTTPGet, host string) *agentv
 		return failed("%v", err)
 	}
 	defer response.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(response.Body, 1024))
+	// The kubelet reads as much, and fails a probe whose answer does not come whole.
+	body, err := io.ReadAll(io.LimitReader(response.Body, 10<<10))
 	result := &agentv1.ProbeResult{Status: int32(response.StatusCode)}
+	if err != nil {
+		result.Message = err.Error()
+		return result
+	}
+	body = body[:min(len(body), 1024)]
 	if response.StatusCode >= 200 && response.StatusCode < 400 {
 		result.Success = true
 		return result

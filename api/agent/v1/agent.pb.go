@@ -127,7 +127,9 @@ type PodStatus struct {
 	// How often the main command was started again, when the agent counts it.
 	MainRestarts uint32 `protobuf:"varint,6,opt,name=main_restarts,json=mainRestarts,proto3" json:"main_restarts,omitempty"`
 	// What the agent cannot do in this guest, such as "sock_destroy unavailable".
-	Warnings      []string `protobuf:"bytes,7,rep,name=warnings,proto3" json:"warnings,omitempty"`
+	Warnings []string `protobuf:"bytes,7,rep,name=warnings,proto3" json:"warnings,omitempty"`
+	// Why the pod cannot be ready whatever its probes say, and empty when it can.
+	NotReady      string `protobuf:"bytes,8,opt,name=not_ready,json=notReady,proto3" json:"not_ready,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -209,6 +211,13 @@ func (x *PodStatus) GetWarnings() []string {
 		return x.Warnings
 	}
 	return nil
+}
+
+func (x *PodStatus) GetNotReady() string {
+	if x != nil {
+		return x.NotReady
+	}
+	return ""
 }
 
 type ServiceTable struct {
@@ -1042,7 +1051,11 @@ type Identity struct {
 	// The vxlet.dev/on-fork command, run with sh -c after everything else; none when empty.
 	OnFork string `protobuf:"bytes,9,opt,name=on_fork,json=onFork,proto3" json:"on_fork,omitempty"`
 	// The name of the pod this one was forked from.
-	ForkedFrom    string `protobuf:"bytes,10,opt,name=forked_from,json=forkedFrom,proto3" json:"forked_from,omitempty"`
+	ForkedFrom string `protobuf:"bytes,10,opt,name=forked_from,json=forkedFrom,proto3" json:"forked_from,omitempty"`
+	// The address the cluster gave the machine. The agent waits until eth0 has it. Without it, an address
+	// that is the source's is taken for one that is still to change, although the cluster may have given
+	// the fork the address of a source that is gone.
+	Address       string `protobuf:"bytes,11,opt,name=address,proto3" json:"address,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1143,6 +1156,13 @@ func (x *Identity) GetOnFork() string {
 func (x *Identity) GetForkedFrom() string {
 	if x != nil {
 		return x.ForkedFrom
+	}
+	return ""
+}
+
+func (x *Identity) GetAddress() string {
+	if x != nil {
+		return x.Address
 	}
 	return ""
 }
@@ -1517,7 +1537,7 @@ var File_agent_v1_agent_proto protoreflect.FileDescriptor
 const file_agent_v1_agent_proto_rawDesc = "" +
 	"\n" +
 	"\x14agent/v1/agent.proto\x12\x0evxlet.agent.v1\"\x0f\n" +
-	"\rStatusRequest\"\xe8\x01\n" +
+	"\rStatusRequest\"\x85\x02\n" +
 	"\tPodStatus\x12\x1e\n" +
 	"\n" +
 	"generation\x18\x01 \x01(\x04R\n" +
@@ -1527,7 +1547,8 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\aaddress\x18\x04 \x01(\tR\aaddress\x12\x17\n" +
 	"\aboot_id\x18\x05 \x01(\tR\x06bootId\x12#\n" +
 	"\rmain_restarts\x18\x06 \x01(\rR\fmainRestarts\x12\x1a\n" +
-	"\bwarnings\x18\a \x03(\tR\bwarnings\"s\n" +
+	"\bwarnings\x18\a \x03(\tR\bwarnings\x12\x1b\n" +
+	"\tnot_ready\x18\b \x01(\tR\bnotReady\"s\n" +
 	"\fServiceTable\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x04R\aversion\x123\n" +
@@ -1584,7 +1605,7 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\aaddress\x18\x01 \x01(\tR\aaddress\x12\x1e\n" +
 	"\n" +
 	"generation\x18\x02 \x01(\x04R\n" +
-	"generation\"\xb6\x02\n" +
+	"generation\"\xd0\x02\n" +
 	"\bIdentity\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12\x1e\n" +
 	"\n" +
@@ -1599,7 +1620,8 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\aon_fork\x18\t \x01(\tR\x06onFork\x12\x1f\n" +
 	"\vforked_from\x18\n" +
 	" \x01(\tR\n" +
-	"forkedFrom\"9\n" +
+	"forkedFrom\x12\x18\n" +
+	"\aaddress\x18\v \x01(\tR\aaddress\"9\n" +
 	"\tHostAlias\x12\x0e\n" +
 	"\x02ip\x18\x01 \x01(\tR\x02ip\x12\x1c\n" +
 	"\thostnames\x18\x02 \x03(\tR\thostnames\"\x83\x02\n" +

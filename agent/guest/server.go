@@ -31,6 +31,8 @@ const (
 	onForkTime = 10 * time.Second
 	// maxOnForkOutput is how much of the end of its output is given back.
 	maxOnForkOutput = 4 << 10
+	// volumeRetry is how long after a volume could not be made it is tried again.
+	volumeRetry = time.Second
 )
 
 // Options are what a Server is made with.
@@ -56,9 +58,13 @@ type Server struct {
 	mu       sync.Mutex
 	config   *agentv1.Config
 	changed  chan struct{} // closed, and made anew, when config changes
+	machine  string        // virtax's id of the machine, as init last told it
 	identity identity
 	last     *agentv1.Reidentified // the answer that made identity.Reidentified true, if one did
 	disowned int                   // how often the machine was started from a point
+	served   bool                  // a Service table was in force, so the main command may start
+	missing  string                // why a volume of the pod is not there, and empty when all are
+	retrying bool                  // the volumes will be tried again
 
 	noting   sync.Mutex // apart, since a warning can come under any lock
 	warnings []string
@@ -68,13 +74,29 @@ type Server struct {
 
 // identity is whose machine this is. It is kept in RunDir for the next agent, should this one end.
 type identity struct {
-	Boot       string `json:"boot"`
+	Boot string `json:"boot"`
+	// Machine and Address are what the machine had when the identity was last its own. Another machine or
+	// address with the same memory is a fork. Address is empty while Reidentified is false.
+	Machine    string `json:"machine"`
 	Address    string `json:"address"`
 	Generation uint64 `json:"generation"`
 	// Reidentified is false from a start from a point until Reidentify is done.
 	Reidentified bool `json:"reidentified"`
-	// Guarded says that the guard rule is in the kernel, and so in that of every fork.
-	Guarded bool `json:"guarded"`
+	// Captured says that the machine was readied for a capture since it got its identity.
+	Captured bool `json:"captured"`
+	// Stale are the addresses of the source, and of its source, whose connections are still to be ended.
+	Stale []string `json:"stale,omitempty"`
+	// Guarded says that the guard rule is in the kernel, and so in that of every fork. Without it, Silenced
+	// are the addresses that nothing may leave from.
+	Guarded  bool     `json:"guarded"`
+	Silenced []string `json:"silenced,omitempty"`
+}
+
+// owner is kept on the disk. A fork that boots has its source's disk, and can be told its source's
+// configuration; this shows that it is not its own.
+type owner struct {
+	Machine    string `json:"machine"`
+	Generation uint64 `json:"generation"`
 }
 
 // New makes a Server, which takes up what an agent before it left in this boot.
@@ -150,54 +172,142 @@ func (s *Server) Configure(ctx context.Context, request *initpb.ConfigureRequest
 	if config.Generation == 0 {
 		return nil, status.Error(codes.InvalidArgument, "the configuration has no generation: the first is 1")
 	}
+	if err := s.take(ctx, request, config); err != nil {
+		return nil, err
+	}
+	// Apart from the lock: a slow nft must hold up no hook and no probe.
+	served := s.takeUpServices(ctx, config)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.served = s.served || served
+	s.makeVolumes()
+	s.settle()
+	return &initpb.ConfigureAnswer{Configured: true}, nil
+}
+
+// take makes config the pod's, and finds out whether it is this machine's own.
+func (s *Server) take(ctx context.Context, request *initpb.ConfigureRequest, config *agentv1.Config) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if config.Generation < s.identity.Generation {
+		s.log.Warn("refused an old configuration", "generation", config.Generation, "has", s.identity.Generation)
+		return status.Errorf(codes.FailedPrecondition, "the machine has generation %d already", s.identity.Generation)
+	}
 	s.log.Info("configured", "machine", request.GetMachine(), "why", request.GetWhy().String(),
 		"pod", config.Pod.Namespace+"/"+config.Pod.Name, "generation", config.Generation)
 	s.config = config
+	s.machine = request.GetMachine()
 	close(s.changed)
 	s.changed = make(chan struct{})
 
 	switch {
 	case s.identity.Generation == 0:
-		// Nothing of this boot is known, so the machine was not started from a point, whose memory would
-		// have it: the configuration is its own. This is also a fork that was rebooted.
-		s.identity = identity{Generation: config.Generation, Reidentified: true}
+		// Nothing of this boot is known, so the machine was not started from a point just now: its memory
+		// would have it. It can still be a fork that was rebooted before it had its own configuration.
+		s.identity.Generation = config.Generation
+		if of := s.readOwner(); differ(of.Machine, s.machine) && config.Generation <= of.Generation {
+			s.log.Warn("booted with the configuration of the machine it was forked from", "source", of.Machine)
+			s.disown(ctx)
+			return nil
+		}
 		s.own()
 	case !s.identity.Reidentified:
 		// A fork. The names come with Reidentify, whether this is the source's configuration or its own.
-		return &initpb.ConfigureAnswer{Configured: true}, nil
-	case config.Generation > s.identity.Generation:
-		// The machine has become another pod's, and the hook that says so did not come.
-		s.log.Warn("a new generation without a hook")
+	case config.Generation > s.identity.Generation, differ(s.identity.Machine, s.machine), differ(s.identity.Address, s.address()):
+		s.log.Warn("the machine is a fork, and no hook said so")
 		s.disown(ctx)
-		return &initpb.ConfigureAnswer{Configured: true}, nil
 	default:
 		s.own()
 	}
-
-	if err := s.makeEmptyDirs(config.EmptyDirs); err != nil {
-		s.warn("an emptyDir could not be made", err)
-	}
-	if s.takeUpServices(ctx, config) || config.Cluster.ServiceCIDR == "" {
-		s.ready()
-	}
-	return &initpb.ConfigureAnswer{Configured: true}, nil
+	return nil
 }
+
+// differ says whether two names are known and not the same.
+func differ(a, b string) bool { return a != "" && b != "" && a != b }
 
 // own gives the machine its pod's names, and keeps whose it is.
 func (s *Server) own() {
-	s.identity.Address = s.address()
+	s.identity.Reidentified = true
+	if now := s.address(); now != "" {
+		s.identity.Address = now
+	}
 	if err := s.writeNames(s.config, s.identity.Address); err != nil {
 		s.warn("the pod's names could not all be written", err)
 	}
+	s.keepOwner()
 	s.keepIdentity()
 }
 
-// ready lets the main command start, when it waits in the shim (WaitReady).
-func (s *Server) ready() {
-	if err := put(s.path(readyFile), []byte(s.system.BootID()), 0o644); err != nil {
-		s.warn("the ready file could not be written", err)
+func (s *Server) readOwner() (of owner) {
+	text, err := os.ReadFile(s.path(ownerFile))
+	if err == nil {
+		err = json.Unmarshal(text, &of)
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		s.warn("the owner of the disk could not be read", err)
+	}
+	return of
+}
+
+func (s *Server) keepOwner() {
+	s.identity.Machine = s.machine
+	text, err := json.Marshal(owner{Machine: s.machine, Generation: s.identity.Generation})
+	if err == nil {
+		err = put(s.path(ownerFile), text, 0o644)
+	}
+	if err != nil {
+		s.warn("the owner of the disk could not be kept", err)
+	}
+}
+
+// makeVolumes makes the volumes that are not there, and sees to it that it is tried again when one
+// cannot be made.
+func (s *Server) makeVolumes() {
+	err := s.makeEmptyDirs(s.config.EmptyDirs)
+	if err == nil {
+		s.missing = ""
+		return
+	}
+	s.missing = "a volume could not be made: " + err.Error()
+	s.warn("an emptyDir could not be made", err)
+	if s.retrying {
+		return
+	}
+	s.retrying = true
+	time.AfterFunc(volumeRetry, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.retrying = false
+		s.makeVolumes()
+		s.settle()
+	})
+}
+
+// notReady says why the pod cannot be ready whatever its probes say, and nothing when it can.
+func (s *Server) notReady() string {
+	if s.config == nil || !s.identity.Reidentified {
+		return "the pod does not have its own identity yet"
+	}
+	return s.missing
+}
+
+// settle lets the main command start when all is there for it, and holds it back in the shim
+// (WaitReady, Held) otherwise.
+func (s *Server) settle() {
+	boot := []byte(s.system.BootID())
+	if s.notReady() != "" {
+		if err := put(s.path(heldFile), boot, 0o644); err != nil {
+			s.warn("the main command could not be held back", err)
+		}
+		return
+	}
+	if s.served || s.config.Cluster.ServiceCIDR == "" {
+		if err := put(s.path(readyFile), boot, 0o644); err != nil {
+			s.warn("the ready file could not be written", err)
+		}
+	}
+	if err := os.Remove(s.path(heldFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		s.warn("the main command could not be let go", err)
 	}
 }
 
@@ -205,39 +315,54 @@ func (s *Server) ready() {
 func (s *Server) Hook(ctx context.Context, request *initpb.HookRequest) (*initpb.HookAnswer, error) {
 	began := time.Now()
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	var delay time.Duration
 	if s.config != nil && s.config.Debug != nil {
-		time.Sleep(time.Duration(s.config.Debug.HookDelayMS) * time.Millisecond)
+		delay = time.Duration(s.config.Debug.HookDelayMS) * time.Millisecond
 	}
-	switch request.GetMoment() {
-	case initpb.Hook_HOOK_BEFORE_CAPTURE:
+	s.mu.Unlock()
+	time.Sleep(delay)
+
+	if request.GetMoment() == initpb.Hook_HOOK_BEFORE_CAPTURE {
 		s.prepare(ctx)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch request.GetMoment() {
 	case initpb.Hook_HOOK_AFTER_START_FROM_POINT:
+		if s.identity.Reidentified && !s.identity.Captured && s.identity.Address != "" && s.identity.Address == s.address() {
+			// The machine has got its own identity since it was started, and must not lose it.
+			s.log.Warn("the hook after a start from a point came late")
+			break
+		}
 		s.disown(ctx)
 	case initpb.Hook_HOOK_AFTER_WAKE:
-		// It is the same machine, with the same address and the same memory, the Service rules included.
-		if now := s.address(); now != "" && now != s.identity.Address && s.identity.Reidentified && s.config != nil {
-			s.log.Warn("woke with another address", "was", s.identity.Address, "is", now)
+		// It is the same machine, with the same memory, the Service rules included. Its address may be
+		// another, and init may have set the machine's own host name again.
+		if s.identity.Reidentified && s.config != nil {
 			s.own()
 		}
 	}
-	s.log.Info("hook", "moment", request.GetMoment().String(), "address", s.identity.Address, "took", time.Since(began))
+	s.log.Info("hook", "moment", request.GetMoment().String(), "address", s.address(), "took", time.Since(began))
 	return &initpb.HookAnswer{Done: true}, nil
 }
 
-// prepare readies the pod for a capture. A hibernation is one too, and it does no harm there.
+// prepare readies the pod for a capture. A hibernation is one too, and it does no harm there. It takes
+// the lock only for a moment, since the pod goes on running meanwhile. A capture that did not wait for
+// it goes on with it in the fork, so it says nothing here about whose the machine is.
 func (s *Server) prepare(ctx context.Context) {
-	if !s.identity.Guarded {
-		if err := s.system.NFT(ctx, guard); err != nil {
-			s.log.Warn("no guard against the old address: each fork silences it by itself", "error", err)
-		} else {
-			s.identity.Guarded = true
-		}
+	s.mu.Lock()
+	s.identity.Captured = true
+	s.mu.Unlock()
+
+	// Each time, since the workload may have flushed it.
+	err := s.enforceFork(ctx, guard)
+	if err != nil {
+		s.log.Warn("no guard against the old address: each fork silences it by itself", "error", err)
 	}
-	if s.identity.Reidentified {
-		s.identity.Address = s.address()
-	}
+	s.mu.Lock()
+	s.identity.Guarded = err == nil
 	s.keepIdentity()
+	s.mu.Unlock()
 	if err := s.system.Sync(); err != nil {
 		s.warn("the root file system could not be synced", err)
 	}
@@ -246,60 +371,115 @@ func (s *Server) prepare(ctx context.Context) {
 // PrepareFork does what the hook before a capture does.
 func (s *Server) PrepareFork(ctx context.Context, request *agentv1.PrepareForkRequest) (*agentv1.Prepared, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.allowed(request.GetToken()); err != nil {
+	err := s.allowed(request.GetToken())
+	s.mu.Unlock()
+	if err != nil {
 		return nil, err
 	}
 	s.prepare(ctx)
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return &agentv1.Prepared{Address: s.identity.Address, Generation: s.identity.Generation}, nil
 }
 
 // disown takes the identity of the pod that this memory was captured from off the machine. What the
 // machine is to be instead comes with Reidentify; until then the pod is not ready.
 func (s *Server) disown(ctx context.Context) {
+	if old := s.identity.Address; old != "" && !slices.Contains(s.identity.Stale, old) {
+		s.identity.Stale = append(slices.Clone(s.identity.Stale), old)
+	}
+	s.identity.Address = ""
 	s.identity.Reidentified = false
 	s.last = nil
 	s.disowned++
 	if err := s.writeMachineID(randomID()); err != nil {
 		s.warn("the machine id could not be replaced", err)
 	}
-	s.cutOff(ctx)
+	if _, _, err := s.cutOff(ctx, ""); err != nil {
+		s.log.Warn("the source's connections are still there, and Reidentify tries again", "error", err)
+	}
 	s.keepIdentity()
 }
 
-// cutOff ends the connections of the address the machine had. They are the source pod's, which goes on
-// using them. It answers how many sockets and conntrack entries it ended.
+// cutOff ends the connections of the addresses that this memory had in other machines. They are the
+// source pod's, which goes on using them. It answers how many sockets and conntrack entries it ended. With
+// an error some may be left, and it is to be called again.
 //
 // The order matters. The kernel ends a TCP socket with a reset to its peer, and a reset from the old
 // address would end the source's own connection. So nothing may leave from that address first. The guard
 // sees to that from the fork's first moment; without it the address is silenced here.
-func (s *Server) cutOff(ctx context.Context) (sockets, flows int) {
-	old, err := netip.ParseAddr(s.identity.Address)
-	if err != nil {
-		return 0, 0 // it had none, or it is done
+//
+// The machine can have an old address itself: it is still to change, or the source is gone and the cluster
+// gave its address to the fork. given is the address that is known to be the machine's, or empty.
+func (s *Server) cutOff(ctx context.Context, given string) (sockets, flows int, err error) {
+	if len(s.identity.Stale) == 0 {
+		return 0, 0, nil
 	}
-	now, err := s.system.Address()
-	if err != nil || now == old {
-		// The address is still to change. Reidentify tries again.
-		s.log.Warn("the machine still has the address of its source", "address", old)
-		return 0, 0
+	now := s.address()
+	if now == "" {
+		return 0, 0, errors.New("eth0 has no address yet")
 	}
-	var silenced error
+	var cut, left []string
+	var failed []error
+	for _, old := range s.identity.Stale {
+		if old == now && old != given {
+			left = append(left, old)
+			failed = append(failed, errors.New("the machine still has the address of its source"))
+		} else {
+			cut = append(cut, old)
+		}
+	}
+	if len(cut) == 0 {
+		return 0, 0, errors.Join(failed...)
+	}
 	if !s.identity.Guarded {
-		silenced = s.system.NFT(ctx, silence(old))
+		var quiet []string
+		for _, old := range slices.Concat(s.identity.Silenced, cut) {
+			if old != now && !slices.Contains(quiet, old) {
+				quiet = append(quiet, old)
+			}
+		}
+		if !slices.Equal(quiet, s.identity.Silenced) {
+			if err := s.enforceFork(ctx, silence(quiet...)); err != nil {
+				s.warn("the old address could not be silenced", err)
+				return 0, 0, fmt.Errorf("the old address could not be silenced: %w", err)
+			}
+			s.identity.Silenced = quiet
+		}
 	}
-	if silenced != nil {
-		s.warn("the old address could not be silenced", silenced)
-	} else if sockets, err = s.system.DestroySockets(old); err != nil {
-		s.warn("sock_destroy unavailable", err)
+	for _, old := range cut {
+		address, err := netip.ParseAddr(old)
+		if err != nil {
+			continue // not one that this agent wrote
+		}
+		n, err := s.system.DestroySockets(address)
+		sockets += n
+		switch {
+		case errors.Is(err, errors.ErrUnsupported):
+			// Nothing leaves from the address, so the source is safe. The app keeps connections that are dead.
+			s.warn("sock_destroy unavailable", err)
+		case err != nil:
+			s.warn("connections of the source could not be ended", err)
+			left = append(left, old)
+			failed = append(failed, err)
+		}
 	}
-	flows, err = s.system.ForgetFlows(func(flow Flow) bool { return flow.From.Addr() == old || flow.To.Addr() == old })
+	flows, err = s.system.ForgetFlows(func(flow Flow) bool {
+		return slices.Contains(cut, flow.From.Addr().String()) || slices.Contains(cut, flow.To.Addr().String())
+	})
 	if err != nil {
 		s.warn("conntrack could not be flushed", err)
 	}
-	s.identity.Address = ""
-	s.log.Info("cut off the old address", "old", old, "new", now, "sockets", sockets, "flows", flows)
-	return sockets, flows
+	s.identity.Stale = left
+	s.log.Info("cut off the old addresses", "old", cut, "left", left, "now", now, "sockets", sockets, "flows", flows)
+	return sockets, flows, errors.Join(failed...)
+}
+
+// enforceFork puts a script about old addresses in force.
+func (s *Server) enforceFork(ctx context.Context, script string) error {
+	ctx, cancel := context.WithTimeout(ctx, nftTime)
+	defer cancel()
+	return s.system.NFT(ctx, script)
 }
 
 // guard lets nothing out whose source is not an address of the machine. It goes in before a capture. In
@@ -309,16 +489,22 @@ func (s *Server) cutOff(ctx context.Context) (sockets, flows int) {
 var guard = forkTable("fib saddr type != local drop")
 
 // silence is for a kernel without fib rules. It stays: a socket that could not be destroyed may try for
-// long.
-func silence(old netip.Addr) string { return forkTable(fmt.Sprintf("ip saddr %s drop", old)) }
+// long. It replaces the one before.
+func silence(old ...string) string {
+	rules := make([]string, len(old))
+	for i, address := range old {
+		rules[i] = "ip saddr " + address + " drop"
+	}
+	return forkTable(rules...)
+}
 
-func forkTable(rule string) string {
+func forkTable(rules ...string) string {
 	return `table ip vxlet-fork
 delete table ip vxlet-fork
 table ip vxlet-fork {
   chain output {
     type filter hook output priority -300; policy accept;
-    ` + rule + `
+    ` + strings.Join(rules, "\n    ") + `
   }
 }
 `
@@ -386,14 +572,19 @@ func (s *Server) Reidentify(ctx context.Context, to *agentv1.Identity) (*agentv1
 		return &agentv1.Reidentified{Generation: s.identity.Generation, Address: s.identity.Address}, nil
 	}
 
-	// When the hook did it all, this finds nothing. It is for a hook that never came or came too early.
-	sockets, flows := s.cutOff(ctx)
 	address := s.address()
-	if address == "" {
+	switch given := to.GetAddress(); {
+	case address == "":
 		return nil, status.Error(codes.Unavailable, "eth0 has no address yet")
+	case differ(given, address):
+		return nil, status.Errorf(codes.Unavailable, "the machine has the address %s, and not yet %s", address, given)
 	}
-	if address == s.identity.Address {
-		return nil, status.Error(codes.Unavailable, "the machine still has the address of its source")
+	// When the hook did it all, this finds nothing. It is for a hook that never came, came too early or did
+	// not get it done.
+	sockets, flows, err := s.cutOff(ctx, to.GetAddress())
+	if err != nil {
+		s.keepIdentity()
+		return nil, status.Errorf(codes.Unavailable, "the source's connections are not cut off: %v", err)
 	}
 
 	config := *s.config
@@ -406,6 +597,8 @@ func (s *Server) Reidentify(ctx context.Context, to *agentv1.Identity) (*agentv1
 		// A pod with the source's names must not become ready.
 		return nil, status.Errorf(codes.Internal, "the pod's names could not all be written: %v", err)
 	}
+	s.config = &config
+	s.identity.Captured = false // before the command below: it may be captured while that runs
 
 	answer := &agentv1.Reidentified{Generation: to.GetGeneration(), Address: address, SocketsDestroyed: uint32(sockets), ConntrackFlushed: uint32(flows)}
 	if to.GetOnFork() != "" {
@@ -425,10 +618,11 @@ func (s *Server) Reidentify(ctx context.Context, to *agentv1.Identity) (*agentv1
 		s.log.Warn("the on-fork command failed", "exit", answer.OnForkExit)
 		return answer, nil // not ready: the controller takes it as a fork that failed
 	}
-	s.identity = identity{Address: address, Generation: to.GetGeneration(), Reidentified: true}
+	s.identity.Address, s.identity.Generation, s.identity.Reidentified = address, to.GetGeneration(), true
 	s.last = answer
+	s.keepOwner()
 	s.keepIdentity()
-	s.ready()
+	s.settle()
 	s.log.Info("reidentified", "pod", to.GetNamespace()+"/"+to.GetName(), "generation", to.GetGeneration(),
 		"address", address, "forked_from", to.GetForkedFrom(), "took", time.Since(began))
 	return answer, nil
@@ -459,7 +653,6 @@ func (s *Server) onFork(ctx context.Context, to *agentv1.Identity, address strin
 
 // Status says what the agent has applied.
 func (s *Server) Status(context.Context, *agentv1.StatusRequest) (*agentv1.PodStatus, error) {
-	version := s.services.version()
 	s.noting.Lock()
 	warnings := slices.Clone(s.warnings)
 	s.noting.Unlock()
@@ -468,9 +661,10 @@ func (s *Server) Status(context.Context, *agentv1.StatusRequest) (*agentv1.PodSt
 	return &agentv1.PodStatus{
 		Generation:   s.identity.Generation,
 		Reidentified: s.identity.Reidentified,
-		TableVersion: version,
+		TableVersion: s.services.version.Load(),
 		Address:      s.address(),
 		BootId:       s.system.BootID(),
 		Warnings:     warnings,
+		NotReady:     s.notReady(),
 	}, nil
 }

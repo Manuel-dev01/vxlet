@@ -73,9 +73,14 @@ func become(command []string) error {
 	if len(command) == 0 {
 		return errors.New("exec was given no command")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), shimWait)
-	defer cancel()
-	if !guest.WaitReady(ctx, "", guest.Linux{}.BootID()) {
+	boot := guest.Linux{}.BootID()
+	ready := false
+	for first := true; !ready && (first || guest.Held("", boot)); first = false {
+		ctx, cancel := context.WithTimeout(context.Background(), shimWait)
+		ready = guest.WaitReady(ctx, "", boot)
+		cancel()
+	}
+	if !ready {
 		fmt.Fprintf(os.Stderr, "vxlet-agent: the pod's DNS and Services were not there after %v; starting anyway\n", shimWait)
 	}
 	path, err := exec.LookPath(command[0])

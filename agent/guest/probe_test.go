@@ -1,9 +1,11 @@
 package guest
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -127,4 +129,23 @@ func TestProbeTCPAndGRPC(t *testing.T) {
 	}
 	_, err = p.Probe(t.Context(), &agentv1.ProbeRequest{})
 	wantCode(t, err, codes.InvalidArgument)
+}
+
+// An answer whose body never comes whole is a failure, as with the kubelet.
+func TestProbeBodyThatHangs(t *testing.T) {
+	stop := make(chan bool)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-stop
+	}))
+	defer server.Close()
+	defer close(stop)
+	at := netip.MustParseAddrPort(server.Listener.Addr().String())
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	got := probeHTTP(ctx, &agentv1.HTTPGet{Port: uint32(at.Port())}, at.Addr().String())
+	if got.Success || got.Status != 200 || got.Message == "" {
+		t.Errorf("got %v", got)
+	}
 }

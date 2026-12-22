@@ -41,6 +41,8 @@ message PodStatus {
   uint32 main_restarts = 6;
   // What the agent cannot do in this guest, such as "sock_destroy unavailable".
   repeated string warnings = 7;
+  // Why the pod cannot be ready whatever its probes say, and empty when it can.
+  string not_ready = 8;
 }
 
 message ServiceTable {
@@ -150,6 +152,10 @@ message Identity {
   string on_fork = 9;
   // The name of the pod this one was forked from.
   string forked_from = 10;
+  // The address the cluster gave the machine. The agent waits until eth0 has it. Without it, an address
+  // that is the source's is taken for one that is still to change, although the cluster may have given
+  // the fork the address of a source that is gone.
+  string address = 11;
 }
 
 message HostAlias {

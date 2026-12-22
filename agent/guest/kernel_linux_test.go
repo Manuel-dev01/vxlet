@@ -144,13 +144,16 @@ func TestKernelLife(t *testing.T) {
 	if err := shim.Start(); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(200 * time.Millisecond)
-	if err := syscall.Kill(shim.Process.Pid, 0); err != nil {
-		t.Error("the main command did not wait")
+	wrote := make(chan string, 1)
+	go func() { out, _ := io.ReadAll(written); wrote <- string(out) }()
+	select {
+	case out := <-wrote:
+		t.Fatalf("the main command did not wait, and wrote %q", out)
+	case <-time.After(200 * time.Millisecond):
 	}
 	apply(1, "a", "10.64.0.21")
-	out, _ := io.ReadAll(written)
-	if err := shim.Wait(); err != nil || string(out) != "started as x y\n" {
+	out := <-wrote
+	if err := shim.Wait(); err != nil || out != "started as x y\n" {
 		t.Errorf("the shim: %q, %v", out, err)
 	}
 	if name, _ := os.Hostname(); name != "source" {
@@ -303,7 +306,7 @@ func TestKernelSilence(t *testing.T) {
 		{"no rule", "", false, true},
 		{"the guard, in the machine itself", guard, false, true},
 		{"the guard, in a fork", guard, true, false},
-		{"silence", silence(netip.MustParseAddr(old)), false, false},
+		{"silence", silence("10.64.0.49", old), false, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ip(t, "addr add "+old+"/32 dev lo")

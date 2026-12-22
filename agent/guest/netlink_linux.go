@@ -72,11 +72,10 @@ func (n *netlink) ask(kind uint16, flags uint16, body []byte, each func(body []b
 				continue // of a request that was given up
 			}
 			switch answer.Header.Type {
-			case unix.NLMSG_DONE:
-				return nil
-			case unix.NLMSG_ERROR:
+			case unix.NLMSG_DONE, unix.NLMSG_ERROR:
+				// The end of a dump carries an error too, such as that the kernel has nothing to list from.
 				if len(answer.Data) < 4 {
-					return errors.New("netlink: an error message that is too short")
+					return errors.New("netlink: an end that is too short")
 				}
 				if code := int32(native.Uint32(answer.Data)); code != 0 {
 					return unix.Errno(-code)
@@ -131,8 +130,13 @@ func (n *netlink) socketsOf(addr netip.Addr) ([]diagSocket, error) {
 					found = append(found, diagSocket{kind.family, protocol, bytes.Clone(id)})
 				}
 			})
-			// ENOENT: the kernel has no such sockets at all, as without IPv6.
-			if err != nil && !errors.Is(err, unix.ENOENT) {
+			if errors.Is(err, unix.ENOENT) { // the kernel cannot list this kind
+				if kind.family == unix.AF_INET6 {
+					continue // most often it has no IPv6
+				}
+				err = fmt.Errorf("%w: %w", errors.ErrUnsupported, err)
+			}
+			if err != nil {
 				return found, fmt.Errorf("list sockets: %w", err)
 			}
 		}
@@ -152,15 +156,21 @@ func (Linux) DestroySockets(addr netip.Addr) (int, error) {
 		return 0, err
 	}
 	destroyed := 0
+	var failed []error
 	for _, socket := range sockets {
 		err := n.ask(sockDestroy, unix.NLM_F_ACK, diagRequest(socket.family, socket.protocol, socket.id), nil)
 		switch {
 		case err == nil:
 			destroyed++
 		case errors.Is(err, unix.ENOENT): // it has ended by itself
+		case errors.Is(err, errors.ErrUnsupported):
+			return destroyed, fmt.Errorf("destroy a socket: %w", err) // and so for every other
 		default:
-			return destroyed, fmt.Errorf("destroy a socket, after %d of %d: %w", destroyed, len(sockets), err)
+			failed = append(failed, err)
 		}
+	}
+	if len(failed) > 0 {
+		return destroyed, fmt.Errorf("%d of %d sockets could not be destroyed: %w", len(failed), len(sockets), failed[0])
 	}
 	return destroyed, nil
 }
