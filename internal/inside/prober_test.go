@@ -29,7 +29,7 @@ type trial struct {
 	began time.Time
 
 	mu    sync.Mutex
-	found map[ProbeKind]string // for each probe in turn: s for success, f for failure; the last is repeated
+	found map[ProbeKind]string // for each probe in turn: s for success, f for failure, e for an error; the last is repeated
 	log   []string
 }
 
@@ -69,8 +69,11 @@ func newTrial(config ProberConfig, found map[ProbeKind]string) *trial {
 		if len(found) > 1 {
 			r.found[kind] = found[1:]
 		}
-		if found[0] == 's' {
+		switch found[0] {
+		case 's':
 			return outcome{ok: true}
+		case 'e':
+			return unanswered(errors.New("the API is away"))
 		}
 		return failure("bad")
 	}
@@ -149,6 +152,19 @@ func TestProberTiming(t *testing.T) {
 				"30.01s started=true ready=false Readiness probe failed: bad",
 				"40s Readiness", "40s Liveness", "40.01s started=true ready=true",
 				"50s Readiness", "50s Liveness", "1m0s Readiness", "1m0s Liveness",
+				"1m0.01s Liveness failed, grace none",
+			},
+		},
+		{
+			// An outage of the cluster's API comes for every pod at once, and must not restart them.
+			name:      "probes that did not happen",
+			readiness: is(Readiness, nil), liveness: is(Liveness, nil),
+			found: map[ProbeKind]string{Readiness: "seeeeffs", Liveness: "ffeeeef"},
+			runs:  65 * time.Second,
+			want: []string{
+				"0s Readiness", "0s Liveness", "10ms started=true ready=true",
+				"10s Readiness", "10s Liveness", "20s Readiness", "20s Liveness", "30s Readiness", "30s Liveness",
+				"40s Readiness", "40s Liveness", "50s Readiness", "50s Liveness", "1m0s Readiness", "1m0s Liveness",
 				"1m0.01s Liveness failed, grace none",
 			},
 		},
@@ -403,8 +419,13 @@ func TestProbe(t *testing.T) {
 	var asked *agentv1.ProbeRequest
 	var command fakecontrol.Command
 	answer, trouble := &agentv1.ProbeResult{Success: true}, error(nil)
-	control, c, id := machine(t, &agent{probe: func(_ context.Context, r *agentv1.ProbeRequest) (*agentv1.ProbeResult, error) {
+	hangs := false
+	control, c, id := machine(t, &agent{probe: func(ctx context.Context, r *agentv1.ProbeRequest) (*agentv1.ProbeResult, error) {
 		asked = r
+		if hangs {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
 		return answer, trouble
 	}})
 	ran := fakecontrol.Ran{}
@@ -435,8 +456,9 @@ func TestProbe(t *testing.T) {
 	}
 
 	t.Run("exec", func(t *testing.T) {
-		wants(t, probe(id, exec("test", "$(HOME)")), true, "", false)
-		if command.Args[1] != "$(HOME)" || command.User != "web" || command.Cwd != "/srv" {
+		container.Env = []corev1.EnvVar{{Name: "PORT", Value: "80"}, {Name: "KEY", ValueFrom: &corev1.EnvVarSource{}}}
+		wants(t, probe(id, exec("test", "$(HOME) $(PORT) $$(PORT) <$(KEY)>")), true, "", false)
+		if command.Args[1] != "$(HOME) 80 $(PORT) <>" || command.User != "web" || command.Cwd != "/srv" {
 			t.Errorf("it ran %+v", command)
 		}
 		ran = fakecontrol.Ran{Output: []byte("not yet\n"), Code: 3}
@@ -497,17 +519,27 @@ func TestProbe(t *testing.T) {
 		wants(t, probe(id, tcp(intstr.FromInt32(80))), false, "the container could not be asked: ", true)
 		wants(t, probe("mch_none", tcp(intstr.FromInt32(80))), false, "the container could not be asked: ", true)
 		wants(t, probe(id, corev1.ProbeHandler{}), false, "the probe has no ", false)
+		if got := probe("mch_none", tcp(intstr.FromInt32(80))); !got.void {
+			t.Errorf("a machine that cannot be asked counts as a failed probe: %+v", got)
+		}
+		hangs = true // the agent, or its machine
+		if got := probe(id, tcp(intstr.FromInt32(80))); got.void || got.err == nil {
+			t.Errorf("a machine that hangs does not count: %+v", got)
+		}
 	})
 }
 
-// All of it together, on a real clock: the callbacks, and an agent that cannot be reached.
+// All of it together, on a real clock: the callbacks, and an agent that hangs.
 func TestProberCallbacks(t *testing.T) {
 	noLeaks(t)
-	_, c, _ := machine(t, &agent{})
+	_, c, id := machine(t, &agent{probe: func(ctx context.Context, _ *agentv1.ProbeRequest) (*agentv1.ProbeResult, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}})
 	var said []string
 	failed := make(chan Failed, 1)
 	p := NewProber(ProberConfig{
-		Client: c, Machine: "mch_none",
+		Client: c, Machine: id,
 		Container: &corev1.Container{LivenessProbe: &corev1.Probe{
 			ProbeHandler:     corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(80)}},
 			FailureThreshold: 1,
@@ -524,7 +556,7 @@ func TestProberCallbacks(t *testing.T) {
 			t.Errorf("got %+v", f)
 		}
 	case <-time.After(patience):
-		t.Error("a machine that is not there does not fail its probe")
+		t.Error("an agent that hangs does not fail its probe")
 	}
 	cancel()
 	<-ended

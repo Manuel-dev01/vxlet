@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
+	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 )
 
@@ -66,7 +67,7 @@ type ProberConfig struct {
 
 	// OnChange is called after each change of started or ready, with what Result gave then.
 	OnChange func(started, ready bool, message string)
-	// OnUnhealthy is called for each probe that fails, also below the threshold. The kubelet makes a
+	// OnUnhealthy is called for each probe that fails or errs, also below the threshold. The kubelet makes a
 	// Warning event with the reason Unhealthy of it.
 	OnUnhealthy func(probe ProbeKind, message string)
 	// OnFailed is called when the liveness or the startup probe has failed failureThreshold times in a
@@ -84,8 +85,8 @@ type Failed struct {
 	// GracePeriodSeconds is the probe's own terminationGracePeriodSeconds, which goes before the pod's.
 	// Nil when it has none.
 	GracePeriodSeconds *int64
-	// Err is set when the last failure was not an answer of the container: the cluster's API, the
-	// machine or its agent could not be asked. When every pod has it at once, the pods are not at fault.
+	// Err is set when the last failure was an agent that did not answer in time. The container may hang, and
+	// so may the way to it. An agent that answers when it is asked again tells the two apart.
 	Err error
 }
 
@@ -131,6 +132,10 @@ type outcome struct {
 	ok      bool
 	message string // why it failed
 	err     error  // set when nothing in the container answered
+	// void says that the error tells nothing about the container, as when the cluster's API is away. Such a
+	// probe did not happen. The kubelet drops them as well, and here it matters more: they come for every
+	// pod at once.
+	void bool
 }
 
 // NewProber makes the prober of a container that runs. Its probes begin with Run.
@@ -366,12 +371,16 @@ func (p *Prober) work(ctx context.Context, l *life, kind ProbeKind, probe *corev
 			if ctx.Err() != nil {
 				return
 			}
-			if found.ok != last {
-				last, run = found.ok, 0
-			}
-			run++
-			if !p.found(l, kind, probe, found, run) {
-				return
+			if found.void {
+				p.erred(l, kind, found)
+			} else {
+				if found.ok != last {
+					last, run = found.ok, 0
+				}
+				run++
+				if !p.found(l, kind, probe, found, run) {
+					return
+				}
 			}
 		}
 		select {
@@ -435,6 +444,22 @@ func (p *Prober) found(l *life, kind ProbeKind, probe *corev1.Probe, found outco
 	return false
 }
 
+// erred tells of a probe that did not happen. It changes no result.
+func (p *Prober) erred(l *life, kind ProbeKind, found outcome) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.life != l {
+		return
+	}
+	message := string(kind) + " probe errored: " + found.message
+	if kind != Liveness {
+		p.why = message
+	}
+	if p.config.OnUnhealthy != nil {
+		p.tell(event{call: func() { p.config.OnUnhealthy(kind, message) }})
+	}
+}
+
 // probe runs a probe once.
 func (p *Prober) probe(ctx context.Context, probe *corev1.Probe) outcome {
 	timeout := time.Duration(probe.TimeoutSeconds) * time.Second
@@ -458,11 +483,20 @@ func (p *Prober) probe(ctx context.Context, probe *corev1.Probe) outcome {
 	return outcome{ok: true}
 }
 
-// probeExec runs the command as it is written: $(VAR) is not expanded in it.
+// probeExec runs a probe's command. As in the kubelet, $(VAR) stands for the value that the container's env
+// gives as it is, and for nothing when that value comes from somewhere else.
 func (p *Prober) probeExec(ctx context.Context, command []string, timeout time.Duration) outcome {
+	given := map[string]string{}
+	for _, env := range p.config.Container.Env {
+		given[env.Name] = env.Value
+	}
+	expanded := make([]string, len(command))
+	for i, text := range command {
+		expanded[i] = mapping.Expand(text, func(name string) (string, bool) { value, ok := given[name]; return value, ok })
+	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	result, err := p.config.Client.Exec(ctx, p.config.Machine, command, client.ExecOptions{
+	result, err := p.config.Client.Exec(ctx, p.config.Machine, expanded, client.ExecOptions{
 		Cwd: p.config.Exec.Cwd, User: p.config.Exec.User, Env: p.config.Exec.Env,
 		// The cluster ends the command too, should it not notice that this side has stopped waiting. It does
 		// so later: a command that it ended just before this side's deadline could still exit with 0.
@@ -492,6 +526,7 @@ func failure(message string) outcome {
 func unanswered(err error) outcome {
 	found := failure("the container could not be asked: " + err.Error())
 	found.err = err
+	found.void = !client.Is(err, client.CodeTimedOut)
 	return found
 }
 
