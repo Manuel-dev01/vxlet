@@ -42,8 +42,12 @@ func TestProbeHTTP(t *testing.T) {
 			http.Error(w, "not the probe that was asked for", 500)
 		}
 	})
-	handler.HandleFunc("/bad", func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "still loading", http.StatusServiceUnavailable) })
-	handler.HandleFunc("/away", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "http://elsewhere.invalid/", http.StatusFound) })
+	handler.HandleFunc("/bad", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "still loading", http.StatusServiceUnavailable)
+	})
+	handler.HandleFunc("/away", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://elsewhere.invalid/", http.StatusFound)
+	})
 	handler.HandleFunc("/to-bad", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/bad", http.StatusFound) })
 	handler.HandleFunc("/slow", func(_ http.ResponseWriter, r *http.Request) {
 		select {
