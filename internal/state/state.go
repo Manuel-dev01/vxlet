@@ -26,6 +26,8 @@ const (
 	LabelInputsHash   = "vxlet.dev/inputs-hash"
 	LabelForkedFrom   = "vxlet.dev/forked-from"
 	LabelCSIName      = "vxlet.dev/csi-name"
+	LabelCSISource    = "vxlet.dev/csi-source" // what a volume or snapshot is a copy of: "volume:<disk>" or "snapshot:<disk>"
+	LabelCSISize      = "vxlet.dev/csi-size"   // the bytes a volume was asked for with
 	LabelObject       = "vxlet.dev/object"
 	LabelRun          = "vxlet.dev/run"
 	LabelImage        = "vxlet.dev/image"
