@@ -86,7 +86,7 @@ func become(command []string) error {
 }
 
 func serve(socket string) error {
-	log := slog.New(slog.NewJSONHandler(io.MultiWriter(os.Stderr, &logFile{path: guest.RunDir + "/agent.log"}), &slog.HandlerOptions{ReplaceAttr: withBoottime}))
+	log := slog.New(boottime{slog.NewJSONHandler(io.MultiWriter(os.Stderr, &logFile{path: guest.RunDir + "/agent.log"}), nil)})
 	log.Info("started", "version", version, "pid", os.Getpid(), "capabilities", capabilities())
 
 	// nft is beside this program in the image.
@@ -115,17 +115,16 @@ func serve(socket string) error {
 	return to.Serve(listener)
 }
 
-// withBoottime puts the time since the boot beside the clock's. The clock is set anew after a fork and
-// a wake, and the main command's start is known by the other alone.
-func withBoottime(groups []string, attribute slog.Attr) slog.Attr {
-	if len(groups) > 0 || attribute.Key != slog.TimeKey {
-		return attribute
-	}
+// boottime adds the time since the boot to every line. The clock is set anew after a fork and a wake, and
+// the main command's start is known by the time since the boot alone.
+type boottime struct{ slog.Handler }
+
+func (h boottime) Handle(ctx context.Context, record slog.Record) error {
 	var now unix.Timespec
-	if unix.ClockGettime(unix.CLOCK_BOOTTIME, &now) != nil {
-		return attribute
+	if unix.ClockGettime(unix.CLOCK_BOOTTIME, &now) == nil {
+		record.AddAttrs(slog.Int64("boottime_ns", now.Nano()))
 	}
-	return slog.Group("", attribute, slog.Int64("boottime_ns", now.Nano()))
+	return h.Handler.Handle(ctx, record)
 }
 
 func capabilities() string {

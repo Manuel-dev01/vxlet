@@ -50,7 +50,9 @@ func (f *fake) SetHostname(name string) error {
 }
 func (f *fake) NFT(_ context.Context, script string) error {
 	f.scripts = append(f.scripts, script)
-	if strings.Contains(script, "vxlet-fork") {
+	if strings.Contains(script, "fib saddr") {
+		f.note("guard")
+	} else if strings.Contains(script, "vxlet-fork") {
 		f.note("silence")
 	} else {
 		f.note("services")
@@ -212,13 +214,25 @@ func TestConfigureRefuses(t *testing.T) {
 	}
 }
 
-func fork(t *testing.T) *pod {
-	p := newPod(t)
+func fork(t *testing.T) *pod { return forkOf(t, newPod(t)) }
+
+func noFib(script string) error {
+	if strings.Contains(script, "fib saddr") {
+		return errors.New("no fib")
+	}
+	return nil
+}
+
+func forkOf(t *testing.T, p *pod) *pod {
+	t.Helper()
 	p.configure(configOf("source", sourceUID, "a", 1))
 	if _, err := p.ApplyServices(t.Context(), table(4, "a", "10.64.0.9")); err != nil {
 		t.Fatal(err)
 	}
 	p.hook(initpb.Hook_HOOK_BEFORE_CAPTURE)
+	if !slices.Contains(p.kernel.did, "guard") {
+		t.Error("captured without the guard")
+	}
 	// From here on p is the fork: the same memory, with another address.
 	p.kernel.address, p.kernel.did = "10.64.0.33", nil
 	return p
@@ -232,12 +246,8 @@ func TestFork(t *testing.T) {
 		{Protocol: 6, From: netip.MustParseAddrPort("127.0.0.1:4000"), To: netip.MustParseAddrPort("127.0.0.1:80")},
 	}
 	p.hook(initpb.Hook_HOOK_AFTER_START_FROM_POINT)
-	// A socket destroyed first would send a reset from the source's address, and end the source's connection.
-	if want := []string{"silence", "destroy 10.64.0.10", "forget"}; !slices.Equal(p.kernel.did, want) {
+	if want := []string{"destroy 10.64.0.10", "forget"}; !slices.Equal(p.kernel.did, want) {
 		t.Errorf("did %q, want %q", p.kernel.did, want)
-	}
-	if !strings.Contains(p.kernel.scripts[len(p.kernel.scripts)-1], "ip saddr 10.64.0.10 drop") {
-		t.Error("the old address is not silenced")
 	}
 	if len(p.kernel.flows) != 1 {
 		t.Errorf("flows left: %v", p.kernel.flows)
@@ -334,14 +344,31 @@ func TestHookBeforeTheAddressChanges(t *testing.T) {
 	if err != nil || answer.SocketsDestroyed != 2 {
 		t.Errorf("got %v, %v", answer, err)
 	}
-	if want := []string{"silence", "destroy 10.64.0.10", "forget", "hostname fork"}; !slices.Equal(p.kernel.did, want) {
+	if want := []string{"destroy 10.64.0.10", "forget", "hostname fork"}; !slices.Equal(p.kernel.did, want) {
 		t.Errorf("did %q, want %q", p.kernel.did, want)
 	}
 }
 
-// When the old address cannot be silenced, no socket is destroyed.
+// Without the guard the fork silences the old address, and does so first: a socket destroyed before would
+// send a reset from it, and end the source's connection.
+func TestNoGuard(t *testing.T) {
+	p := newPod(t)
+	p.kernel.nft = noFib
+	forkOf(t, p)
+	p.hook(initpb.Hook_HOOK_AFTER_START_FROM_POINT)
+	if want := []string{"silence", "destroy 10.64.0.10", "forget"}; !slices.Equal(p.kernel.did, want) {
+		t.Errorf("did %q, want %q", p.kernel.did, want)
+	}
+	if !strings.Contains(p.kernel.scripts[len(p.kernel.scripts)-1], "ip saddr 10.64.0.10 drop") {
+		t.Error("the old address is not silenced")
+	}
+}
+
+// When nothing holds the old address back, no socket is destroyed.
 func TestNoDestroyWithoutSilence(t *testing.T) {
-	p := fork(t)
+	p := newPod(t)
+	p.kernel.nft = noFib
+	forkOf(t, p)
 	p.kernel.nft = func(string) error { return errors.New("no nft") }
 	p.hook(initpb.Hook_HOOK_AFTER_START_FROM_POINT)
 	if slices.Contains(p.kernel.did, "destroy 10.64.0.10") {

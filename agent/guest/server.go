@@ -73,6 +73,8 @@ type identity struct {
 	Generation uint64 `json:"generation"`
 	// Reidentified is false from a start from a point until Reidentify is done.
 	Reidentified bool `json:"reidentified"`
+	// Guarded says that the guard rule is in the kernel, and so in that of every fork.
+	Guarded bool `json:"guarded"`
 }
 
 // New makes a Server, which takes up what an agent before it left in this boot.
@@ -209,7 +211,7 @@ func (s *Server) Hook(ctx context.Context, request *initpb.HookRequest) (*initpb
 	}
 	switch request.GetMoment() {
 	case initpb.Hook_HOOK_BEFORE_CAPTURE:
-		s.prepare()
+		s.prepare(ctx)
 	case initpb.Hook_HOOK_AFTER_START_FROM_POINT:
 		s.disown(ctx)
 	case initpb.Hook_HOOK_AFTER_WAKE:
@@ -224,7 +226,14 @@ func (s *Server) Hook(ctx context.Context, request *initpb.HookRequest) (*initpb
 }
 
 // prepare readies the pod for a capture. A hibernation is one too, and it does no harm there.
-func (s *Server) prepare() {
+func (s *Server) prepare(ctx context.Context) {
+	if !s.identity.Guarded {
+		if err := s.system.NFT(ctx, guard); err != nil {
+			s.log.Warn("no guard against the old address: each fork silences it by itself", "error", err)
+		} else {
+			s.identity.Guarded = true
+		}
+	}
 	if s.identity.Reidentified {
 		s.identity.Address = s.address()
 	}
@@ -235,13 +244,13 @@ func (s *Server) prepare() {
 }
 
 // PrepareFork does what the hook before a capture does.
-func (s *Server) PrepareFork(_ context.Context, request *agentv1.PrepareForkRequest) (*agentv1.Prepared, error) {
+func (s *Server) PrepareFork(ctx context.Context, request *agentv1.PrepareForkRequest) (*agentv1.Prepared, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.allowed(request.GetToken()); err != nil {
 		return nil, err
 	}
-	s.prepare()
+	s.prepare(ctx)
 	return &agentv1.Prepared{Address: s.identity.Address, Generation: s.identity.Generation}, nil
 }
 
@@ -262,7 +271,8 @@ func (s *Server) disown(ctx context.Context) {
 // using them. It answers how many sockets and conntrack entries it ended.
 //
 // The order matters. The kernel ends a TCP socket with a reset to its peer, and a reset from the old
-// address would end the source's own connection. So nothing may leave from that address first.
+// address would end the source's own connection. So nothing may leave from that address first. The guard
+// sees to that from the fork's first moment; without it the address is silenced here.
 func (s *Server) cutOff(ctx context.Context) (sockets, flows int) {
 	old, err := netip.ParseAddr(s.identity.Address)
 	if err != nil {
@@ -274,8 +284,12 @@ func (s *Server) cutOff(ctx context.Context) (sockets, flows int) {
 		s.log.Warn("the machine still has the address of its source", "address", old)
 		return 0, 0
 	}
-	if err := s.system.NFT(ctx, silence(old)); err != nil {
-		s.warn("the old address could not be silenced", err)
+	var silenced error
+	if !s.identity.Guarded {
+		silenced = s.system.NFT(ctx, silence(old))
+	}
+	if silenced != nil {
+		s.warn("the old address could not be silenced", silenced)
 	} else if sockets, err = s.system.DestroySockets(old); err != nil {
 		s.warn("sock_destroy unavailable", err)
 	}
@@ -288,18 +302,26 @@ func (s *Server) cutOff(ctx context.Context) (sockets, flows int) {
 	return sockets, flows
 }
 
-// silence is the ruleset that lets nothing out from an address. It has a table of its own, since the
-// Service table is replaced whole. It stays: a socket that could not be destroyed may try for long.
-func silence(old netip.Addr) string {
-	return fmt.Sprintf(`table ip vxlet-fork
+// guard lets nothing out whose source is not an address of the machine. It goes in before a capture. In
+// the machine itself it changes nothing. In a fork it holds the source's connections back as soon as
+// init has changed the address, with no program to run while the fork waits. The table is apart from the
+// Service table, which is replaced whole.
+var guard = forkTable("fib saddr type != local drop")
+
+// silence is for a kernel without fib rules. It stays: a socket that could not be destroyed may try for
+// long.
+func silence(old netip.Addr) string { return forkTable(fmt.Sprintf("ip saddr %s drop", old)) }
+
+func forkTable(rule string) string {
+	return `table ip vxlet-fork
 delete table ip vxlet-fork
 table ip vxlet-fork {
   chain output {
     type filter hook output priority -300; policy accept;
-    ip saddr %s drop
+    ` + rule + `
   }
 }
-`, old)
+`
 }
 
 // allowed checks a token against the configuration's.
