@@ -2,13 +2,18 @@ package main
 
 import (
 	"bytes"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 )
 
 func TestRun(t *testing.T) {
+	t.Setenv("VIRTAX_API", "")
 	config := filepath.Join(t.TempDir(), "config.json")
 	if err := os.WriteFile(config, []byte(`{"target":"127.0.0.1:10250"}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -28,6 +33,15 @@ func TestRun(t *testing.T) {
 		{"relay unknown flag", []string{"relay", "--port=1"}, 2, "", "-port"},
 		{"relay without its flags", []string{"relay"}, 1, "", "--listen is missing"},
 		{"relay without a config", []string{"relay", "--listen=127.0.0.1"}, 1, "", "--config is missing"},
+		{"up help", []string{"up", "--help"}, 0, "", "-cluster"},
+		{"up for other processors", []string{"up", "--arch=mips"}, 2, "", "neither amd64 nor arm64"},
+		{"up with a name that fits no label", []string{"up", "--cluster=My_Cluster"}, 2, "", "small letters"},
+		{"up with a host name", []string{"up", "--kubelet-address=worker"}, 2, "", "--kubelet-address"},
+		{"up without a port", []string{"up", "--kubelet-port=0"}, 2, "", "not a port"},
+		{"up with a port only", []string{"up", "--listen=10250"}, 2, "", "--listen"},
+		{"up with half a range", []string{"up", "--service-cidr=10.43.0.0"}, 2, "", "--service-cidr"},
+		{"up with a DNS elsewhere", []string{"up", "--cluster-dns=10.96.0.10"}, 2, "", "is not in --service-cidr"},
+		{"up without virtax", []string{"up"}, 1, "", "VIRTAX_API"},
 		// 192.0.2.1 is kept for examples and is no address of this computer, so
 		// this gets through every flag and stops at the listen.
 		{"relay as virtax starts it", []string{"relay", "--listen=192.0.2.1", "--config=" + config, "--worker=/run/w.sock"},
@@ -42,6 +56,21 @@ func TestRun(t *testing.T) {
 				t.Errorf("stdout %q\nstderr %q", &stdout, &stderr)
 			}
 		})
+	}
+}
+
+// What is left out fits deploy/cluster.toml and k3s.
+func TestReadUp(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", "state")
+	cfg, kubeconfig, err := readUp([]string{"--cluster=demo", "--arch=arm64"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := fmt.Sprint(cfg.Cluster, cfg.Architecture, cfg.Address, cfg.Port, cfg.Listen, cfg.Overcommit, cfg.Domain, cfg.DNS, cfg.ServiceCIDR, cfg.Dir, cfg.Version, kubeconfig)
+	want := fmt.Sprint("demo", modelpb.Architecture_ARCHITECTURE_ARM64, "10.64.255.250", 10250, "127.0.0.1:10250", 2, "cluster.local", "10.43.0.10", "10.43.0.0/16",
+		filepath.Join("state", "vxlet", "demo"), "v1.37.1+vxlet.dev", "")
+	if strings.ReplaceAll(got, " ", "") != strings.ReplaceAll(want, " ", "") {
+		t.Errorf("got  %s\nwant %s", got, want)
 	}
 }
 

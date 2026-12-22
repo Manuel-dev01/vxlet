@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -33,6 +34,8 @@ func (w *Waiting) Error() string { return w.Reason + ": " + w.Message }
 type sight struct {
 	// machine is nil while there is none.
 	machine *clusterpb.Placed
+	// image is what the container's image is, by digest, when it was fetched just now.
+	image string
 	// waiting is why there is none yet, or why it does not start.
 	waiting *Waiting
 	// gone says that there is no machine any more. machine is then as last seen, when it was seen.
@@ -101,7 +104,7 @@ func podStatus(pod *corev1.Pod, hostIP string, now metav1.Time, seen sight) core
 	status.HostIP, status.HostIPs = hostIP, []corev1.HostIP{{IP: hostIP}}
 
 	container := corev1.ContainerStatus{
-		Name: spec.Name, Image: spec.Image, ImageID: before.ImageID, ContainerID: before.ContainerID,
+		Name: spec.Name, Image: spec.Image, ImageID: cmp.Or(seen.image, before.ImageID), ContainerID: before.ContainerID,
 		RestartCount: before.RestartCount, LastTerminationState: before.LastTerminationState,
 	}
 	if m := seen.machine; m != nil {

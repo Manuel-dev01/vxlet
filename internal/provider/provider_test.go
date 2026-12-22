@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -26,6 +25,7 @@ import (
 	"k8s.io/client-go/tools/record"
 
 	"github.com/Manuel-dev01/vxlet/agent/guest"
+	"github.com/Manuel-dev01/vxlet/agent/guest/guesttest"
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/internal/state"
@@ -39,24 +39,7 @@ import (
 	"github.com/Manuel-dev01/vxlet/virtax-go/testing/fakecontrol"
 )
 
-// kernel is the guest's kernel for the agent, which is the real one, in a fake machine.
-type kernel struct {
-	host fakecontrol.Host
-	boot string
-}
-
-func (k kernel) Address() (netip.Addr, error)                               { return netip.ParseAddr(k.host.Address()) }
-func (k kernel) BootID() string                                             { return k.boot }
-func (kernel) SetHostname(string) error                                     { return nil }
-func (kernel) NFT(context.Context, string) error                            { return nil }
-func (kernel) DestroySockets(netip.Addr) (int, error)                       { return 0, nil }
-func (kernel) ForgetFlows(func(guest.Flow) bool) (int, error)               { return 0, nil }
-func (kernel) MountEmpty(string, string, int64) error                       { return nil }
-func (kernel) Mounted(string) bool                                          { return false }
-func (kernel) Sync() error                                                  { return nil }
-func (kernel) Disk() (guest.DiskUse, error)                                 { return guest.DiskUse{}, nil }
-func (kernel) Shell(context.Context, string, []string) ([]byte, int, error) { return nil, 0, nil }
-
+// inGuest is the agent in a fake machine, which a test can have hang.
 type inGuest struct {
 	*guest.Server
 	r *rig
@@ -117,7 +100,7 @@ func newRig(t *testing.T) *rig {
 		t: t, kube: fake.NewClientset(), pods: index(), configMaps: index(), secrets: index(), events: record.NewFakeRecorder(1000),
 	}
 	r.cluster = fakecontrol.New(t, fakecontrol.GuestService(agentv1.ServiceName, func(host fakecontrol.Host, _ any) fakecontrol.Guest {
-		return inGuest{guest.New(guest.Options{Root: t.TempDir(), System: kernel{host, fmt.Sprint("boot-", boots.Add(1))}}), r}
+		return inGuest{guest.New(guest.Options{Root: t.TempDir(), System: guesttest.Kernel{Host: host, Boot: fmt.Sprint("boot-", boots.Add(1))}}), r}
 	}))
 	r.api = r.cluster.Dial()
 	r.kube.PrependReactor("create", "serviceaccounts", func(action clienttesting.Action) (bool, runtime.Object, error) {

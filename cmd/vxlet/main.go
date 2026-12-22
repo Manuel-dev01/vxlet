@@ -22,6 +22,7 @@ type command struct {
 }
 
 var commands = []command{
+	{"up", "run the virtual node and its pods, until it is stopped", runUp},
 	{"relay", "carry kubelet connections from machines to vxlet (virtax runs this as a host service)", runRelay},
 	{"version", "print the version", runVersion},
 }

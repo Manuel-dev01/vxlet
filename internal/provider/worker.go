@@ -71,6 +71,7 @@ type worker struct {
 
 	// The rest is for the worker's own goroutine.
 	last    *clusterpb.Placed // the machine as last seen
+	image   string            // the pod's image by digest, when this controller fetched it
 	renewAt time.Time
 	poll    time.Duration
 
@@ -171,6 +172,7 @@ func (w *worker) tell(seen sight) {
 		w.mu.Unlock()
 		return
 	}
+	seen.image = w.image
 	status := podStatus(w.latest, w.p.Cluster.HostIP, metav1.Now(), seen)
 	if w.told && equality.Semantic.DeepEqual(status, w.latest.Status) {
 		w.mu.Unlock()
@@ -340,9 +342,12 @@ func (w *worker) create(ctx context.Context, pod *corev1.Pod) error {
 	if err := mapping.Supported(pod); err != nil {
 		return err // before an image is fetched for nothing
 	}
-	image, err := w.image(ctx, pod)
+	image, err := w.fetch(ctx, pod)
 	if err != nil {
 		return err
+	}
+	if digest := image.GetLabels()[state.LabelImageDigest]; digest != "" {
+		w.image = image.GetLabels()[state.LabelImage] + "@" + digest
 	}
 	select {
 	case w.p.creating <- struct{}{}:
@@ -405,9 +410,9 @@ func (w *worker) create(ctx context.Context, pod *corev1.Pod) error {
 	return nil
 }
 
-// image waits for the pod's image, for as long as the pod is wanted. The steps after it are short and are
+// fetch waits for the pod's image, for as long as the pod is wanted. The steps after it are short and are
 // not cut off: a change whose answer nobody waits for can still be made, after the look for what is left.
-func (w *worker) image(ctx context.Context, pod *corev1.Pod) (*modelpb.Disk, error) {
+func (w *worker) fetch(ctx context.Context, pod *corev1.Pod) (*modelpb.Disk, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	go func() {
