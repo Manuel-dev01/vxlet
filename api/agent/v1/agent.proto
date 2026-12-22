@@ -1,0 +1,196 @@
+syntax = "proto3";
+
+// The API of vxlet-agent, the guest service inside every pod machine. The controller calls it
+// through virtax's Inside.Call; the agent serves it beside virtax.init.Guest on the socket that
+// init gives it.
+package vxlet.agent.v1;
+
+option go_package = "github.com/Manuel-dev01/vxlet/api/agent/v1;agentv1";
+
+service Agent {
+  // Status says what the agent has applied. It changes nothing and takes no token.
+  rpc Status(StatusRequest) returns (PodStatus);
+  // ApplyServices replaces the pod's whole Service table. A table that is not newer than the one
+  // applied is ignored, so that a delayed call cannot roll it back.
+  rpc ApplyServices(ServiceTable) returns (Applied);
+  // Probe runs one HTTP, TCP or gRPC probe from inside the pod.
+  rpc Probe(ProbeRequest) returns (ProbeResult);
+  // PrepareFork readies the pod for a capture. The before-capture hook does the same.
+  rpc PrepareFork(PrepareForkRequest) returns (Prepared);
+  // Reidentify gives a machine started from a point the identity of its own pod.
+  rpc Reidentify(Identity) returns (Reidentified);
+  // Stats reads the pod's processor, memory, network and file system use.
+  rpc Stats(StatsRequest) returns (PodStats);
+}
+
+message StatusRequest {}
+
+message PodStatus {
+  // The identity generation applied last.
+  uint64 generation = 1;
+  // False between a start from a point and the Reidentify that follows it. A pod is not ready
+  // while it is false.
+  bool reidentified = 2;
+  // The version of the last table applied; 0 when none is.
+  uint64 table_version = 3;
+  // The address eth0 has now.
+  string address = 4;
+  // /proc/sys/kernel/random/boot_id.
+  string boot_id = 5;
+  // How often the main command was started again, when the agent counts it.
+  uint32 main_restarts = 6;
+  // What the agent cannot do in this guest, such as "sock_destroy unavailable".
+  repeated string warnings = 7;
+}
+
+message ServiceTable {
+  string token = 1;
+  // Rises with every change, across the cluster.
+  uint64 version = 2;
+  repeated Service services = 3;
+}
+
+message Service {
+  string namespace = 1;
+  string name = 2;
+  string cluster_ip = 3;
+  repeated ServicePort ports = 4;
+}
+
+enum Protocol {
+  PROTOCOL_TCP = 0;
+  PROTOCOL_UDP = 1;
+  // Refused by the agent: named so that a table that has it fails loudly.
+  PROTOCOL_SCTP = 2;
+}
+
+message ServicePort {
+  string name = 1;
+  Protocol protocol = 2;
+  uint32 port = 3;
+  // The ready endpoints, or those serving while they terminate when none is ready. With none the
+  // agent rejects connections to the port.
+  repeated Endpoint endpoints = 4;
+}
+
+message Endpoint {
+  string address = 1;
+  uint32 port = 2;
+}
+
+message Applied {
+  // The version in force after the call: the one sent, or a newer one that was there already.
+  uint64 version = 1;
+  uint32 rules = 2;
+  uint64 took_us = 3;
+}
+
+message ProbeRequest {
+  oneof kind {
+    HTTPGet http = 1;
+    TCPSocket tcp = 2;
+    GRPC grpc = 3;
+  }
+  uint32 timeout_ms = 4;
+}
+
+message HTTPGet {
+  string scheme = 1;
+  string host = 2;
+  uint32 port = 3;
+  string path = 4;
+  repeated HTTPHeader headers = 5;
+}
+
+// A header may be given more than once, as in a Kubernetes probe, so headers are a list and not a
+// map.
+message HTTPHeader {
+  string name = 1;
+  string value = 2;
+}
+
+message TCPSocket {
+  string host = 1;
+  uint32 port = 2;
+}
+
+message GRPC {
+  uint32 port = 1;
+  string service = 2;
+}
+
+message ProbeResult {
+  bool success = 1;
+  string message = 2;
+  uint32 took_us = 3;
+  // The HTTP status, for an HTTP probe that got one.
+  int32 status = 4;
+}
+
+message PrepareForkRequest {
+  string token = 1;
+}
+
+message Prepared {
+  string address = 1;
+  uint64 generation = 2;
+}
+
+message Identity {
+  // The token of the pod's own configuration, not of the pod it was forked from.
+  string token = 1;
+  uint64 generation = 2;
+  string namespace = 3;
+  string name = 4;
+  string uid = 5;
+  string hostname = 6;
+  string subdomain = 7;
+  repeated HostAlias host_aliases = 8;
+  // The vxlet.dev/on-fork command, run with sh -c after everything else; none when empty.
+  string on_fork = 9;
+  // The name of the pod this one was forked from.
+  string forked_from = 10;
+}
+
+message HostAlias {
+  string ip = 1;
+  repeated string hostnames = 2;
+}
+
+message Reidentified {
+  uint64 generation = 1;
+  string address = 2;
+  uint32 sockets_destroyed = 3;
+  uint32 conntrack_flushed = 4;
+  int32 on_fork_exit = 5;
+  string on_fork_output = 6;
+  uint32 took_us = 7;
+}
+
+message StatsRequest {}
+
+message PodStats {
+  int64 time_unix_nano = 1;
+  // Cumulative, from /proc/stat.
+  uint64 cpu_usage_core_nanoseconds = 2;
+  // MemTotal - MemAvailable.
+  uint64 memory_working_set_bytes = 3;
+  uint64 memory_available_bytes = 4;
+  // MemTotal - MemFree.
+  uint64 memory_usage_bytes = 5;
+  // AnonPages.
+  uint64 memory_rss_bytes = 6;
+  uint64 page_faults = 7;
+  uint64 major_page_faults = 8;
+  uint64 rx_bytes = 9;
+  uint64 tx_bytes = 10;
+  uint64 rx_errors = 11;
+  uint64 tx_errors = 12;
+  uint64 fs_used_bytes = 13;
+  uint64 fs_capacity_bytes = 14;
+  uint64 fs_inodes_used = 15;
+  uint32 processes = 16;
+  // For telling an idle pod.
+  uint64 conntrack_entries = 17;
+  uint64 connections_accepted = 18;
+}

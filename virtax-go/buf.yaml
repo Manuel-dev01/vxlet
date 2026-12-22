@@ -1,0 +1,6 @@
+version: v2
+modules:
+  - path: proto/machine/proto
+  - path: proto/cluster/proto
+  - path: proto/control/api/proto
+  - path: proto/guest/init/proto

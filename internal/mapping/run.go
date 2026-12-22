@@ -1,0 +1,164 @@
+package mapping
+
+import (
+	"strconv"
+	"strings"
+
+	"google.golang.org/protobuf/proto"
+	corev1 "k8s.io/api/core/v1"
+
+	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
+)
+
+// ResolveCommand is what a container runs, by Kubernetes' rules: a command of its own does away
+// with the image's arguments as well, and arguments of its own keep the image's command. The $(VAR)
+// references are expanded only in what the container gives, as the kubelet does.
+func ResolveCommand(container *corev1.Container, image *modelpb.ImageSays, vars func(string) (string, bool)) (command, args []string) {
+	command, args = image.GetCommand(), image.GetArgs()
+	if len(container.Command) > 0 {
+		command, args = expandAll(container.Command, vars), nil
+	}
+	if len(container.Args) > 0 {
+		args = expandAll(container.Args, vars)
+	}
+	return command, args
+}
+
+func expandAll(texts []string, vars func(string) (string, bool)) []string {
+	expanded := make([]string, len(texts))
+	for i, text := range texts {
+		expanded[i] = Expand(text, vars)
+	}
+	return expanded
+}
+
+// Expand replaces each $(VAR) by the variable's value. A variable that is not there stays as it is
+// written, and $$ is a $ that starts no reference: $$(VAR) gives $(VAR).
+func Expand(text string, vars func(string) (string, bool)) string {
+	var b strings.Builder
+	for i := 0; i < len(text); i++ {
+		if text[i] != '$' || i+1 == len(text) {
+			b.WriteByte(text[i])
+			continue
+		}
+		switch text[i+1] {
+		case '$':
+			b.WriteByte('$')
+			i++
+		case '(':
+			end := strings.IndexByte(text[i+2:], ')')
+			if end < 0 {
+				b.WriteString("$(")
+				i++
+				continue
+			}
+			name := text[i+2 : i+2+end]
+			if value, there := vars(name); there {
+				b.WriteString(value)
+			} else {
+				b.WriteString("$(" + name + ")")
+			}
+			i += 2 + end
+		default:
+			b.WriteByte('$')
+			b.WriteByte(text[i+1])
+			i++
+		}
+	}
+	return b.String()
+}
+
+// WhenItEnds maps the pod's restartPolicy.
+func WhenItEnds(policy corev1.RestartPolicy) modelpb.WhenItEnds {
+	switch policy {
+	case corev1.RestartPolicyNever:
+		return modelpb.WhenItEnds_WHEN_IT_ENDS_STOP
+	case corev1.RestartPolicyOnFailure:
+		return modelpb.WhenItEnds_WHEN_IT_ENDS_RESTART_ON_FAILURE
+	default: // Always, which is also what an empty policy means
+		return modelpb.WhenItEnds_WHEN_IT_ENDS_RESTART
+	}
+}
+
+func (b *builder) run() (*modelpb.Run, error) {
+	var leaked []string
+	command, args := ResolveCommand(b.container, b.in.Image, func(name string) (string, bool) {
+		v, there := b.vars[name]
+		if there && v.secret() {
+			leaked = appendNew(leaked, name)
+		}
+		return v.text, there
+	})
+	if len(command) == 0 && len(args) == 0 {
+		return nil, badConfig("no command was given, and the image says none")
+	}
+	for _, name := range leaked {
+		b.plan.Warnings = append(b.plan.Warnings, "the command names the secret variable "+name+
+			", so its value is part of the machine's command, which virtax shows")
+	}
+	run := &modelpb.Run{
+		Command:    command,
+		Args:       args,
+		WhenItEnds: WhenItEnds(b.pod.Spec.RestartPolicy).Enum(),
+	}
+	if workdir := b.container.WorkingDir; workdir != "" {
+		run.Workdir = proto.String(workdir)
+	} else if b.in.Image.GetWorkdir() != "" {
+		run.Workdir = proto.String(b.in.Image.GetWorkdir())
+	}
+	user, err := User(b.pod, b.in.Image)
+	if err != nil {
+		return nil, err
+	}
+	if user != "" {
+		run.User = proto.String(user)
+	}
+	if lifecycle := b.container.Lifecycle; lifecycle != nil && lifecycle.StopSignal != nil {
+		run.StopSignal = proto.String(string(*lifecycle.StopSignal))
+	} else if b.in.Image.GetStopSignal() != "" {
+		run.StopSignal = proto.String(b.in.Image.GetStopSignal())
+	}
+	return run, nil
+}
+
+// User is who the container runs as, "uid", "uid:gid" or as the image says it; empty means root.
+func User(pod *corev1.Pod, image *modelpb.ImageSays) (string, error) {
+	var uid, gid *int64
+	var nonRoot *bool
+	if s := pod.Spec.SecurityContext; s != nil {
+		uid, gid, nonRoot = s.RunAsUser, s.RunAsGroup, s.RunAsNonRoot
+	}
+	if s := pod.Spec.Containers[0].SecurityContext; s != nil {
+		if s.RunAsUser != nil {
+			uid = s.RunAsUser
+		}
+		if s.RunAsGroup != nil {
+			gid = s.RunAsGroup
+		}
+		if s.RunAsNonRoot != nil {
+			nonRoot = s.RunAsNonRoot
+		}
+	}
+	user := image.GetUser()
+	if uid != nil {
+		user = strconv.FormatInt(*uid, 10)
+	}
+	if gid != nil {
+		name, _, _ := strings.Cut(user, ":")
+		if name == "" {
+			name = "0"
+		}
+		user = name + ":" + strconv.FormatInt(*gid, 10)
+	}
+	if nonRoot != nil && *nonRoot {
+		name, _, _ := strings.Cut(user, ":")
+		number, err := strconv.ParseInt(name, 10, 64)
+		switch {
+		case name == "" || err == nil && number == 0:
+			return "", badConfig("container has runAsNonRoot and would run as root")
+		case err != nil:
+			return "", badConfig("container has runAsNonRoot and image has non-numeric user (%s), cannot verify user is non-root", name)
+		}
+	}
+	return user, nil
+}
