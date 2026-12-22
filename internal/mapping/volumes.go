@@ -58,7 +58,7 @@ func (b *builder) volumes() ([]*modelpb.SecretFile, []*modelpb.Device, []agentv1
 		again := mounted[mount.Name]
 		mounted[mount.Name] = true
 
-		claim := claimName(b.pod, volume)
+		claim := ClaimName(b.pod, volume)
 		switch {
 		case volume.EmptyDir != nil:
 			if again {
@@ -103,8 +103,8 @@ func (b *builder) volumes() ([]*modelpb.SecretFile, []*modelpb.Device, []agentv1
 	return files, devices, dirs, nil
 }
 
-// claimName is the PersistentVolumeClaim behind a volume; empty when there is none.
-func claimName(pod *corev1.Pod, volume *corev1.Volume) string {
+// ClaimName is the PersistentVolumeClaim behind a volume of a pod; empty when there is none.
+func ClaimName(pod *corev1.Pod, volume *corev1.Volume) string {
 	switch {
 	case volume.PersistentVolumeClaim != nil:
 		return volume.PersistentVolumeClaim.ClaimName
