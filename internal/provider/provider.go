@@ -95,6 +95,7 @@ type Provider struct {
 	machines map[string]*worker                 // by virtax's id
 	notify   func(*corev1.Pod)
 	moves    []Move                        // the last that are over
+	starts   []Start                       // the last that came to be ready
 	draining map[string]context.CancelFunc // by worker: ends the looks at its machines
 }
 

@@ -118,6 +118,7 @@ func (w *worker) form(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 	if w.forming.IsZero() {
 		w.forming = time.Now()
 	}
+	w.begun()
 	err = w.identify(ctx, pod, machine)
 	select {
 	case <-w.unwanted:
@@ -131,6 +132,7 @@ func (w *worker) form(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 		w.unformed = false
 		w.mu.Unlock()
 		w.last = machine
+		w.times.Identified = time.Now()
 		if !forksPod(pod) {
 			w.p.Forks.Forked(pod, machine.GetLabels()[state.LabelPoint], nil)
 		}

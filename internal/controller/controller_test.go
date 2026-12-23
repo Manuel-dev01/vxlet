@@ -185,7 +185,12 @@ func TestRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	listen := free.Addr().String()
-	_ = free.Close()
+	other, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	debug := other.Addr().String()
+	_, _ = free.Close(), other.Close()
 	callers := filepath.Join(t.TempDir(), "client-ca.crt")
 	if err := os.WriteFile(callers, k.caPEM(), 0o600); err != nil {
 		t.Fatal(err)
@@ -205,7 +210,7 @@ func TestRun(t *testing.T) {
 			Virtax: control.Dial(), Kube: k, Cluster: "test", Architecture: modelpb.Architecture_ARCHITECTURE_X86_64,
 			Address: netip.MustParseAddr("127.0.0.1"), Listen: listen,
 			Domain: "cluster.local", DNS: netip.MustParseAddr("10.43.0.10"), ServiceCIDR: netip.MustParsePrefix("10.43.0.0/16"),
-			KubeCA: k.caPEM(), ClientCAFile: callers, CSISocket: socket, Version: "v1.37.1+vxlet.test", Log: slog.New(slog.NewTextHandler(&log, nil)),
+			KubeCA: k.caPEM(), ClientCAFile: callers, CSISocket: socket, Debug: debug, Version: "v1.37.1+vxlet.test", Log: slog.New(slog.NewTextHandler(&log, nil)),
 		})
 	}()
 
@@ -376,6 +381,15 @@ func TestRun(t *testing.T) {
 		if machine.GetLabels()["vxlet.dev/forked-from"] != "" {
 			forks++
 		}
+	}
+	timeline, err := http.Get("http://" + debug + "/debug/timeline")
+	if err != nil {
+		t.Fatal(err)
+	}
+	starts, err := io.ReadAll(timeline.Body)
+	_ = timeline.Body.Close()
+	if n := strings.Count(string(starts), `"forked":true`); err != nil || n != int(replicas)-1 {
+		t.Errorf("the timeline has %d forks, %v:\n%s", n, err, starts)
 	}
 	if forks != int(replicas)-1 {
 		t.Errorf("%d of %d replicas were forked", forks, replicas)

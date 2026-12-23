@@ -80,6 +80,10 @@ type Config struct {
 	// ClientCAFile holds the CA of the kubelet API's callers. It is read from the cluster when empty.
 	ClientCAFile string
 
+	// Debug is where the timeline of the pods' starts is served, over plain HTTP to whoever asks: an address of the
+	// loopback interface. It is served nowhere when empty.
+	Debug string
+
 	// CSISocket is where the CSI driver listens for its sidecars. There is none when it is empty: of the nodes of
 	// a cluster only one serves it.
 	CSISocket string
@@ -201,6 +205,13 @@ func Run(ctx context.Context, cfg Config) error {
 		ErrorLog:          slog.NewLogLogger(cfg.Log.With("part", "kubelet API").Handler(), slog.LevelDebug),
 	}
 
+	var debug net.Listener
+	if cfg.Debug != "" {
+		if debug, err = (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.Debug); err != nil {
+			return errors.Join(fmt.Errorf("the timeline: %w", err), listener.Close())
+		}
+	}
+
 	mine.Start(ctx.Done())
 	all.Start(ctx.Done())
 	defer mine.Shutdown()
@@ -234,6 +245,12 @@ func Run(ctx context.Context, cfg Config) error {
 		driver := csi.New(csi.Config{Virtax: cfg.Virtax, Cluster: cfg.Cluster, Version: cfg.Version, Log: cfg.Log.With("part", "csi")})
 		start("the CSI driver", func(ctx context.Context) error { return driver.Serve(ctx, cfg.CSISocket) })
 	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /debug/timeline", p.ServeStarts)
+	timeline := &http.Server{Handler: mux, ReadHeaderTimeout: headerTime}
+	if debug != nil {
+		start("the timeline", func(context.Context) error { return timeline.Serve(debug) })
+	}
 	start("the certificate", func(ctx context.Context) error { certificate.Run(ctx); return nil })
 	start("the kubelet API", func(context.Context) error {
 		return server.Serve(tls.NewListener(listener, node.TLSConfig(certificate)))
@@ -249,7 +266,7 @@ func Run(ctx context.Context, cfg Config) error {
 		return nodeController.Run(ctx)
 	})
 	<-ctx.Done()
-	_ = server.Close() // also the logs and sessions that are under way
+	_, _ = server.Close(), timeline.Close() // also the logs and sessions that are under way
 	parts.Wait()
 	if cause := context.Cause(ctx); !errors.Is(cause, context.Canceled) {
 		return cause

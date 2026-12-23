@@ -56,8 +56,8 @@ type about struct {
 
 // results is the directory that a measurement is kept in.
 type results struct {
-	dir              string
-	samples, markers *os.File
+	dir                      string
+	samples, markers, events *os.File
 }
 
 func openResults(dir string) (*results, error) {
@@ -72,18 +72,24 @@ func openResults(dir string) (*results, error) {
 	if err != nil {
 		return nil, errors.Join(err, samples.Close())
 	}
-	return &results{dir, samples, markers}, nil
+	events, err := appendTo(dir, "events.jsonl")
+	if err != nil {
+		return nil, errors.Join(err, samples.Close(), markers.Close())
+	}
+	return &results{dir, samples, markers, events}, nil
 }
 
 func appendTo(dir, name string) (*os.File, error) {
 	return os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 }
 
-func (r *results) close() { _, _ = r.samples.Close(), r.markers.Close() }
+func (r *results) close() { _, _, _ = r.samples.Close(), r.markers.Close(), r.events.Close() }
 
 func (r *results) sample(s sample) error { return json.NewEncoder(r.samples).Encode(s) }
 
 func (r *results) marker(m mark) error { return json.NewEncoder(r.markers).Encode(m) }
+
+func (r *results) event(e event) error { return json.NewEncoder(r.events).Encode(e) }
 
 // describe adds what this measurement is made with to meta.jsonl.
 func (r *results) describe(ctx context.Context, b *bench, of *appsv1.Deployment, mode string) error {
@@ -280,6 +286,19 @@ func printFigures(to io.Writer, dirs []string) error {
 		fmt.Fprintf(to, "| %d → %d | %s | %s (%s) | %s (%s) | %s | %s |\n", k.from, k.n, k.mode,
 			cell(figureHostIdle, k, "%.0f", false), cell(figureUsedIdle, k, "%.0f", false),
 			cell(figureHostWork, k, "%.0f", false), cell(figureUsedWork, k, "%.0f", false), density, times(figureHostIdle, k))
+	}
+	headed := false
+	for _, k := range kinds {
+		for _, s := range stages {
+			if len(values[s.figure][k]) == 0 {
+				continue
+			}
+			if !headed {
+				headed = true
+				fmt.Fprintln(to, "\nWhere the time of a new replica goes, by vxlet's own clock. The stages follow on one another.\n\n| Scale | Mode | Stage | Median | Slowest |\n|---|---|---|---|---|")
+			}
+			fmt.Fprintf(to, "| %d → %d | %s | %s | %s | %s |\n", k.from, k.n, k.mode, s.name, cell(s.figure, k, "%.3f s", false), cell(s.figure, k, "%.3f s", true))
+		}
 	}
 	for _, note := range notes {
 		fmt.Fprintln(to, "\n"+note)

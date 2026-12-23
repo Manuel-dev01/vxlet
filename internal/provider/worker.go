@@ -90,6 +90,9 @@ type worker struct {
 	parted  bool      // the others of its ReplicaSet know that it is no first replica
 	marked  bool      // the pod says which one it was forked from, and its point is gone
 
+	times Start // when each step of the pod's start was over
+	kept  bool  // they were kept, once it was ready
+
 	on         string    // the worker that the machine was last seen on, as was told
 	mover      *mover    // the move that is under way
 	answered   string    // the last request for a move that was taken out of the annotations, and
@@ -117,7 +120,7 @@ func newWorker(p *Provider, pod *corev1.Pod) *worker {
 	return &worker{
 		p: p, uid: pod.UID, latest: pod.DeepCopy(), woken: make(chan struct{}, 1),
 		unwanted: make(chan struct{}), poll: firstPoll, resume: known(pod),
-		log: p.Log.With("pod", nameOf(pod), "uid", pod.UID),
+		log: p.Log.With("pod", nameOf(pod), "uid", pod.UID), times: Start{Taken: time.Now()},
 	}
 }
 
@@ -588,7 +591,9 @@ func (w *worker) start(
 	if err != nil {
 		return err
 	}
+	w.times = Start{Taken: w.times.Taken, Copying: time.Now()}
 	root, err := w.root(ctx, pod, image, point)
+	w.times.Copied = time.Now()
 	if errors.Is(err, errUnwanted) {
 		return err
 	}
@@ -658,7 +663,9 @@ func (w *worker) ask(ctx context.Context, pod *corev1.Pod, image *modelpb.Disk, 
 			return nil, errChanged
 		}
 	}
+	w.times.Creating = time.Now()
 	machine, err := w.p.Virtax.Machine.Create(ctx, request)
+	w.times.Created = time.Now()
 	if err != nil {
 		return nil, fmt.Errorf("the machine: %w", forkFailed{err})
 	}
@@ -804,9 +811,16 @@ func (w *worker) watch(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 			after, err = w.stop(ctx, pod, machine, w.kill.grace)
 			w.serves(&seen)
 		} else {
+			w.begun()
 			after, err = w.serve(ctx, pod, machine, &seen)
 		}
+		if seen.ready && w.times.Ready.IsZero() {
+			w.times.Ready = time.Now()
+		}
 		w.tell(seen)
+		if seen.ready && !w.kept {
+			w.wasReady(pod, forks(machine))
+		}
 		return after, err
 	case modelpb.Phase_PHASE_PAUSED: // for a move or a capture, for a moment
 		if len(pod.Status.ContainerStatuses) > 0 {

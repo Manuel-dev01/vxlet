@@ -74,6 +74,16 @@ func TestReadUp(t *testing.T) {
 	}
 }
 
+// The timeline has no key, so it must not be served to others.
+func TestReadUpDebugListen(t *testing.T) {
+	for at, good := range map[string]bool{"127.0.0.1:9464": true, "[::1]:1": true, "": true, "0.0.0.0:9464": false, ":9464": false, "10.0.0.1:9464": false, "localhost:9464": false} {
+		cfg, _, err := readUp([]string{"--debug-listen=" + at}, io.Discard)
+		if (err == nil) != good || good && cfg.Debug != at {
+			t.Errorf("--debug-listen=%s: %q, %v", at, cfg.Debug, err)
+		}
+	}
+}
+
 func TestListenAddress(t *testing.T) {
 	for _, c := range []struct{ at, want string }{
 		{"10.64.255.250", "10.64.255.250:10250"},
