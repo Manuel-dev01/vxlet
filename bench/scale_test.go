@@ -229,6 +229,12 @@ func TestScale(t *testing.T) {
 				want = []float64{0, 0.002, 0.003, 0.004, 0.005, 0.006}[i]
 			}
 			got := of[stages[i].figure]
+			if stages[i].figure == "stage.identify" && !w.fork {
+				if len(got) > 0 {
+					t.Errorf("replicas that started cold took on an identity in %v s", got)
+				}
+				continue
+			}
 			if len(got) != 6 || i > 0 && math.Abs(got[4]-want) > 1e-6 {
 				t.Errorf("%s: %v, want %v", stages[i].name, got, want)
 			}
@@ -236,7 +242,9 @@ func TestScale(t *testing.T) {
 		for i, whole := range of[figurePodReady] { // the stages leave nothing out
 			sum := 0.0
 			for _, s := range stages {
-				sum += of[s.figure][i]
+				if times := of[s.figure]; len(times) > 0 {
+					sum += times[i]
+				}
 			}
 			if math.Abs(sum-whole) > 1e-6 {
 				t.Errorf("the stages take %v s, and the replica took %v", sum, whole)

@@ -217,6 +217,9 @@ func (w *worker) identify(ctx context.Context, pod *corev1.Pod, machine *cluster
 			if err != nil {
 				return err
 			}
+			if digest := machine.GetLabels()[state.LabelImage]; digest != "" { // its name may stand for another by now
+				w.image = digest
+			}
 			objects, err := w.p.objects(pod.Namespace)
 			if err != nil {
 				return err
@@ -358,16 +361,29 @@ func (p *Provider) forgetStores(err error, stores map[string]string) {
 	}
 }
 
+// lentLook is how often to look whether a machine that is to stop is still being captured for a pod.
+const lentLook = 20 * time.Millisecond
+
 // release lets a capture of a machine that is to stop come to its end, in the background. It gives what is
 // closed then, and nil when there is nothing to wait for.
 func (w *worker) release(pod *corev1.Pod, machine *clusterpb.Placed) chan struct{} {
-	if w.p.Forks == nil || w.lent.Load() == 0 && (!w.scales(pod) || forks(machine)) {
+	if w.p.Forks == nil {
 		return nil
 	}
 	released := make(chan struct{})
 	go func() {
 		defer w.wake()
 		defer close(released)
+		w.p.Forks.Leaves(machine.GetId())
+		lent := w.lent.Load() > 0
+		for until := time.Now().Add(forkscale.ReleaseTime); w.lent.Load() > 0 && time.Now().Before(until); {
+			if !sleep(w.p.ctx, lentLook) {
+				return
+			}
+		}
+		if lent {
+			w.p.Forks.Captured() // the point may be younger than the last list of them
+		}
 		_ = w.p.Forks.Release(w.p.ctx, machine.GetId()) // only when this controller ends
 	}()
 	return released

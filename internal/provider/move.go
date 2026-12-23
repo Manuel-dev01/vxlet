@@ -1,9 +1,11 @@
 package provider
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
+	clusterapi "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/cluster"
 	machinepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/machine"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 )
@@ -57,9 +60,11 @@ func (p *Provider) Moves() []Move {
 type mover struct {
 	to   string        // what the pod asks for; empty when it asks for nothing
 	over chan struct{} // closed when it is
+	end  context.CancelCauseFunc
 	// These are set by then.
-	on       string // where the machine is, as was told; empty when it is not known
-	answered bool   // the request was taken out of the pod's annotations, or cannot be
+	on       string    // where the machine is, as was told; empty when it is not known
+	answered bool      // the request was taken out of the pod's annotations, or cannot be
+	began    time.Time // when the request had been seen
 }
 
 // moving sees to the moves of the pod's machine: the one that the pod's annotation asks for, and those that
@@ -70,7 +75,7 @@ func (w *worker) moving(pod *corev1.Pod, machine *clusterpb.Placed) {
 		case <-w.mover.over:
 			w.on = w.mover.on
 			if w.mover.answered {
-				w.answered, w.answeredAt = w.mover.to, time.Now()
+				w.answered, w.answeredAt, w.askedAt = w.mover.to, time.Now(), w.mover.began
 			}
 			w.mover = nil
 		default:
@@ -78,8 +83,12 @@ func (w *worker) moving(pod *corev1.Pod, machine *clusterpb.Placed) {
 		}
 	}
 	phase, on, to := machine.GetPhase(), machine.GetOn(), pod.Annotations[state.AnnotationMoveTo]
-	if to == w.answered && time.Since(w.answeredAt) < driftTime {
-		to = "" // that it was taken away is still on its way here
+	// Once the pod was seen without a request, one that it has is another, also when it is for the same worker.
+	if to != "" && to == w.answered && !w.unasked.After(w.askedAt) {
+		if left := driftTime - time.Since(w.answeredAt); left > 0 {
+			to = "" // that it was taken away is still on its way here
+			time.AfterFunc(left+time.Millisecond, w.wake)
+		}
 	}
 	if phase != modelpb.Phase_PHASE_RUNNING && phase != modelpb.Phase_PHASE_PAUSED || machine.GetWanted() == modelpb.Phase_PHASE_STOPPED {
 		w.on = "" // it can start again anywhere
@@ -95,15 +104,37 @@ func (w *worker) moving(pod *corev1.Pod, machine *clusterpb.Placed) {
 	default:
 		return
 	}
-	m := &mover{to: to, over: make(chan struct{})}
+	m := &mover{to: to, over: make(chan struct{}), began: time.Now()}
 	w.mover = m
+	var ctx context.Context
+	ctx, m.end = w.whileWanted(w.p.ctx, pod)
 	go func() {
 		defer w.wake()
 		defer close(m.over)
-		ctx, stop := w.whileWanted(w.p.ctx, pod)
-		defer stop(nil)
+		defer m.end(nil)
 		w.move(ctx, pod, machine, m)
 	}()
+}
+
+// unmovable answers the request on a pod that has ended.
+func (w *worker) unmovable(ctx context.Context, pod *corev1.Pod) {
+	if w.mover != nil {
+		w.mover.end(nil)
+		<-w.mover.over
+		w.mover = nil
+	}
+	to := pod.Annotations[state.AnnotationMoveTo]
+	if to == "" {
+		return
+	}
+	ctx, stop := w.whileWanted(ctx, pod)
+	defer stop(nil)
+	ctx, cancel := context.WithTimeout(ctx, agentTime)
+	defer cancel()
+	if now, err := w.p.Kube.CoreV1().Pods(pod.Namespace).Get(ctx, pod.Name, metav1.GetOptions{}); err == nil &&
+		now.UID == w.uid && now.Annotations[state.AnnotationMoveTo] == to && w.asked(ctx, pod, to) {
+		w.event(corev1.EventTypeWarning, state.ReasonMoveFailed, "%s", state.MoveFailedMessage(w.last.GetOn(), to, "the pod has ended"))
+	}
 }
 
 // move sees a machine to the worker that it is asked for on, or follows it to wherever it is going.
@@ -177,7 +208,7 @@ func (w *worker) follow(ctx context.Context, machine *clusterpb.Placed) (end Mov
 	var switched time.Time
 	for warned, wait := false, firstLook; ; wait = min(2*wait, moveLook) {
 		if end.HeldStill == nil {
-			if last := w.progress(ctx, id); last.HeldStill != nil {
+			if last := w.progress(ctx, id); last.HeldStill != nil && last.GetTo() == end.To {
 				held := time.Duration(last.GetHeldStill()) * time.Millisecond
 				end.HeldStill = &held
 			}
@@ -189,20 +220,25 @@ func (w *worker) follow(ctx context.Context, machine *clusterpb.Placed) (end Mov
 		case err != nil: // the control node may be back at the next look
 		case now.GetWanted() == modelpb.Phase_PHASE_STOPPED, now.GetWanted() == modelpb.Phase_PHASE_HIBERNATED:
 			return end, false
+		case now.Arriving != nil && now.GetArriving().GetFrom() != end.From, now.Moving != nil && now.GetOn() != end.From:
+			// It is on its way further already, and that is another move.
+			end.settle(cmp.Or(now.GetArriving().GetFrom(), now.GetOn()))
+			return end, true
 		case now.Arriving != nil:
+			end.settle(now.GetOn())
 			if switched.IsZero() {
 				switched = time.Now()
 			}
 			if time.Since(switched) > w.p.arriveTime && !warned {
 				warned = true
-				w.event(corev1.EventTypeWarning, state.ReasonMoveFailed, "The machine %s is between two workers: %s does not say that it runs there. "+
+				w.event(corev1.EventTypeWarning, state.ReasonMoveStuck, "The machine %s is between two workers: %s does not say that it runs there. "+
 					"If it does not come to it, bring it back with: vx machine back %s", id, now.GetOn(), id)
 			}
 		case now.Moving != nil:
-			end.To = now.GetMoving()
+			end.settle(now.GetMoving())
 		default:
 			if on := now.GetOn(); on != end.From {
-				end.To = on // or somebody took it further
+				end.settle(on) // or somebody took it further
 				return end, true
 			}
 			end.Failed, end.HeldStill = "the machine is on "+end.From+" again", nil
@@ -214,6 +250,14 @@ func (w *worker) follow(ctx context.Context, machine *clusterpb.Placed) (end Mov
 		if !sleep(ctx, wait) {
 			return end, false
 		}
+	}
+}
+
+// settle says where the machine goes. When that is not where it was thought to go, what was heard is of another
+// move, or of one of several.
+func (m *Move) settle(to string) {
+	if m.To != to {
+		m.To, m.HeldStill = to, nil
 	}
 }
 
@@ -240,17 +284,17 @@ func (w *worker) moved(pod *corev1.Pod, m Move) {
 	switch {
 	case m.Failed != "":
 		w.log.Warn("the machine was not moved", "from", m.From, "to", m.To, "why", m.Failed)
-		w.event(corev1.EventTypeWarning, state.ReasonMoveFailed, "Not moved from %s to %s: %s", m.From, m.To, m.Failed)
+		w.event(corev1.EventTypeWarning, state.ReasonMoveFailed, "%s", state.MoveFailedMessage(m.From, m.To, m.Failed))
 	case m.From == m.To:
-		w.event(corev1.EventTypeNormal, state.ReasonMoved, "It is on %s", m.To)
+		w.event(corev1.EventTypeNormal, state.ReasonMoved, "%s", state.MovedMessage(m.From, m.To, ""))
 		return // nothing that is worth to be remembered
 	default:
 		held := ""
 		if m.HeldStill != nil {
-			held = fmt.Sprintf(", held still %d ms", m.HeldStill.Milliseconds())
+			held = fmt.Sprintf("held still %d ms", m.HeldStill.Milliseconds())
 		}
 		w.log.Info("the machine moved", "from", m.From, "to", m.To, "held_still", m.HeldStill)
-		w.event(corev1.EventTypeNormal, state.ReasonMoved, "%s → %s%s", m.From, m.To, held)
+		w.event(corev1.EventTypeNormal, state.ReasonMoved, "%s", state.MovedMessage(m.From, m.To, held))
 	}
 	w.p.mu.Lock()
 	defer w.p.mu.Unlock()
@@ -292,11 +336,13 @@ func (w *worker) asked(ctx context.Context, pod *corev1.Pod, to string) bool {
 func (p *Provider) drains(node string, begins bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if end := p.draining[node]; end != nil {
+	end := p.draining[node]
+	switch {
+	case begins == (end != nil):
+		return
+	case !begins:
 		end()
 		delete(p.draining, node)
-	}
-	if !begins {
 		return
 	}
 	ctx, end := context.WithCancel(p.ctx)
@@ -321,6 +367,30 @@ func (p *Provider) drains(node string, begins bool) {
 			}
 		}
 	}()
+}
+
+// drained has the drains followed that are under way, and no others: the news of one can have been missed.
+func (p *Provider) drained(ctx context.Context) error {
+	nodes, err := p.Virtax.Cluster.Nodes(ctx, &clusterapi.NodesRequest{})
+	if err != nil {
+		return fmt.Errorf("look for the workers that are drained: %w", err)
+	}
+	under := map[string]bool{}
+	for _, member := range nodes.GetMembers() {
+		if worker := member.GetNode().GetWorker(); worker != nil && member.GetMembership() == clusterpb.Membership_MEMBERSHIP_DRAINING {
+			under[worker.GetName()] = true
+			p.drains(worker.GetName(), true)
+		}
+	}
+	p.mu.Lock()
+	followed := slices.Collect(maps.Keys(p.draining))
+	p.mu.Unlock()
+	for _, node := range followed {
+		if !under[node] {
+			p.drains(node, false)
+		}
+	}
+	return nil
 }
 
 func sleep(ctx context.Context, span time.Duration) bool {

@@ -9,7 +9,7 @@ GEN_GO_VERSION      := v1.36.12
 GEN_GO_GRPC_VERSION := v1.6.2
 STATICCHECK_VERSION := v0.8.2
 
-.PHONY: build test lint proto tools agent-image e2e bench
+.PHONY: build test lint proto tools agent-image e2e
 
 build:
 	mkdir -p bin
@@ -42,5 +42,8 @@ agent-image:
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags '$(LDFLAGS)' -o bin/agent-image/agent ./agent
 	podman build --platform linux/amd64 -f agent/Containerfile -t $(REGISTRY)/vxlet-agent:$(VERSION) bin/agent-image
 
-e2e bench:
-	@echo "$@ is not there yet"; exit 1
+# On a cluster where vxlet runs, with KUBECONFIG set. All of it runs, and it fails when one part did.
+E2E ?= parity net relay guestbook forkscale storage move
+e2e: build
+	@export RUN=$$(date +%m%d-%H%M%S) PATH="$(CURDIR)/bin:$$PATH"; failed=; \
+	  for s in $(E2E); do echo "== $$s"; test/e2e/$$s.sh || failed="$$failed $$s"; done; test -z "$$failed" || { echo "failed:$$failed"; exit 1; }

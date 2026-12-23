@@ -337,7 +337,8 @@ func (c *Checker) agents(ctx context.Context, s *seen) (found []Violation) {
 func (c *Checker) stores(_ context.Context, s *seen) (found []Violation) {
 	held := map[string]bool{}
 	for _, point := range s.points {
-		if has := point.GetLabels(); has[state.LabelPodFork] == "" { // or it is the pod's that starts from it
+		has := point.GetLabels()
+		if held[has[state.LabelSourceUID]] = true; has[state.LabelPodFork] == "" { // or it is the pod's that starts from it
 			held[has[state.LabelPodUID]] = true
 		}
 	}

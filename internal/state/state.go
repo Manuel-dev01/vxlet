@@ -40,6 +40,9 @@ const (
 	// LabelPodFork is on a point that one pod starts from and no ReplicaSet: that pod's name. Its LabelPodUID is that
 	// pod's too, and its LabelPod is the name of the pod it was captured from.
 	LabelPodFork = "vxlet.dev/pod-fork"
+	// LabelSourceUID is on such a point too: the UID of the pod it was captured from, whose own secret store it refers
+	// to.
+	LabelSourceUID = "vxlet.dev/source-uid"
 	// LabelDepth is on such a point and on the machine made from it: how many forks lie between that and a machine
 	// that started cold.
 	LabelDepth = "vxlet.dev/depth"

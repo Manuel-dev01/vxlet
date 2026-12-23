@@ -13,8 +13,11 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
+	"github.com/Manuel-dev01/vxlet/internal/forkscale"
 	"github.com/Manuel-dev01/vxlet/internal/state"
+	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
+	diskpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/disk"
 	machinepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/machine"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 	"github.com/Manuel-dev01/vxlet/virtax-go/testing/fakecontrol"
@@ -241,5 +244,137 @@ func TestPodForkAnswersThatAreLost(t *testing.T) {
 				t.Errorf("%d machines, %d disks", m, d)
 			}
 		})
+	}
+}
+
+// The source is deleted once its memory is in the pool, and the fork has to wait for room.
+func TestSourceDeletedBeforeForkIsMade(t *testing.T) {
+	r := newRig(t)
+	source, fork := podOf("web"), forkPodOf("copy", "web")
+	r.create(source)
+	r.ready(source)
+	r.create(fork)
+	r.until("it is captured", func() bool { return len(r.points()) == 1 })
+	r.cluster.FailNext("Machine.Create", &client.Failure{Class: client.Exhausted, Message: "no worker has room", Detail: &modelpb.NoRoom{}}, 3)
+	r.cluster.AdvancePoint(r.points()[0].GetId())
+	r.until("the fork waits for room", func() bool { return len(r.cluster.Calls("Machine.Create")) >= 2 })
+	r.remove(source)
+	r.until("the source is gone", func() bool { return len(r.machines()) == 0 })
+	time.Sleep(3 * time.Second)
+	if waits(r.status(fork)) != "" {
+		t.Fatalf("the fork waits: %+v", r.container(fork).State.Waiting)
+	}
+}
+
+// The source is deleted while the cluster is asked for its capture.
+func TestSourceDeletedDuringCapture(t *testing.T) {
+	r := newRig(t)
+	source, fork := podOf("web"), forkPodOf("copy", "web")
+	r.create(source)
+	r.ready(source)
+	time.Sleep(1200 * time.Millisecond)
+	r.cluster.Latency("Machine.Capture", 700*time.Millisecond)
+	r.create(fork)
+	r.until("the capture is asked for", func() bool { return len(r.cluster.Calls("Machine.Capture")) == 1 })
+	r.remove(source)
+	time.Sleep(300 * time.Millisecond)
+	if n := len(r.cluster.Calls("Machine.Stop")); n > 0 {
+		t.Errorf("the source was asked to stop while it was being captured")
+	}
+	time.Sleep(700 * time.Millisecond)
+	if all := r.points(); len(all) != 1 || all[0].Failed != nil {
+		t.Errorf("the points are %v", all)
+	}
+}
+
+// The controller starts anew while the point is written, and then the source is deleted.
+func TestSourceDeletedAfterRestart(t *testing.T) {
+	r := newRig(t)
+	source, fork := podOf("web"), forkPodOf("copy", "web")
+	r.create(source)
+	r.ready(source)
+	r.create(fork)
+	r.until("it is captured", func() bool { return len(r.points()) == 1 })
+	r.restart()
+	for _, name := range []string{"web", "copy"} {
+		pod, err := r.kube.CoreV1().Pods("default").Get(t.Context(), name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = r.CreatePod(t.Context(), pod)
+	}
+	time.Sleep(300 * time.Millisecond)
+	r.remove(source)
+	time.Sleep(500 * time.Millisecond)
+	if all := r.points(); len(all) != 1 || all[0].Failed != nil || len(r.machines()) != 1 {
+		t.Errorf("the source did not wait for its point: %d machines, points %v", len(r.machines()), all)
+	}
+}
+
+// One pod is forked again and again. Each capture adds a layer to its memory.
+func TestCapturesOfOneSource(t *testing.T) {
+	r := newRig(t, fakecontrol.PointsReadyAtOnce())
+	source := podOf("web")
+	r.create(source)
+	r.ready(source)
+	for i := range 8 {
+		fork := forkPodOf(strings.Repeat("x", i+4), "web")
+		r.create(fork)
+		r.ready(fork)
+		r.from(fork.Name, "web")
+		r.remove(fork)
+	}
+	more := forkPodOf(strings.Repeat("x", 12), "web")
+	r.create(more)
+	r.until("one more is refused", func() bool { return waits(r.status(more)) == reasonCreateFailed })
+	if message := r.container(more).State.Waiting.Message; !strings.Contains(message, "as often as a machine can be") {
+		t.Errorf("it waits with %q", message)
+	}
+	if n := len(r.cluster.Calls("Machine.Capture")); n != 8 || r.machineOf(source).GetLabels()[forkscale.LabelCaptures] != "8" {
+		t.Errorf("one machine was captured %d times; its labels: %v", n, r.machineOf(source).GetLabels())
+	}
+}
+
+// A fork can be forked, but not for ever: each adds a layer.
+func TestPodForkOfForks(t *testing.T) {
+	r := newRig(t, fakecontrol.PointsReadyAtOnce())
+	first := podOf("web")
+	r.create(first)
+	r.ready(first)
+	source := "web"
+	for i := range mostDepth {
+		fork := forkPodOf(strings.Repeat("y", i+4), source)
+		r.create(fork)
+		r.ready(fork)
+		r.from(fork.Name, source)
+		source = fork.Name
+		if got := depth(r.machineOf(fork)); got != i+1 {
+			t.Fatalf("depth %d, want %d", got, i+1)
+		}
+	}
+	more := forkPodOf(strings.Repeat("y", 14), source)
+	r.create(more)
+	r.until("one more is refused", func() bool { return waits(r.status(more)) == reasonCreateFailed })
+	if message := r.container(more).State.Waiting.Message; !strings.Contains(message, "a fork of a fork, 8 times over") {
+		t.Errorf("it waits with %q", message)
+	}
+}
+
+// The fork runs what its source runs, also when the image's name stands for another by now.
+func TestPodForkKeepsImage(t *testing.T) {
+	r := newRig(t, fakecontrol.PointsReadyAtOnce())
+	source, fork := podOf("web"), forkPodOf("copy", "web")
+	r.create(source)
+	r.ready(source)
+	was := r.container(source).ImageID
+	if _, err := r.api.Disk.Update(t.Context(), &diskpb.UpdateRequest{Disk: r.image.GetId(), Described: &modelpb.Described{
+		Labels: &modelpb.Labels{Labels: state.Labels(r.image.GetLabels()).With(state.LabelImageDigest, "sha256:ffff")}}}); err != nil {
+		t.Fatal(err)
+	}
+	r.image.Labels = state.Labels(r.image.GetLabels()).With(state.LabelImageDigest, "sha256:ffff")
+	r.create(fork)
+	r.ready(fork)
+	if is := r.container(fork).ImageID; is != was || was == "" {
+		t.Errorf("the fork has the image %q, and its source %q", is, was)
 	}
 }

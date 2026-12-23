@@ -39,8 +39,8 @@ const (
 	pointTries = 3
 	// leaseTime is how long a point stays for a pod that was given it and says nothing more.
 	leaseTime = 2 * time.Minute
-	// releaseTime is how long a machine that is to stop waits for its point.
-	releaseTime = 30 * time.Second
+	// ReleaseTime is how long a machine that is to stop waits for its point.
+	ReleaseTime = 30 * time.Second
 	// turnTime is how long a pod lets an older one go first that has not asked yet.
 	turnTime = 2 * time.Second
 	// lagTime is how far behind the API server a lister may be.
@@ -540,6 +540,18 @@ func (s *Scaler) label(id string) error {
 	return err
 }
 
+// Leaves says that a machine is about to be released, so that no capture of it begins from now on.
+func (s *Scaler) Leaves(machine string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, there := s.leaving[machine]; !there {
+		s.leaving[machine] = time.Now()
+	}
+}
+
+// Captured is to be called when somebody else has captured a machine.
+func (s *Scaler) Captured() { s.points.forget() }
+
 // Release is to be called before a machine is stopped, hibernated or removed. It returns once no capture
 // needs the machine any more, and at the latest 30 seconds after it was first called for it; the capture is
 // then lost. An error is ctx's: without one the machine may go.
@@ -555,7 +567,7 @@ func (s *Scaler) Release(ctx context.Context, machine string) error {
 		under.cancel()
 	}
 	s.mu.Unlock()
-	bounded, cancel := context.WithDeadline(ctx, first.Add(releaseTime))
+	bounded, cancel := context.WithDeadline(ctx, first.Add(ReleaseTime))
 	defer cancel()
 	if under != nil {
 		select {
@@ -632,8 +644,9 @@ func (s *Scaler) Holds(ctx context.Context, pod types.UID) (bool, error) {
 		return false, fmt.Errorf("look for the points of a pod: %w", err)
 	}
 	for _, point := range points {
-		// A point that one pod starts from has the UID of that pod, and nothing of its.
-		if has := point.GetLabels(); has[state.LabelPodUID] == string(pod) && has[state.LabelPodFork] == "" {
+		// A point that one pod starts from has the UID of that pod, and refers to what its source had.
+		has := point.GetLabels()
+		if has[state.LabelSourceUID] == string(pod) || has[state.LabelPodUID] == string(pod) && has[state.LabelPodFork] == "" {
 			return true, nil
 		}
 	}
