@@ -31,8 +31,8 @@ func (w *world) restarts() (n int32) {
 func TestAgentRestarts(t *testing.T) {
 	w := newWorld(t)
 	w.start()
-	w.deploy("api", 1)
 	w.service("api")
+	w.deploy("api", 1)
 	w.converges()
 	w.scale("api", 2)
 	w.converges()
@@ -54,7 +54,7 @@ func TestAgentRestarts(t *testing.T) {
 func TestControlPlaneAway(t *testing.T) {
 	w := newWorld(t)
 	w.start()
-	w.service("api") // before the pods: a later one gives them other variables, and with that needs another point
+	w.service("api")
 	w.deploy("api", 1)
 	w.pod("gone")
 	w.ready("gone")

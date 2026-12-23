@@ -196,8 +196,8 @@ var crashes = []crash{
 	// Each of the five agents gets the table when vxlet starts, and then again when the endpoint is there. It dies
 	// after two of them have that one.
 	{at: "table.mid-push:7", first: func(w *world) {
-		w.deploy("api", 5)
 		w.service("api")
+		w.deploy("api", 5)
 		w.converges()
 	}, drive: func(w *world) {
 		if err := w.checker.Hold(w.Context(), convergeTime); err != nil {
@@ -254,14 +254,22 @@ func TestCrashesAreAll(t *testing.T) {
 }
 
 // service makes a Service of the pods with the label app, with no endpoint: nothing here plays the controller of
-// EndpointSlices.
+// EndpointSlices. Make it before the pods. Its variables go into every pod that starts later, so the ready-point of a
+// ReplicaSet that is there does not do any more, and the next controller keeps it beside the new one for two minutes.
 func (w *world) service(name string) {
 	w.Helper()
+	var before uint64
+	if w.vxlet != nil {
+		before = w.vxlet.table.Load()
+	}
 	if _, err := w.kube.CoreV1().Services(w.namespace).Create(w.Context(), &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec:       corev1.ServiceSpec{Selector: map[string]string{"app": name}, Ports: []corev1.ServicePort{{Port: 80}}},
 	}, metav1.CreateOptions{}); err != nil {
 		w.Fatal(err)
+	}
+	if w.vxlet != nil {
+		w.until("vxlet knows of the Service "+name, func() bool { return w.vxlet.table.Load() > before })
 	}
 }
 

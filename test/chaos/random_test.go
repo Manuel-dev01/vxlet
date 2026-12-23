@@ -31,9 +31,9 @@ func TestRandomKills(t *testing.T) {
 	w.fake.Latency("Machine.Create", 50*time.Millisecond)
 	w.fake.Latency("Disk.Copy", 20*time.Millisecond)
 
+	w.service("api")
 	w.deploy("api", 1)
 	w.deploy("web", 0)
-	w.service("api")
 	pods, made := []string{}, 0
 	act := func() string {
 		switch pick := random.IntN(10); {
