@@ -386,6 +386,29 @@ func TestServiceLinks(t *testing.T) {
 	}
 }
 
+// virtax gives a machine the image's arguments when it is given none, and Kubernetes drops them with a command.
+func TestTheImagesArgumentsAreNotAdded(t *testing.T) {
+	for _, c := range []struct {
+		command, args, imageArgs []string
+		want                     []string // the command and then the arguments
+	}{
+		{[]string{"sleep", "300"}, nil, []string{"sh"}, []string{"sleep", "|", "300"}},
+		{[]string{"/app"}, nil, []string{"serve"}, []string{agentPath, "|", "exec", "--", "/app"}},
+		{[]string{"/app"}, nil, nil, []string{"/app", "|"}},
+		{[]string{"/app", "-v"}, []string{"x"}, []string{"serve"}, []string{"/app", "-v", "|", "x"}},
+		{nil, nil, []string{"serve"}, []string{"/entry", "|", "serve"}},
+	} {
+		in := input(func(_ *corev1.Pod, container *corev1.Container) {
+			container.Command, container.Args = c.command, c.args
+		})
+		in.Image = &modelpb.ImageSays{Command: []string{"/entry"}, Args: c.imageArgs}
+		run := inside(mustPlan(t, in)).GetRun()
+		if got := append(append(slices.Clone(run.GetCommand()), "|"), run.GetArgs()...); !slices.Equal(got, c.want) {
+			t.Errorf("command %q args %q, image %q: got %q, want %q", c.command, c.args, c.imageArgs, got, c.want)
+		}
+	}
+}
+
 func TestSecretInTheCommandIsWarnedOf(t *testing.T) {
 	plan := mustPlan(t, input(func(_ *corev1.Pod, c *corev1.Container) {
 		c.EnvFrom = []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "db"}}}}

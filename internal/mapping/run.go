@@ -24,6 +24,23 @@ func ResolveCommand(container *corev1.Container, image *modelpb.ImageSays, vars 
 	return command, args
 }
 
+// agentPath is where the worker puts the agent in a pod's machine.
+const agentPath = "/virtax/services/vxlet-agent/agent"
+
+// withoutImageArgs says the same command so that virtax does not add the image's arguments to it. It does so
+// whenever a machine is given none, also when it is given a command: "sleep 300" from an image that says "sh" would
+// run "sleep 300 sh". The command's own words after the first go as arguments, and a command of one word is run by
+// the agent's shim, whose arguments they are then.
+func withoutImageArgs(command, args []string, image *modelpb.ImageSays) (_, _ []string) {
+	if len(args) > 0 || len(command) == 0 || len(image.GetArgs()) == 0 {
+		return command, args
+	}
+	if len(command) > 1 {
+		return command[:1], command[1:]
+	}
+	return []string{agentPath}, []string{"exec", "--", command[0]}
+}
+
 func expandAll(texts []string, vars func(string) (string, bool)) []string {
 	expanded := make([]string, len(texts))
 	for i, text := range texts {
@@ -96,6 +113,7 @@ func (b *builder) run() (*modelpb.Run, error) {
 		b.plan.Warnings = append(b.plan.Warnings, "the command names the secret variable "+name+
 			", so its value is part of the machine's command, which virtax shows")
 	}
+	command, args = withoutImageArgs(command, args, b.in.Image)
 	run := &modelpb.Run{
 		Command:    command,
 		Args:       args,
