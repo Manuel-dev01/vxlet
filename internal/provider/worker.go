@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -75,6 +76,7 @@ type worker struct {
 	forked   bool           // what runs in it came out of the memory of another pod's
 	failed   *inside.Failed // what the prober says of a container that has to be killed
 	backsOff bool           // a step failed, and the next one waits
+	lent     atomic.Int32   // how many captures need the machine that other pods are to start from
 
 	// The rest is for the worker's own goroutine.
 	last    *clusterpb.Placed // the machine as last seen
@@ -82,11 +84,21 @@ type worker struct {
 	renewAt time.Time
 	poll    time.Duration
 	waits   *Waiting  // what the pod waits for that has no machine yet
+	said    string    // why it cannot be as it is asked for, as an event told last
 	making  *made     // what its machine was made with, until a fork has it all
 	forming time.Time // since when a fork runs without an identity of its own
 	doomed  *doomed   // a fork that failed and is to be removed
 	tried   bool      // a disk was made for the pod, or may have been
 	parted  bool      // the others of its ReplicaSet know that it is no first replica
+	marked  bool      // the pod says which one it was forked from, and its point is gone
+
+	times Start // when each step of the pod's start was over
+	kept  bool  // they were kept, once it was ready
+
+	on         string    // the worker that the machine was last seen on, as was told
+	mover      *mover    // the move that is under way
+	answered   string    // the last request for a move that was taken out of the annotations, and
+	answeredAt time.Time // when
 
 	// The run of the container, as far as this controller knows it.
 	boot      string         // the guest's boot, and
@@ -110,7 +122,7 @@ func newWorker(p *Provider, pod *corev1.Pod) *worker {
 	return &worker{
 		p: p, uid: pod.UID, latest: pod.DeepCopy(), woken: make(chan struct{}, 1),
 		unwanted: make(chan struct{}), poll: firstPoll, resume: known(pod),
-		log: p.Log.With("pod", nameOf(pod), "uid", pod.UID),
+		log: p.Log.With("pod", nameOf(pod), "uid", pod.UID), times: Start{Taken: time.Now()},
 	}
 }
 
@@ -180,7 +192,8 @@ func (w *worker) drifted() bool {
 // seen is for a pod that changed in Kubernetes.
 func (w *worker) seen(pod *corev1.Pod) {
 	w.mu.Lock()
-	news := !equality.Semantic.DeepEqual(conditions(pod.Status, false), conditions(w.latest.Status, false))
+	news := !equality.Semantic.DeepEqual(conditions(pod.Status, false), conditions(w.latest.Status, false)) ||
+		pod.Annotations[state.AnnotationMoveTo] != w.latest.Annotations[state.AnnotationMoveTo]
 	differs := !sameStatus(pod.Status, w.latest.Status)
 	w.mu.Unlock()
 	if news {
@@ -419,6 +432,7 @@ func (w *worker) live(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 		if err != nil {
 			w.waits = nil
 			w.tell(sight{waiting: waitingFor(err)})
+			w.refused(err)
 			return 0, err
 		}
 		w.tell(sight{waiting: w.waits})
@@ -429,7 +443,11 @@ func (w *worker) live(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 			return after, err
 		}
 	}
-	return w.watch(ctx, pod, machine)
+	after, err := w.watch(ctx, pod, machine)
+	if err == nil {
+		err = w.settled(ctx, pod, machine)
+	}
+	return after, err
 }
 
 // hadMachine says whether the pod's status names a machine.
@@ -449,6 +467,15 @@ func waitingFor(err error) *Waiting {
 		return &Waiting{Reason: reasonCreating, Message: err.Error()}
 	}
 	return &Waiting{Reason: reasonCreateFailed, Message: err.Error()}
+}
+
+// refused has an event tell why the pod cannot be as it is asked for. A pod that waits is looked at again and again,
+// and is told of the same only once.
+func (w *worker) refused(err error) {
+	if why, ok := errors.AsType[*mapping.Error](err); ok && why.Event != "" && why.Message != w.said {
+		w.said = why.Message
+		w.event(corev1.EventTypeWarning, why.Event, "%s", why.Message)
+	}
 }
 
 // find is the pod's machine, or nil when there is none. When a create was tried again although it had
@@ -519,6 +546,9 @@ func (w *worker) create(ctx context.Context, pod *corev1.Pod) (time.Duration, er
 	if err := mapping.Supported(pod); err != nil {
 		return 0, err // before an image is fetched for nothing
 	}
+	if forksPod(pod) {
+		return 0, w.createFork(ctx, pod)
+	}
 	image, err := w.fetch(ctx, pod)
 	if err != nil {
 		return 0, err
@@ -574,7 +604,9 @@ func (w *worker) start(
 	if err != nil {
 		return err
 	}
+	w.times = Start{Taken: w.times.Taken, Copying: time.Now()}
 	root, err := w.root(ctx, pod, image, point)
+	w.times.Copied = time.Now()
 	if errors.Is(err, errUnwanted) {
 		return err
 	}
@@ -606,6 +638,9 @@ func (w *worker) start(
 	}
 	for _, warning := range making.plan.Warnings {
 		w.log.Warn("not as on another node", "warning", warning)
+	}
+	for _, skipped := range making.plan.Skipped {
+		w.event(corev1.EventTypeWarning, skipped.Event, "%s", skipped.Message)
 	}
 	w.log.Info("made the machine", "machine", machine.GetId(), "point", point.GetId())
 	if point != nil {
@@ -646,7 +681,9 @@ func (w *worker) ask(ctx context.Context, pod *corev1.Pod, image *modelpb.Disk, 
 			return nil, errChanged
 		}
 	}
+	w.times.Creating = time.Now()
 	machine, err := w.p.Virtax.Machine.Create(ctx, request)
+	w.times.Created = time.Now()
 	if err != nil {
 		return nil, fmt.Errorf("the machine: %w", forkFailed{err})
 	}
@@ -777,6 +814,7 @@ func (w *worker) root(ctx context.Context, pod *corev1.Pod, image *modelpb.Disk,
 
 // watch sees to a machine that is there.
 func (w *worker) watch(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed) (time.Duration, error) {
+	w.moving(pod, machine)
 	seen := sight{machine: machine}
 	if stopped := modelpb.Phase_PHASE_STOPPED; machine.GetPhase() == stopped && machine.GetWanted() == stopped {
 		w.down = true
@@ -792,9 +830,16 @@ func (w *worker) watch(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 			after, err = w.stop(ctx, pod, machine, w.kill.grace)
 			w.serves(&seen)
 		} else {
+			w.begun()
 			after, err = w.serve(ctx, pod, machine, &seen)
 		}
+		if seen.ready && w.times.Ready.IsZero() {
+			w.times.Ready = time.Now()
+		}
 		w.tell(seen)
+		if seen.ready && !w.kept {
+			w.wasReady(pod, forks(machine))
+		}
 		return after, err
 	case modelpb.Phase_PHASE_PAUSED: // for a move or a capture, for a moment
 		if len(pod.Status.ContainerStatuses) > 0 {
@@ -994,6 +1039,11 @@ func (w *worker) clear(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 		w.log.Info("removed the machine", "machine", machine.GetId())
 		w.p.freed(pod)
 		return 0, nil // look again: with the answer lost there could be another
+	}
+	if forksPod(pod) || len(pod.Spec.Containers) == 0 { // or it is not known
+		if err := w.p.removePoints(ctx, w.uid); err != nil {
+			return 0, err
+		}
 	}
 	if err := w.p.leftovers(ctx, w.uid); err != nil {
 		return 0, err

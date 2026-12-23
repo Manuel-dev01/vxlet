@@ -60,16 +60,24 @@ func (b *builder) envFrom(from corev1.EnvFromSource) error {
 	switch {
 	case from.ConfigMapRef != nil:
 		configMap, err := b.configMap(from.ConfigMapRef.Name, from.ConfigMapRef.Optional)
-		if err != nil || configMap == nil {
+		if err != nil {
 			return err
+		}
+		if configMap == nil {
+			b.skip(eventNoConfigMap, "the optional configmap %q was not found, and gives no variables", from.ConfigMapRef.Name)
+			return nil
 		}
 		for key, value := range configMap.Data {
 			b.vars[from.Prefix+key] = variable{text: value}
 		}
 	case from.SecretRef != nil:
 		secret, err := b.secret(from.SecretRef.Name, from.SecretRef.Optional)
-		if err != nil || secret == nil {
+		if err != nil {
 			return err
+		}
+		if secret == nil {
+			b.skip(eventNoSecret, "the optional secret %q was not found, and gives no variables", from.SecretRef.Name)
+			return nil
 		}
 		store := b.secretStore(secret)
 		for key, value := range secret.Data {
@@ -98,29 +106,39 @@ func (b *builder) env(env corev1.EnvVar) error {
 	case source.ConfigMapKeyRef != nil:
 		ref := source.ConfigMapKeyRef
 		configMap, err := b.configMap(ref.Name, ref.Optional)
-		if err != nil || configMap == nil {
+		if err != nil {
 			return err
+		}
+		if configMap == nil {
+			b.skip(eventNoConfigMap, "the optional variable %s is left out: configmap %q not found", env.Name, ref.Name)
+			return nil
 		}
 		value, there := configMap.Data[ref.Key]
 		if !there {
 			if isTrue(ref.Optional) {
+				b.skip(eventNoConfigMapKey, "the optional variable %s is left out: configmap %q has no key %s", env.Name, ref.Name, ref.Key)
 				return nil
 			}
-			return missing("couldn't find key %s in ConfigMap %s/%s", ref.Key, b.pod.Namespace, ref.Name)
+			return missing(mandatory+eventNoConfigMapKey, "couldn't find key %s in ConfigMap %s/%s", ref.Key, b.pod.Namespace, ref.Name)
 		}
 		b.vars[env.Name] = variable{text: value}
 	case source.SecretKeyRef != nil:
 		ref := source.SecretKeyRef
 		secret, err := b.secret(ref.Name, ref.Optional)
-		if err != nil || secret == nil {
+		if err != nil {
 			return err
+		}
+		if secret == nil {
+			b.skip(eventNoSecret, "the optional variable %s is left out: secret %q not found", env.Name, ref.Name)
+			return nil
 		}
 		value, there := secret.Data[ref.Key]
 		if !there {
 			if isTrue(ref.Optional) {
+				b.skip(eventNoSecretKey, "the optional variable %s is left out: secret %q has no key %s", env.Name, ref.Name, ref.Key)
 				return nil
 			}
-			return missing("couldn't find key %s in Secret %s/%s", ref.Key, b.pod.Namespace, ref.Name)
+			return missing(mandatory+eventNoSecretKey, "couldn't find key %s in Secret %s/%s", ref.Key, b.pod.Namespace, ref.Name)
 		}
 		b.vars[env.Name] = variable{string(value), &modelpb.SecretRef{Store: b.secretStore(secret), Name: ref.Key}}
 	case source.FieldRef != nil:
@@ -141,6 +159,10 @@ func (b *builder) env(env corev1.EnvVar) error {
 	return nil
 }
 
+func (b *builder) skip(event, format string, args ...any) {
+	b.plan.Skipped = append(b.plan.Skipped, Skipped{optional + event, fmt.Sprintf(format, args...)})
+}
+
 // configMap finds a ConfigMap. An optional one that is not there is nil without an error.
 func (b *builder) configMap(name string, optional *bool) (*corev1.ConfigMap, error) {
 	if configMap := b.in.Objects.ConfigMaps[name]; configMap != nil {
@@ -149,7 +171,7 @@ func (b *builder) configMap(name string, optional *bool) (*corev1.ConfigMap, err
 	if isTrue(optional) {
 		return nil, nil
 	}
-	return nil, missing("configmap %q not found", name)
+	return nil, missing(mandatory+eventNoConfigMap, "configmap %q not found", name)
 }
 
 func (b *builder) secret(name string, optional *bool) (*corev1.Secret, error) {
@@ -159,7 +181,7 @@ func (b *builder) secret(name string, optional *bool) (*corev1.Secret, error) {
 	if isTrue(optional) {
 		return nil, nil
 	}
-	return nil, missing("secret %q not found", name)
+	return nil, missing(mandatory+eventNoSecret, "secret %q not found", name)
 }
 
 func isTrue(b *bool) bool { return b != nil && *b }

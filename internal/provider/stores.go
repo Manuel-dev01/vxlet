@@ -269,6 +269,14 @@ func (p *Provider) owners(ctx context.Context) (owners map[types.UID]types.Names
 	for _, disk := range disks.GetDisks() {
 		note(disk.GetLabels())
 	}
+	points, err := p.podPoints(ctx, state.ForCluster(p.Cluster.Name, state.RoleReadyPoint))
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, point := range points {
+		has := point.GetLabels()
+		note(state.Labels(has).With(state.LabelPod, has[state.LabelPodFork]))
+	}
 	list, err := p.Virtax.Secret.ListStores(ctx, &secretpb.ListStoresRequest{Matching: matching(state.RoleSecret)})
 	if err != nil {
 		return nil, nil, err

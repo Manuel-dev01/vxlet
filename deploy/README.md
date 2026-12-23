@@ -83,4 +83,21 @@ For PersistentVolumeClaims and snapshots, go on with [csi/README.md](csi/README.
 
 To have a Deployment scale by fork, put the annotation `vxlet.dev/scale: fork` on its pod template (`spec.template.metadata.annotations`). The first replica starts from the image, and the others from its memory. `kubectl describe pod` says which pod a replica was forked from, and the ReplicaSet's events say why when its pods cannot be forked.
 
+**7. The kubectl plugin,** on any computer with Go and a kubeconfig of the cluster:
+
+```bash
+mkdir -p ~/.local/bin && go build -o ~/.local/bin/kubectl-vxlet ./cmd/kubectl-vxlet
+kubectl vxlet help                        # kubectl finds it when ~/.local/bin is on the PATH
+```
+
+`make build` makes it too, as `bin/kubectl-vxlet`, and gives it the version. It talks to the Kubernetes API with the rights of its user, and needs no virtax key. The kubeconfig of `k3s-up.sh` may do everything. A user with fewer rights needs these:
+
+| Command | In the pod's namespace | In `vxlet-system` |
+|---|---|---|
+| `points`, `status` | | `get` the ConfigMap `vxlet-status` |
+| `move` | `get` and `patch` pods, `list` events | `get` the ConfigMap `vxlet-status`; without it the move is still made, with a warning |
+| `fork` | `get` and `create` pods; `list` services, replicationcontrollers, replicasets, statefulsets, daemonsets, jobs and poddisruptionbudgets | |
+
+`fork` reads those lists to leave out of the new pod every label that one of them selects on. It makes no pod when one of the lists cannot be read.
+
 `deploy/k3s-down.sh` removes the k3s port, machine and disks, and `--keep-data` leaves the data disk. The API on port 7400 is plaintext with a bearer key: close it to the outside in the provider's firewall.

@@ -26,6 +26,7 @@ type machine struct {
 	hostname  string // as init set it at the last start
 	from      *point // what it starts from at its first start, when that is a point
 	captures  []*point
+	move      *move // the last one
 	ending    *end
 
 	guests map[string]*guest // what its memory holds, so nil when it is stopped
@@ -77,6 +78,7 @@ func (c *Control) kick(m *machine) {
 		defer c.mu.Unlock()
 		for c.step(m) {
 			c.touch()
+			c.drain()
 		}
 		m.busy = false
 		c.touch()
@@ -86,6 +88,7 @@ func (c *Control) kick(m *machine) {
 // kickAll is for a change that a machine may have waited for: more room, a worker that is back, or a
 // point's memory.
 func (c *Control) kickAll() {
+	c.drain()
 	for _, m := range c.machines.all() {
 		c.kick(m)
 	}
@@ -111,15 +114,13 @@ func (c *Control) step(m *machine) bool {
 	case m.Phase == m.Wanted:
 		switch m.Phase {
 		case modelpb.Phase_PHASE_RUNNING:
-			if m.Moving != nil {
-				c.moved(m)
-				return true
+			if m.move.goesOn() {
+				return c.moves(m)
 			}
 			return c.syncServices(m)
 		case modelpb.Phase_PHASE_PAUSED:
-			if m.Moving != nil {
-				c.moved(m)
-				return true
+			if m.move.goesOn() {
+				return c.moves(m)
 			}
 		default:
 			if m.On != nil { // its start was called back
@@ -149,7 +150,7 @@ func (c *Control) setPhase(m *machine, to modelpb.Phase) {
 
 // leave takes a machine off its worker, whose room others may wait for.
 func (c *Control) leave(m *machine) {
-	m.On, m.Moving, m.Waiting, m.Gently = nil, nil, nil, nil
+	m.On, m.Moving, m.Arriving, m.Waiting, m.Gently = nil, nil, nil, nil, nil
 	c.kickAll()
 }
 
@@ -245,13 +246,6 @@ func (c *Control) hibernate(m *machine) {
 	c.failPoints(m, "its machine hibernated before all of it was in the pool")
 	c.setPhase(m, modelpb.Phase_PHASE_HIBERNATED)
 	c.leave(m)
-}
-
-func (c *Control) moved(m *machine) {
-	from, to := m.GetOn(), m.GetMoving()
-	m.On, m.Moving, m.HeldStillAtMost = m.Moving, nil, nil
-	c.happen(&clusterapi.Event{What: &clusterapi.Event_MachineMoved{MachineMoved: &clusterapi.MachineMoved{Machine: m.Id, From: from, To: to}}})
-	c.kickAll()
 }
 
 func (c *Control) commandEnded(m *machine) {

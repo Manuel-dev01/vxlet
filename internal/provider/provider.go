@@ -87,13 +87,16 @@ type Provider struct {
 	look     chan struct{} // has room for one: everything is to be looked at
 	// The kubelet's own, and shorter in tests.
 	crashFirst, crashMost time.Duration
-	formTime              time.Duration // formTime, and shorter in tests
+	formTime, arriveTime  time.Duration // the constants, and shorter in tests
 
 	mu       sync.Mutex
 	pods     map[types.UID]*worker
 	names    map[types.NamespacedName]types.UID // the newest pod of each name
 	machines map[string]*worker                 // by virtax's id
 	notify   func(*corev1.Pod)
+	moves    []Move                        // the last that are over
+	starts   []Start                       // the last that came to be ready
+	draining map[string]context.CancelFunc // by worker: ends the looks at its machines
 }
 
 // New makes a Provider, whose workers end with ctx. It does nothing until Run is called or it gets a pod.
@@ -103,8 +106,8 @@ func New(ctx context.Context, config Config) *Provider {
 	}
 	return &Provider{
 		Config: config, ctx: ctx, began: time.Now(), streams: inside.NewStreams(config.Virtax),
-		creating: make(chan struct{}, createsAtOnce), look: make(chan struct{}, 1), crashFirst: crashFirst, crashMost: crashMost, formTime: formTime,
-		pods: map[types.UID]*worker{}, names: map[types.NamespacedName]types.UID{}, machines: map[string]*worker{},
+		creating: make(chan struct{}, createsAtOnce), look: make(chan struct{}, 1), crashFirst: crashFirst, crashMost: crashMost, formTime: formTime, arriveTime: arriveTime,
+		pods: map[types.UID]*worker{}, names: map[types.NamespacedName]types.UID{}, machines: map[string]*worker{}, draining: map[string]context.CancelFunc{},
 	}
 }
 
@@ -161,6 +164,9 @@ func (p *Provider) event(event *clusterapi.Event) {
 		machine = what.MachineMoved.GetMachine()
 	case *clusterapi.Event_MachineCalledOff:
 		machine = what.MachineCalledOff.GetMachine()
+	case *clusterapi.Event_NodeMembership:
+		p.drains(what.NodeMembership.GetNode(), what.NodeMembership.GetTo() == clusterapi.NodeMembership_TO_DRAINING)
+		return
 	default:
 		return
 	}

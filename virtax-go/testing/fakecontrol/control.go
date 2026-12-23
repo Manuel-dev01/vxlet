@@ -85,6 +85,9 @@ type Control struct {
 	addresses map[string]uint32 // the last address given out, by network
 	images    map[string]image
 	exec      func(context.Context, Command) (Ran, error)
+	holdMoves MoveStep
+	moveSpan  time.Duration
+	offMoves  []string // why the next moves are called off
 
 	events    []*clusterapi.Event // the ring, oldest first
 	at        uint64              // the position of the newest event

@@ -67,6 +67,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		flags.IntVar(&b.runs, "runs", 3, "how `often`")
 		flags.IntVar(&b.work, "work", 20, "the `requests` each replica answers before its memory is read again")
 		flags.StringVar(&b.out, "out", "", "the `directory` for the samples; those of an earlier run in it stay")
+		flags.StringVar(&b.timeline, "timeline", "http://127.0.0.1:9464/debug/timeline", "the `address` where vxlet says how its pods came to be ready; empty to leave that out")
 		flags.DurationVar(&b.limit, "timeout", 20*time.Minute, "how long all replicas may take to be ready")
 	case "markercheck":
 	default:

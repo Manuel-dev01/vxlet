@@ -25,15 +25,15 @@ import (
 //
 // Until the last two are done, the machine has its source's token, name and files.
 
-// bootBlock is virtax's name for the disk a machine starts from.
-const bootBlock = "boot"
+// BootBlock is virtax's name for the disk a machine starts from.
+const BootBlock = "boot"
 
 // ForkDisk is the request for the root disk of a pod that starts from a point: a copy of the point's
 // frozen boot disk, which goes with the point's memory. The label tells it from a copy of the image, which
 // has the same name and is no disk for a fork.
 func ForkDisk(cluster string, pod *corev1.Pod, point *modelpb.Point) (*diskpb.CopyRequest, error) {
 	for _, disk := range point.GetDisks() {
-		if disk.GetName() != bootBlock {
+		if disk.GetName() != BootBlock {
 			continue
 		}
 		labels := state.ForPod(cluster, state.RolePod, state.Pod{
@@ -64,7 +64,7 @@ func (p *Plan) ForkRequest(point *modelpb.Point) (*machinepb.CreateRequest, erro
 		}
 	}
 	for _, device := range point.GetShape().GetDevices() {
-		if block := device.GetBlock(); block != nil && block.GetName() != bootBlock {
+		if block := device.GetBlock(); block != nil && block.GetName() != BootBlock {
 			return nil, fmt.Errorf("the point %s has the disk %s, and the pod has none for it", point.GetId(), block.GetName())
 		}
 	}
@@ -72,6 +72,9 @@ func (p *Plan) ForkRequest(point *modelpb.Point) (*machinepb.CreateRequest, erro
 		With(state.LabelForkedFrom, source).
 		With(state.LabelPoint, point.GetId()).
 		With(state.LabelInputsHash, point.GetLabels()[state.LabelInputsHash]) // what its memory was made with
+	if depth := point.GetLabels()[state.LabelDepth]; depth != "" {
+		labels = labels.With(state.LabelDepth, depth)
+	}
 	if err := labels.Validate(); err != nil {
 		return nil, badConfig("the machine's labels: %v", err)
 	}

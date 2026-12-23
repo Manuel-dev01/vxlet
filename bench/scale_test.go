@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +26,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 
+	"github.com/Manuel-dev01/vxlet/internal/provider"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
 	machinepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/machine"
@@ -45,6 +49,9 @@ type world struct {
 	worked map[string]int
 	broken string // a pod that has the host name of another
 	cold   string // a pod that started cold whatever was asked
+	// started is what vxlet says of the pods, but for unknown.
+	started []provider.Start
+	unknown string
 }
 
 func newWorld(t *testing.T, fork bool) *world {
@@ -74,6 +81,9 @@ func newWorld(t *testing.T, fork bool) *world {
 			return 1<<34 - uint64(len(w.pods))*each - uint64(len(w.worked))*10*mib, nil
 		},
 	}
+	server := httptest.NewServer(http.HandlerFunc(w.starts))
+	t.Cleanup(server.Close)
+	w.timeline = server.URL
 	kube.PrependReactor("*", "deployments", func(action clienttesting.Action) (bool, runtime.Object, error) {
 		if action.GetSubresource() != "scale" {
 			return false, nil, nil
@@ -131,7 +141,32 @@ func (w *world) want(n int) {
 		pod.Status.PodIP = fmt.Sprint("10.0.0.", w.next)
 		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
 		ready := pod.DeepCopy()
-		time.AfterFunc(time.Duration(i)*w.takes, func() { _ = w.tracker.Update(kind, ready, "default") })
+		began := time.Now()
+		time.AfterFunc(time.Duration(i)*w.takes, func() {
+			at := func(ms int) time.Time { return began.Add(time.Duration(ms) * time.Millisecond) }
+			start := provider.Start{
+				Pod: pod.Name, UID: string(pod.UID), Forked: w.fork, Taken: at(1), Copying: at(3), Copied: at(6), Creating: at(7), Created: at(8), Running: at(10),
+				Ready: at(21), Told: at(22),
+			}
+			if w.fork {
+				start.Identified = at(15)
+			}
+			w.mu.Lock()
+			w.started = append(w.started, start)
+			w.mu.Unlock()
+			_ = w.tracker.Update(kind, ready, "default")
+		})
+	}
+}
+
+// starts is vxlet's timeline.
+func (w *world) starts(to http.ResponseWriter, _ *http.Request) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, one := range w.started {
+		if one.Pod != w.unknown {
+			_ = json.NewEncoder(to).Encode(one)
+		}
 	}
 }
 
@@ -189,6 +224,28 @@ func TestScale(t *testing.T) {
 		if of[figureHostIdle][0] != each || of[figureHostWork][0] != each+10 || of[figureForked][1] != forks {
 			t.Errorf("samples %v", of)
 		}
+		for i, want := range []float64{0, 0.002, 0.003, 0.004, 0, 0.011} {
+			if w.fork {
+				want = []float64{0, 0.002, 0.003, 0.004, 0.005, 0.006}[i]
+			}
+			got := of[stages[i].figure]
+			if len(got) != 6 || i > 0 && math.Abs(got[4]-want) > 1e-6 {
+				t.Errorf("%s: %v, want %v", stages[i].name, got, want)
+			}
+		}
+		for i, whole := range of[figurePodReady] { // the stages leave nothing out
+			sum := 0.0
+			for _, s := range stages {
+				sum += of[s.figure][i]
+			}
+			if math.Abs(sum-whole) > 1e-6 {
+				t.Errorf("the stages take %v s, and the replica took %v", sum, whole)
+			}
+		}
+		events, err := os.ReadFile(filepath.Join(w.out, "events.jsonl"))
+		if err != nil || strings.Count(string(events), `"copied":`) != 6 || strings.Count(string(events), `"seen":`) != 6 {
+			t.Errorf("events %s, %v", events, err)
+		}
 		meta, err := os.ReadFile(filepath.Join(w.out, "meta.jsonl"))
 		if err != nil || !strings.Contains(string(meta), `"image":"model:1"`) || !strings.Contains(string(meta), `"virtax":"fake"`) {
 			t.Errorf("meta %s, %v", meta, err)
@@ -198,7 +255,8 @@ func TestScale(t *testing.T) {
 	if err := printFigures(&table, []string{forked.out, cold.out}); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"| 1 → 4 | fork | 2 |", "| 6 of 6 |", "| 1 → 4 | cold | 2 |", "| 0 of 6 | – |", "| 51.2 | 5.0× |", "| 20 (0) | 30 (0) |"} {
+	for _, want := range []string{"| 1 → 4 | fork | 2 |", "| 6 of 6 |", "| 1 → 4 | cold | 2 |", "| 0 of 6 | – |", "| 51.2 | 5.0× |", "| 20 (0) | 30 (0) |",
+		"| 1 → 4 | fork | Variables, files and identity | 0.005 s | 0.005 s |", "| 1 → 4 | cold | Disk copied | 0.003 s | 0.003 s |"} {
 		if !strings.Contains(table.String(), want) {
 			t.Errorf("no %q in\n%s", want, table.String())
 		}
@@ -213,6 +271,7 @@ func TestScaleThatIsNotWhatItSays(t *testing.T) {
 	}{
 		"a fork with the name of its source": {func(w *world) { w.broken = "model-3" }, "model-3: its host name is model-1"},
 		"one started cold":                   {func(w *world) { w.cold = "model-2" }, "model-2 was not forked"},
+		"vxlet does not know one":            {func(w *world) { w.unknown = "model-3" }, "vxlet's timeline does not have the pod model-3"},
 		"they are never ready":               {func(w *world) { w.takes, w.limit = time.Second, 1500*time.Millisecond }, "only 1 of 3 new replicas"},
 	} {
 		t.Run(name, func(t *testing.T) {

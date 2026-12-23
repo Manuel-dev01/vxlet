@@ -39,6 +39,7 @@ import (
 	"github.com/Manuel-dev01/vxlet/internal/netsvc"
 	"github.com/Manuel-dev01/vxlet/internal/node"
 	"github.com/Manuel-dev01/vxlet/internal/provider"
+	"github.com/Manuel-dev01/vxlet/internal/report"
 	"github.com/Manuel-dev01/vxlet/internal/stats"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
@@ -79,6 +80,10 @@ type Config struct {
 	KubeCA []byte
 	// ClientCAFile holds the CA of the kubelet API's callers. It is read from the cluster when empty.
 	ClientCAFile string
+
+	// Debug is where the timeline of the pods' starts is served, over plain HTTP to whoever asks: an address of the
+	// loopback interface. It is served nowhere when empty.
+	Debug string
 
 	// CSISocket is where the CSI driver listens for its sidecars. There is none when it is empty: of the nodes of
 	// a cluster only one serves it.
@@ -201,6 +206,13 @@ func Run(ctx context.Context, cfg Config) error {
 		ErrorLog:          slog.NewLogLogger(cfg.Log.With("part", "kubelet API").Handler(), slog.LevelDebug),
 	}
 
+	var debug net.Listener
+	if cfg.Debug != "" {
+		if debug, err = (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.Debug); err != nil {
+			return errors.Join(fmt.Errorf("the timeline: %w", err), listener.Close())
+		}
+	}
+
 	mine.Start(ctx.Done())
 	all.Start(ctx.Done())
 	defer mine.Shutdown()
@@ -230,9 +242,16 @@ func Run(ctx context.Context, cfg Config) error {
 	start("the Services", services.Run)
 	start("the pods", p.Run)
 	start("the ready-points", forks.Run)
+	start("the status", report.NewWriter(cfg.Kube, name, tell(cfg, pods.Lister(), p, forks), cfg.Log.With("part", "status")).Run)
 	if cfg.CSISocket != "" {
 		driver := csi.New(csi.Config{Virtax: cfg.Virtax, Cluster: cfg.Cluster, Version: cfg.Version, Log: cfg.Log.With("part", "csi")})
 		start("the CSI driver", func(ctx context.Context) error { return driver.Serve(ctx, cfg.CSISocket) })
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /debug/timeline", p.ServeStarts)
+	timeline := &http.Server{Handler: mux, ReadHeaderTimeout: headerTime}
+	if debug != nil {
+		start("the timeline", func(context.Context) error { return timeline.Serve(debug) })
 	}
 	start("the certificate", func(ctx context.Context) error { certificate.Run(ctx); return nil })
 	start("the kubelet API", func(context.Context) error {
@@ -249,7 +268,7 @@ func Run(ctx context.Context, cfg Config) error {
 		return nodeController.Run(ctx)
 	})
 	<-ctx.Done()
-	_ = server.Close() // also the logs and sessions that are under way
+	_, _ = server.Close(), timeline.Close() // also the logs and sessions that are under way
 	parts.Wait()
 	if cause := context.Cause(ctx); !errors.Is(cause, context.Canceled) {
 		return cause
@@ -322,7 +341,14 @@ func (c podsOf) UpdateStatus(ctx context.Context, pod *corev1.Pod, options metav
 func kubelet(p *provider.Provider, usage *stats.Source, pods corev1listers.PodLister) http.Handler {
 	return api.PodHandler(api.PodHandlerConfig{
 		RunInContainer: p.RunInContainer, AttachToContainer: p.AttachToContainer, PortForward: p.PortForward,
-		GetContainerLogs: p.GetContainerLogs, GetPods: p.GetPods,
+		GetContainerLogs: p.GetContainerLogs,
+		// /runningpods is for those of which something runs, as in the kubelet.
+		GetPods: func(context.Context) (pods []*corev1.Pod, _ error) {
+			for _, one := range p.Running() {
+				pods = append(pods, one.Pod)
+			}
+			return pods, nil
+		},
 		GetPodsFromKubernetes: func(context.Context) ([]*corev1.Pod, error) { return pods.List(labels.Everything()) },
 		GetStatsSummary:       usage.GetStatsSummary, GetMetricsResource: usage.GetMetricsResource,
 		// virtual-kubelet v1.14.1 takes one for the other in a port-forward, so they are the same.

@@ -37,6 +37,12 @@ const (
 	// disk without it is a copy of the image, and must not be given to a fork, whose memory expects the
 	// files of its point.
 	LabelPoint = "vxlet.dev/point"
+	// LabelPodFork is on a point that one pod starts from and no ReplicaSet: that pod's name. Its LabelPodUID is that
+	// pod's too, and its LabelPod is the name of the pod it was captured from.
+	LabelPodFork = "vxlet.dev/pod-fork"
+	// LabelDepth is on such a point and on the machine made from it: how many forks lie between that and a machine
+	// that started cold.
+	LabelDepth = "vxlet.dev/depth"
 )
 
 // Role says what an object is for: the value of LabelRole.
@@ -60,6 +66,7 @@ const (
 	prefixRoot       = "root-"
 	prefixImage      = "img-"
 	prefixReadyPoint = "rp-"
+	prefixPodPoint   = "fp-"
 	prefixVolume     = "pvc-"
 	prefixSnapshot   = "snap-"
 	prefixStore      = "sec-"
@@ -111,6 +118,9 @@ func ReadyPointName(rsUID, templateHash string) string {
 	return prefixReadyPoint + UID12(rsUID) + "-" + templateHash
 }
 
+// PodPointName is the point that a single pod starts from, by that pod's UID.
+func PodPointName(podUID string) string { return prefixPodPoint + UID12(podUID) }
+
 // VolumeName is the disk of a PersistentVolumeClaim, by the claim's UID.
 func VolumeName(claimUID string) string { return prefixVolume + UID12(claimUID) }
 
@@ -139,6 +149,7 @@ const (
 	KindRootDisk   Kind = "root-disk"
 	KindImageDisk  Kind = "image-disk"
 	KindReadyPoint Kind = "ready-point"
+	KindPodPoint   Kind = "pod-point"
 	KindVolume     Kind = "volume"
 	KindSnapshot   Kind = "snapshot"
 	KindStore      Kind = "store"
@@ -167,6 +178,7 @@ func ParseName(name string) (Name, error) {
 		{prefixRoot, KindRootDisk},
 		{prefixImage, KindImageDisk},
 		{prefixReadyPoint, KindReadyPoint},
+		{prefixPodPoint, KindPodPoint},
 		{prefixVolume, KindVolume},
 		{prefixSnapshot, KindSnapshot},
 		{prefixStore, KindStore},

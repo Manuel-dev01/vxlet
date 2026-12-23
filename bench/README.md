@@ -26,8 +26,9 @@ What a run does:
 2. It scales, and takes the time from just before that call until its watch of the pods has shown each new replica Ready.
 3. After 30 s it reads the server's `MemAvailable` and virtax's `memory_used`. It reads them again after each replica has answered 20 requests, since a fork shares less memory once it works.
 4. It asks each new replica for its marker, a random number that only the server's memory holds. In a fork it must be that of the first replica, and in a cold start another. The host name and the address must be the replica's own. A run that fails this check ends with an error.
-5. It scales back, and waits until the machines are gone.
+5. It asks vxlet how each new replica came to be ready, step by step (`/debug/timeline` on 127.0.0.1:9464). The steps of a replica add up to the time that the bench itself saw.
+6. It scales back, and waits until the machines are gone.
 
-The directory gets `samples.jsonl` with every sample, `markers.jsonl`, and `meta.jsonl` with the hardware, the versions and the settings. The rules for medians, percentiles and outliers are in [figures/figures.go](figures/figures.go).
+The directory gets `samples.jsonl` with every sample, `events.jsonl` with those steps, `markers.jsonl`, and `meta.jsonl` with the hardware, the versions and the settings. The rules for medians, percentiles and outliers are in [figures/figures.go](figures/figures.go).
 
 `go run ./bench markercheck --deploy model-fork` does step 4 alone, at any time. For `model-cold` it has to fail: that shows that the check can.

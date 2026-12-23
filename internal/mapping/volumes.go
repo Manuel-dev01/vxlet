@@ -84,7 +84,7 @@ func (b *builder) volumes() ([]*modelpb.SecretFile, []*modelpb.Device, []agentv1
 			}
 			disk := b.in.ClaimDisks[claim]
 			if disk == "" {
-				return nil, nil, nil, missing("persistentvolumeclaim %q has no disk yet", claim)
+				return nil, nil, nil, missing("", "persistentvolumeclaim %q has no disk yet", claim)
 			}
 			if mount.ReadOnly || volume.PersistentVolumeClaim != nil && volume.PersistentVolumeClaim.ReadOnly {
 				b.plan.Warnings = append(b.plan.Warnings, "the volume "+mount.Name+" can be written: readOnly is not applied to disks")
@@ -169,7 +169,7 @@ func (b *builder) contents(volume *corev1.Volume) ([]content, error) {
 	case volume.EmptyDir != nil, volume.PersistentVolumeClaim != nil, volume.Ephemeral != nil:
 		return nil, nil
 	case volume.HostPath != nil:
-		return nil, &Error{Reason: ReasonHostPath, Message: "volume " + volume.Name + " is a hostPath, and a pod is a machine of its own with no host to share"}
+		return nil, &Error{Reason: ReasonHostPath, Event: ReasonHostPath, Message: "volume " + volume.Name + " is a hostPath, and a pod is a machine of its own with no host to share"}
 	case volume.Secret != nil:
 		return b.secretFiles(volume.Secret.SecretName, volume.Secret.Optional, volume.Secret.Items, mode(volume.Secret.DefaultMode))
 	case volume.ConfigMap != nil:
@@ -218,7 +218,7 @@ func keyFiles(kind, name, store string, data map[string][]byte, items []corev1.K
 			if optional {
 				continue
 			}
-			return nil, missing("references non-existent key %s in %s %s", item.Key, kind, name)
+			return nil, missing(mandatory+kind+"KeyNotFound", "references non-existent key %s in %s %s", item.Key, kind, name)
 		}
 		one := content{path.Clean(item.Path), &modelpb.SecretRef{Store: store, Name: item.Key}, mode}
 		if item.Mode != nil {

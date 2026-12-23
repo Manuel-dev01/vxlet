@@ -56,6 +56,7 @@ func readUp(args []string, stderr io.Writer) (cfg controller.Config, kubeconfig 
 	flags.StringVar(&cfg.ClientCAFile, "client-ca", "", "a `file` with the CA of the kubelet API's callers (read from the cluster when empty)")
 	flags.StringVar(&cfg.Dir, "dir", "", "the `directory` for the node's certificate (~/.local/state/vxlet/<cluster>)")
 	flags.StringVar(&cfg.CSISocket, "csi-socket", "", "the `file` where the CSI driver listens, for PersistentVolumeClaims (none when empty)")
+	flags.StringVar(&cfg.Debug, "debug-listen", "127.0.0.1:9464", "where to serve the timeline of the pods' starts, on this host alone (nowhere when empty)")
 	debug := flags.Bool("debug", false, "log every step")
 	if err := parse(flags, args, stderr); err != nil {
 		return cfg, "", err
@@ -81,6 +82,12 @@ func readUp(args []string, stderr io.Writer) (cfg controller.Config, kubeconfig 
 	cfg.Port = int32(*port)
 	if _, _, err := net.SplitHostPort(cfg.Listen); err != nil {
 		return bad("--listen: %v", err)
+	}
+	if cfg.Debug != "" {
+		at, err := netip.ParseAddrPort(cfg.Debug)
+		if err != nil || !at.Addr().IsLoopback() {
+			return bad("--debug-listen %q has to be an address of this host alone, such as 127.0.0.1:9464", cfg.Debug)
+		}
 	}
 	if cfg.ServiceCIDR, err = netip.ParsePrefix(*services); err != nil {
 		return bad("--service-cidr: %v", err)

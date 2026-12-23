@@ -58,6 +58,7 @@ type bench struct {
 	out                            string
 	limit                          time.Duration
 	quiet, settle                  time.Duration // before the memory is read, and after a change
+	timeline                       string        // where vxlet says how its pods came to be ready; nobody is asked when empty
 }
 
 // seen is when the watch of the pods brought each step of one. The conditions of a pod say it to the second only.
@@ -150,6 +151,11 @@ func (b *bench) scale(ctx context.Context) error {
 	if of.Spec.Template.Annotations[forkscale.AnnotationScale] == "fork" {
 		mode = modeFork
 	}
+	if b.timeline != "" { // rather now than after the first run
+		if _, err := b.starts(ctx); err != nil {
+			return fmt.Errorf("%w (without it: --timeline '')", err)
+		}
+	}
 	out, err := openResults(b.out)
 	if err != nil {
 		return err
@@ -224,6 +230,18 @@ func (b *bench) once(ctx context.Context, out *results, pods *watched, mode stri
 	failed := []error{sample(figureAllReady, 0, last.Seconds(), "s", "")}
 	for i, pod := range fresh {
 		failed = append(failed, sample(figurePodReady, i, times[i].Seconds(), "s", pod.Name))
+	}
+	if b.timeline != "" {
+		events, err := b.stagesOf(ctx, mode, run, began, fresh, times)
+		if err != nil {
+			return err
+		}
+		for i, event := range events {
+			failed = append(failed, out.event(event))
+			for _, s := range stages {
+				failed = append(failed, sample(s.figure, i, s.to(event).Sub(s.from(event)).Seconds(), "s", event.Pod))
+			}
+		}
 	}
 	machines, err := b.machines(ctx, fresh)
 	if err != nil {
