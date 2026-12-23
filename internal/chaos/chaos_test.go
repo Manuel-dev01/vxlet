@@ -90,7 +90,7 @@ func TestPointsAreCalled(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range Points {
-		if there, later := found[name], name == "move.after-move-call"; !there && !later {
+		if !found[name] {
 			t.Errorf("nothing calls %s", name)
 		}
 	}
