@@ -25,7 +25,7 @@ export interface Meta extends Line {
   work_requests: number;
   timeout_s: number;
   keep_free: number;
-  image: { reference?: string; digest?: string; disk: string };
+  image: { reference?: string; digest?: string; disk: string; command?: string[] };
   shape: { cpus: number; memory: number };
   hardware: { cpu: string; sockets?: number; cores?: number; threads: number; memory: number; disks: string[]; governor?: string; virtualization?: string };
   kernel: string;

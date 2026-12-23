@@ -156,7 +156,7 @@ export function fakeCluster(given: Partial<Behaviour> = {}) {
         const of = machine(thing);
         const frozen: FakeDisk = { id: id("dsk"), frozen: true, from: { disk: of.disk }, ...(options.labels ? { labels: options.labels } : {}) };
         disks.set(frozen.id, frozen);
-        const point: FakePoint = { id: id("pnt"), ...options, of: of.id, app: { ...of.app }, talking: of.talking ? of.ip : undefined, disks: { boot: frozen.id } };
+        const point: FakePoint = { ...options, id: id("pnt"), of: of.id, app: { ...of.app }, talking: of.talking ? of.ip : undefined, disks: { boot: frozen.id } };
         frozen.from = { point: point.id };
         points.set(point.id, point);
         return { ...point, kind: "oci", shape: { memory: 2048 * MiB } };

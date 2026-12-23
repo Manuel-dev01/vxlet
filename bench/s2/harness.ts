@@ -46,6 +46,8 @@ export interface Bench {
   host: Host;
   network: Network;
   image: OciImage;
+  /** In place of the command the image names. */
+  command?: string[];
   options: Options;
   write(record: Unstamped): void;
   say(text: string): void;
@@ -172,7 +174,7 @@ export async function startOne(bench: Bench, from: OciPoint | "cold", name: stri
     let machine: OciMachine;
     if (from === "cold") {
       // What image.oci(disk) answers, without the extra call: only the disk differs from one replica to the next.
-      machine = await client.machine.create({ name, labels, from: { ...image, disk: disk.id }, ...SHAPE, devices });
+      machine = await client.machine.create({ name, labels, from: { ...image, disk: disk.id }, ...SHAPE, ...(bench.command ? { command: bench.command, args: [] } : {}), devices });
     } else {
       const resume: OciResume = { kind: "oci", point: from.id, disk: disk.id };
       machine = await client.machine.create({ name, labels, from: resume, devices });

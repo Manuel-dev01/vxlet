@@ -38,6 +38,16 @@ npx tsx s2.ts summarize | tee ../results/s2-$RUN.md
 npx tsx s2.ts clean                                     # the image's disk as well
 ```
 
+**Without a registry.** A worker fetches only published images. `build-disk.sh` follows the Containerfile inside a virtax machine instead, and prints the id of its disk. Steps 1 and 2 are then these, and every later command takes the same two options. The results say that the disk was made this way.
+
+```bash
+export RUN=s2-$(date +%m%d-%H%M)
+DISK=$(./build-disk.sh)                                 # some minutes
+npx tsx s2.ts prepare --image-disk $DISK --command "python /app/server.py"
+```
+
+`clean` leaves that disk alone, as it is not the run's: `vx disk remove $DISK` when it is done with.
+
 After a fix, measure again under a **new** run id: one file is one set of figures. Commit `bench/results/`.
 
 ## What to know

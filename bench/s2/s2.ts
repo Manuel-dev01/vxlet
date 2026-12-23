@@ -17,7 +17,8 @@ const USAGE = `s2.ts COMMAND --run ID [options]
   old-address                does a fork send from its source's address?
   summarize [FILE...]        print the results and the GATE 1 verdict
   clean                      remove everything with this run's label, the image's disk included
-Also: --network vxlet-dev, --cluster dev, --image-disk dsk_... (measure from this disk). --run is $RUN when not given.
+Also: --network vxlet-dev, --cluster dev, --image-disk dsk_... (measure from this disk, which build-disk.sh can make),
+--command "python /app/server.py" (in place of the image's own). --run is $RUN when not given.
 VIRTAX_API and VIRTAX_API_KEY say which cluster.`;
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -39,6 +40,7 @@ function readArguments() {
       "keep-free": { type: "string", default: "4096" },
       image: { type: "string" },
       "image-disk": { type: "string" },
+      command: { type: "string" },
       network: { type: "string", default: "vxlet-dev" },
       cluster: { type: "string", default: "dev" },
       help: { type: "boolean", short: "h" },
@@ -71,7 +73,7 @@ function readArguments() {
     workRequests: 20,
     keepFree: whole("keep-free", 0) * 1024 ** 2,
   };
-  return { command, files, options, network: values.network, image: values.image, imageDisk: values["image-disk"] };
+  return { command, files, options, network: values.network, image: values.image, imageDisk: values["image-disk"], words: values.command?.split(" ").filter(Boolean) };
 }
 
 /** vx's documents and ours write http://ADDRESS:7400. The SDK takes a bare address for that, and refuses the rest. */
@@ -111,7 +113,7 @@ async function imageDisk(client: Client, options: Options, given: string | undef
 }
 
 async function main(): Promise<void> {
-  const { command, files, options, network, image, imageDisk: givenDisk } = readArguments();
+  const { command, files, options, network, image, imageDisk: givenDisk, words } = readArguments();
   const file = join(root, "bench", "results", `s2-${options.run}.jsonl`);
   if (command === "summarize") {
     const from = files.length > 0 ? files : [file];
@@ -155,8 +157,8 @@ async function main(): Promise<void> {
     if (old > 0) throw new Error(`${old} machine(s) of run ${options.run} are still there. First: s2.ts clean --run ${options.run} (it removes the image's disk too)`);
 
     let disk: string;
-    if (command === "prepare") {
-      if (image === undefined) throw new Usage("prepare needs --image REF");
+    if (command === "prepare" && givenDisk === undefined) {
+      if (image === undefined) throw new Usage("prepare needs --image REF or --image-disk dsk_...");
       if ((await client.disk.list({ labels })).length > 0) throw new Error(`run ${options.run} has disks already: use another run id, or clean it`);
       say(`making a disk of ${image}`);
       disk = (await client.image.oci(image, { name: `img-${options.run}`, labels: labelsOf(options, "image", "image"), signal: stopping.signal })).disk;
@@ -166,7 +168,7 @@ async function main(): Promise<void> {
     // Read back from the disk, so that the digest recorded is of what the machines boot from.
     const oci = await client.image.oci(disk as `dsk_${string}`, { signal: stopping.signal });
     const version = await client.cluster.version();
-    const bench: Bench = { client, host: linux, network: await networkNamed(client, network), image: oci, options, write, say, signal: stopping.signal };
+    const bench: Bench = { client, host: linux, network: await networkNamed(client, network), image: oci, ...(words ? { command: words } : {}), options, write, say, signal: stopping.signal };
     write({
       type: "meta",
       command,
@@ -177,7 +179,7 @@ async function main(): Promise<void> {
       work_requests: options.workRequests,
       timeout_s: options.timeoutS,
       keep_free: options.keepFree,
-      image: { ...(oci.reference !== undefined ? { reference: oci.reference } : {}), ...(oci.digest !== undefined ? { digest: oci.digest } : {}), disk },
+      image: { ...(oci.reference !== undefined ? { reference: oci.reference } : {}), ...(oci.digest !== undefined ? { digest: oci.digest } : {}), disk, ...(words ? { command: words } : {}) },
       shape: SHAPE,
       hardware: hardware(linux.memory().total),
       kernel: kernel(),
