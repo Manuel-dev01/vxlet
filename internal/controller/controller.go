@@ -299,6 +299,25 @@ func (c podsOf) Delete(ctx context.Context, name string, options metav1.DeleteOp
 	return c.PodInterface.Delete(ctx, name, options)
 }
 
+// UpdateStatus gives the pod its status also when the pod has changed since virtual-kubelet last heard of it. That
+// is the rule when two statuses follow each other quickly: what it knows does not have its own last one yet.
+// Nobody else writes the status, so only that is put on the pod as it is now. Another pod of the name gets none.
+func (c podsOf) UpdateStatus(ctx context.Context, pod *corev1.Pod, options metav1.UpdateOptions) (*corev1.Pod, error) {
+	updated, err := c.PodInterface.UpdateStatus(ctx, pod, options)
+	for tries := 0; apierrors.IsConflict(err) && tries < 5; tries++ {
+		now, failed := c.Get(ctx, pod.Name, metav1.GetOptions{})
+		if failed != nil {
+			return nil, failed
+		}
+		if now.UID != pod.UID {
+			return nil, err
+		}
+		now.Status = *pod.Status.DeepCopy()
+		updated, err = c.PodInterface.UpdateStatus(ctx, now, options)
+	}
+	return updated, err
+}
+
 // kubelet serves what kubectl and the API server ask of a kubelet.
 func kubelet(p *provider.Provider, usage *stats.Source, pods corev1listers.PodLister) http.Handler {
 	return api.PodHandler(api.PodHandlerConfig{
