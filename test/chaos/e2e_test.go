@@ -2,13 +2,16 @@ package chaos
 
 import (
 	"context"
+	"fmt"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	insidepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/inside"
 	"github.com/Manuel-dev01/vxlet/virtax-go/testing/fakecontrol"
@@ -97,5 +100,36 @@ func TestEndToEnd(t *testing.T) {
 
 	if lines := vxlet.errors(); len(lines) != 0 {
 		t.Errorf("vxlet logged errors: %q", lines)
+	}
+}
+
+// vxlet writes the status of a pod and nothing else of it. What somebody puts on the pod just then stays, such as
+// the request for a move.
+func TestStatusLeavesTheRest(t *testing.T) {
+	w := newWorld(t)
+	w.start()
+	const pods, notes = 12, 60
+	var all sync.WaitGroup
+	for i := range pods {
+		name := fmt.Sprint("web-", i)
+		w.pod(name)
+		all.Go(func() {
+			for n := range notes { // through the time in which its status changes
+				patch := fmt.Sprintf(`{"metadata":{"annotations":{"note-%d":"here"}}}`, n)
+				if _, err := w.kube.CoreV1().Pods(w.namespace).Patch(w.Context(), name, types.MergePatchType, []byte(patch), metav1.PatchOptions{}); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	all.Wait()
+	w.converges()
+	for i := range pods {
+		has := w.get(fmt.Sprint("web-", i)).Annotations
+		for n := range notes {
+			if has[fmt.Sprint("note-", n)] == "" {
+				t.Errorf("the pod web-%d has lost its annotation note-%d", i, n)
+			}
+		}
 	}
 }

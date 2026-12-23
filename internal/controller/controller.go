@@ -5,6 +5,7 @@ package controller
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -318,23 +319,26 @@ func (c podsOf) Delete(ctx context.Context, name string, options metav1.DeleteOp
 	return c.PodInterface.Delete(ctx, name, options)
 }
 
-// UpdateStatus gives the pod its status also when the pod has changed since virtual-kubelet last heard of it. That
-// is the rule when two statuses follow each other quickly: what it knows does not have its own last one yet.
-// Nobody else writes the status, so only that is put on the pod as it is now. Another pod of the name gets none.
-func (c podsOf) UpdateStatus(ctx context.Context, pod *corev1.Pod, options metav1.UpdateOptions) (*corev1.Pod, error) {
-	updated, err := c.PodInterface.UpdateStatus(ctx, pod, options)
-	for tries := 0; apierrors.IsConflict(err) && tries < 5; tries++ {
-		now, failed := c.Get(ctx, pod.Name, metav1.GetOptions{})
-		if failed != nil {
-			return nil, failed
-		}
-		if now.UID != pod.UID {
-			return nil, err
-		}
-		now.Status = *pod.Status.DeepCopy()
-		updated, err = c.PodInterface.UpdateStatus(ctx, now, options)
+// UpdateStatus writes the pod's status and nothing else. virtual-kubelet gives a pod whose version is the newest that
+// it knows of, and whose labels and annotations can be older than that: an update with it takes away what somebody has
+// just put there, such as the request for a move. When that version is not the newest any more it is refused, which is
+// the rule when two statuses follow each other quickly. A patch of the status has neither trouble. Another pod that has
+// the name by now gets none.
+func (c podsOf) UpdateStatus(ctx context.Context, pod *corev1.Pod, _ metav1.UpdateOptions) (*corev1.Pod, error) {
+	patch, err := json.Marshal([]map[string]any{
+		{"op": "test", "path": "/metadata/uid", "value": pod.UID}, {"op": "add", "path": "/status", "value": pod.Status},
+	})
+	if err != nil {
+		return nil, err
 	}
-	return updated, err
+	updated, err := c.Patch(ctx, pod.Name, types.JSONPatchType, patch, metav1.PatchOptions{}, "status")
+	if err == nil || apierrors.IsNotFound(err) {
+		return updated, err
+	}
+	if now, look := c.Get(ctx, pod.Name, metav1.GetOptions{}); look == nil && now.UID != pod.UID {
+		return nil, apierrors.NewNotFound(corev1.Resource("pods"), pod.Name) // virtual-kubelet is content with that
+	}
+	return nil, err
 }
 
 // kubelet serves what kubectl and the API server ask of a kubelet.
