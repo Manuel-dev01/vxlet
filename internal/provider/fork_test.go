@@ -326,6 +326,19 @@ func TestForkInputs(t *testing.T) {
 	if got := r.machineOf(third).GetLabels(); got[state.LabelForkedFrom] != second.Name || got[state.LabelInputsHash] != now {
 		t.Errorf("the third is of %v", got)
 	}
+
+	// It changes once more, after it was decided that a pod is forked and before that is done.
+	fourth, copies := replica(3, from), len(r.cluster.Calls("Disk.Copy"))
+	r.cluster.Latency("Disk.Copy", 300*time.Millisecond)
+	r.create(fourth)
+	r.until("its disk is copied", func() bool { return len(r.cluster.Calls("Disk.Copy")) > copies })
+	config = config.DeepCopy()
+	config.ResourceVersion, config.Data["MODE"] = "3", "c"
+	_ = r.configMaps.Update(config)
+	r.ready(fourth)
+	if got := r.machineOf(fourth).GetLabels(); got[state.LabelInputsHash] == now || got[state.LabelForkedFrom] != "" {
+		t.Errorf("the fourth has the old variable: %v", got)
+	}
 }
 
 // A pod that is deleted while it is captured stops once its memory is in the pool.
@@ -399,9 +412,15 @@ func TestClaims(t *testing.T) {
 	r.until("a foreign disk is refused", func() bool {
 		return strings.Contains(waitingMessage(r.status(pod)), "is no volume of the vxlet cluster")
 	})
+	// By then the tries are more than a second apart, and the pod does not wait for the next.
+	time.Sleep(1700 * time.Millisecond)
 	own := disk(state.ForCluster("test", state.RoleVolume))
 	bind(own)
+	bound := time.Now()
 	r.ready(pod)
+	if took := time.Since(bound); took > 700*time.Millisecond {
+		t.Errorf("the pod took %s after its claim was bound", took)
+	}
 	var has []string
 	for _, device := range r.machineOf(pod).GetShape().GetDevices() {
 		has = append(has, device.GetBlock().GetDisk())
