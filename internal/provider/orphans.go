@@ -53,6 +53,13 @@ func (p *Provider) Orphans(ctx context.Context) ([]Orphan, error) {
 		for _, disk := range disks {
 			found = append(found, Orphan{"disk", disk.GetId(), disk.GetName(), why})
 		}
+		points, err := p.ownPoints(ctx, uid)
+		if err != nil {
+			return nil, err
+		}
+		for _, point := range points {
+			found = append(found, Orphan{"point", point.GetId(), point.GetName(), why})
+		}
 		stores, err := p.ownStores(ctx, uid)
 		if err != nil {
 			return nil, err
