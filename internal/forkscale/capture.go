@@ -11,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
+	"github.com/Manuel-dev01/vxlet/internal/chaos"
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
@@ -270,6 +271,7 @@ func (s *Scaler) pin(point *modelpb.Point) error {
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, callTime)
 	defer cancel()
+	chaos.At("capture.before-pin")
 	if _, err := s.Virtax.Point.Pin(ctx, &pointpb.PinRequest{Point: point.GetId()}); err != nil {
 		return fmt.Errorf("pin the ready-point: %w", err)
 	}
@@ -398,6 +400,7 @@ func (s *Scaler) capture(set *set, c *candidate) (*modelpb.Point, error) {
 		c.counted = !c.unsure
 		return nil, fmt.Errorf("capture the replica %s: %w", c.pod.Name, err)
 	}
+	chaos.At("capture.after-capture")
 	c.counted = false
 	s.captured(set, c)
 	return s.untilReady(point)

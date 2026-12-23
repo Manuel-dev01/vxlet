@@ -8,6 +8,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/Manuel-dev01/vxlet/internal/chaos"
 	"github.com/Manuel-dev01/vxlet/internal/inside"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
@@ -280,6 +281,7 @@ func (w *worker) stop(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 				return 0, fmt.Errorf("stop the machine: %w", err)
 			}
 			h.asked = true
+			chaos.At("delete.after-stop")
 		}
 		return left, nil // an event comes when it has stopped
 	}
@@ -291,6 +293,7 @@ func (w *worker) stop(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 		return 0, fmt.Errorf("force the machine to stop: %w", err)
 	}
 	h.forced = now
+	chaos.At("delete.after-stop")
 	return forceAgain, nil
 }
 

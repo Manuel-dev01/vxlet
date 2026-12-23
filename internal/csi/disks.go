@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/Manuel-dev01/vxlet/internal/chaos"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	diskpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/disk"
@@ -161,6 +162,7 @@ func (s *Server) make(ctx context.Context, o order) (*modelpb.Disk, error) {
 	if err != nil {
 		return nil, fmt.Errorf("make the %s %s: %w", o.role, o.name, err)
 	}
+	chaos.At("csi.after-disk-create")
 	s.log.Info("made", "role", o.role, "disk", disk.GetId(), "name", o.name, "source", o.source)
 	return disk, nil
 }

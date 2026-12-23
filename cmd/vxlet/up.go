@@ -21,6 +21,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/klog/v2"
 
+	"github.com/Manuel-dev01/vxlet/internal/chaos"
 	"github.com/Manuel-dev01/vxlet/internal/controller"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
@@ -109,6 +110,9 @@ func readUp(args []string, stderr io.Writer) (cfg controller.Config, kubeconfig 
 func runUp(args []string, _, stderr io.Writer) error {
 	cfg, kubeconfig, err := readUp(args, stderr)
 	if err != nil {
+		return err
+	}
+	if err := chaos.FromEnv(); err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

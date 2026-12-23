@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
+	"github.com/Manuel-dev01/vxlet/internal/chaos"
 	"github.com/Manuel-dev01/vxlet/internal/forkscale"
 	"github.com/Manuel-dev01/vxlet/internal/inside"
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
@@ -259,6 +260,7 @@ func (w *worker) tell(seen sight) {
 	}
 	if status.Phase != w.latest.Status.Phase {
 		w.log.Info("phase", "was", w.latest.Status.Phase, "is", status.Phase, "machine", w.machine)
+		chaos.At("create.before-status")
 	}
 	w.latest.Status = status
 	w.forked = forks(seen.machine) && status.ContainerStatuses[0].RestartCount == 0
@@ -607,11 +609,13 @@ func (w *worker) start(
 	}
 	w.log.Info("made the machine", "machine", machine.GetId(), "point", point.GetId())
 	if point != nil {
+		chaos.At("fork.after-create")
 		w.mu.Lock()
 		w.unformed = true
 		w.mu.Unlock()
 		w.event(corev1.EventTypeNormal, eventCreated, "Created machine %s from the memory of the pod %s", machine.GetId(), point.GetLabels()[state.LabelPod])
 	} else {
+		chaos.At("create.after-machine-create")
 		w.making = nil
 		w.event(corev1.EventTypeNormal, eventCreated, "Created machine %s", machine.GetId())
 	}
@@ -756,6 +760,7 @@ func (w *worker) root(ctx context.Context, pod *corev1.Pod, image *modelpb.Disk,
 		if err != nil {
 			return "", err
 		}
+		chaos.At("create.after-root-copy")
 		if disk.GetReady() {
 			return disk.GetId(), nil
 		}
@@ -902,6 +907,7 @@ func (w *worker) serve(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 			if _, err := agent.ApplyServices(call, table); err != nil {
 				return soon("the Services could not be applied: %v", err)
 			}
+			chaos.At("table.mid-push")
 		}
 	}
 	if !status.GetReidentified() {
@@ -984,6 +990,7 @@ func (w *worker) clear(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 		if err != nil && !client.Is(err, "no-such-machine") {
 			return 0, fmt.Errorf("remove the machine: %w", err)
 		}
+		chaos.At("delete.after-remove")
 		w.log.Info("removed the machine", "machine", machine.GetId())
 		w.p.freed(pod)
 		return 0, nil // look again: with the answer lost there could be another

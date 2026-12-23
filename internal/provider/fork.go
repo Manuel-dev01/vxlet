@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
+	"github.com/Manuel-dev01/vxlet/internal/chaos"
 	"github.com/Manuel-dev01/vxlet/internal/forkscale"
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/internal/state"
@@ -239,6 +240,7 @@ func (w *worker) identify(ctx context.Context, pod *corev1.Pod, machine *cluster
 		if _, err := w.p.Virtax.Inside.Services(ctx, &insidepb.ServicesRequest{Machine: machine.GetId(), Services: services}); err != nil {
 			return fmt.Errorf("the agent's configuration: %w", err)
 		}
+		chaos.At("fork.after-services")
 		if machine.Inside == nil {
 			machine.Inside = &modelpb.Inside{}
 		}
