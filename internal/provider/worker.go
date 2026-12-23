@@ -83,6 +83,7 @@ type worker struct {
 	renewAt time.Time
 	poll    time.Duration
 	waits   *Waiting  // what the pod waits for that has no machine yet
+	said    string    // why it cannot be as it is asked for, as an event told last
 	making  *made     // what its machine was made with, until a fork has it all
 	forming time.Time // since when a fork runs without an identity of its own
 	doomed  *doomed   // a fork that failed and is to be removed
@@ -429,6 +430,7 @@ func (w *worker) live(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 		if err != nil {
 			w.waits = nil
 			w.tell(sight{waiting: waitingFor(err)})
+			w.refused(err)
 			return 0, err
 		}
 		w.tell(sight{waiting: w.waits})
@@ -463,6 +465,15 @@ func waitingFor(err error) *Waiting {
 		return &Waiting{Reason: reasonCreating, Message: err.Error()}
 	}
 	return &Waiting{Reason: reasonCreateFailed, Message: err.Error()}
+}
+
+// refused has an event tell why the pod cannot be as it is asked for. A pod that waits is looked at again and again,
+// and is told of the same only once.
+func (w *worker) refused(err error) {
+	if why, ok := errors.AsType[*mapping.Error](err); ok && why.Event != "" && why.Message != w.said {
+		w.said = why.Message
+		w.event(corev1.EventTypeWarning, why.Event, "%s", why.Message)
+	}
 }
 
 // find is the pod's machine, or nil when there is none. When a create was tried again although it had
@@ -625,6 +636,9 @@ func (w *worker) start(
 	}
 	for _, warning := range making.plan.Warnings {
 		w.log.Warn("not as on another node", "warning", warning)
+	}
+	for _, skipped := range making.plan.Skipped {
+		w.event(corev1.EventTypeWarning, skipped.Event, "%s", skipped.Message)
 	}
 	w.log.Info("made the machine", "machine", machine.GetId(), "point", point.GetId())
 	if point != nil {

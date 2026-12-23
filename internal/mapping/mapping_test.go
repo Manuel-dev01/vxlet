@@ -289,20 +289,59 @@ func TestEnv(t *testing.T) {
 		name    string
 		env     corev1.EnvVar
 		reason  string
+		event   string
 		text    string
 		waiting bool
 	}{
-		{"secret missing", corev1.EnvVar{Name: "P", ValueFrom: secretKey("nope", "K", nil)}, ReasonConfig, `secret "nope" not found`, true},
-		{"key missing", corev1.EnvVar{Name: "P", ValueFrom: secretKey("db", "K", nil)}, ReasonConfig, "couldn't find key K in Secret shop/db", true},
-		{"config map missing", corev1.EnvVar{Name: "P", ValueFrom: configKey("nope", "K", nil)}, ReasonConfig, `configmap "nope" not found`, true},
-		{"pod IP not known", corev1.EnvVar{Name: "P", ValueFrom: field("status.podIP")}, ReasonUnsupported, "status.podIP", false},
-		{"unknown field", corev1.EnvVar{Name: "P", ValueFrom: field("spec.magic")}, ReasonUnsupported, "spec.magic", false},
-		{"unknown source", corev1.EnvVar{Name: "P", ValueFrom: &corev1.EnvVarSource{}}, ReasonUnsupported, "P", false},
+		{"secret missing", corev1.EnvVar{Name: "P", ValueFrom: secretKey("nope", "K", nil)}, ReasonConfig, "MandatorySecretNotFound", `secret "nope" not found`, true},
+		{"key missing", corev1.EnvVar{Name: "P", ValueFrom: secretKey("db", "K", nil)}, ReasonConfig, "MandatorySecretKeyNotFound", "couldn't find key K in Secret shop/db", true},
+		{"config map missing", corev1.EnvVar{Name: "P", ValueFrom: configKey("nope", "K", nil)}, ReasonConfig, "MandatoryConfigMapNotFound", `configmap "nope" not found`, true},
+		{"pod IP not known", corev1.EnvVar{Name: "P", ValueFrom: field("status.podIP")}, ReasonUnsupported, ReasonUnsupported, "status.podIP", false},
+		{"unknown field", corev1.EnvVar{Name: "P", ValueFrom: field("spec.magic")}, ReasonUnsupported, ReasonUnsupported, "spec.magic", false},
+		{"unknown source", corev1.EnvVar{Name: "P", ValueFrom: &corev1.EnvVarSource{}}, ReasonUnsupported, ReasonUnsupported, "P", false},
 	} {
 		t.Run("refused: "+c.name, func(t *testing.T) {
 			_, err := New(input(func(_ *corev1.Pod, k *corev1.Container) { k.Env = []corev1.EnvVar{c.env} }))
 			wantError(t, err, c.reason, c.text, c.waiting)
+			if e, _ := errors.AsType[*Error](err); e != nil && e.Event != c.event {
+				t.Errorf("the event is %s, want %s", e.Event, c.event)
+			}
 		})
+	}
+}
+
+// What an optional reference leaves out is told, in virtual-kubelet's words.
+func TestSkipped(t *testing.T) {
+	yes := true
+	secretKey := func(name, key string) *corev1.EnvVarSource {
+		return &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: name}, Key: key, Optional: &yes}}
+	}
+	configKey := func(name, key string) *corev1.EnvVarSource {
+		return &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: name}, Key: key, Optional: &yes}}
+	}
+	plan := mustPlan(t, input(func(_ *corev1.Pod, c *corev1.Container) {
+		c.EnvFrom = []corev1.EnvFromSource{
+			{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "nope"}, Optional: &yes}},
+			{ConfigMapRef: &corev1.ConfigMapEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "nope"}, Optional: &yes}},
+		}
+		c.Env = []corev1.EnvVar{
+			{Name: "A", ValueFrom: secretKey("nope", "K")}, {Name: "B", ValueFrom: secretKey("db", "K")},
+			{Name: "C", ValueFrom: configKey("nope", "K")}, {Name: "D", ValueFrom: configKey("app", "nope")},
+		}
+	}))
+	var events []string
+	for _, one := range plan.Skipped {
+		events = append(events, one.Event)
+		if !strings.Contains(one.Message, "nope") && !strings.Contains(one.Message, " K") {
+			t.Errorf("%s says %q, which does not name what is missing", one.Event, one.Message)
+		}
+	}
+	want := []string{
+		"OptionalSecretNotFound", "OptionalConfigMapNotFound",
+		"OptionalSecretNotFound", "OptionalSecretKeyNotFound", "OptionalConfigMapNotFound", "OptionalConfigMapKeyNotFound",
+	}
+	if !slices.Equal(events, want) {
+		t.Errorf("events %v, want %v", events, want)
 	}
 }
 

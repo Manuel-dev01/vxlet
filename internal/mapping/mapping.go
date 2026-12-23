@@ -37,10 +37,22 @@ const (
 	ReasonUnsupported = "UnsupportedPodSpec"
 )
 
+// The ends of the reasons of the events about an object that a pod names and that is not there, or lacks a key. They
+// are virtual-kubelet's words: Mandatory or Optional goes before them.
+const (
+	mandatory, optional = "Mandatory", "Optional"
+	eventNoConfigMap    = "ConfigMapNotFound"
+	eventNoConfigMapKey = "ConfigMapKeyNotFound"
+	eventNoSecret       = "SecretNotFound"
+	eventNoSecretKey    = "SecretKeyNotFound"
+)
+
 // Error says why a pod cannot be mapped. Reason and Message go into the pod's status as they are.
 type Error struct {
 	Reason  string
 	Message string
+	// Event is the reason of the event that tells of it, and empty when none needs to.
+	Event string
 	// Waiting is true when the pod may map later without a change to its spec, because it waits
 	// for an object that is not there yet.
 	Waiting bool
@@ -49,15 +61,15 @@ type Error struct {
 func (e *Error) Error() string { return e.Reason + ": " + e.Message }
 
 func unsupported(format string, args ...any) *Error {
-	return &Error{Reason: ReasonUnsupported, Message: fmt.Sprintf(format, args...)}
+	return &Error{Reason: ReasonUnsupported, Event: ReasonUnsupported, Message: fmt.Sprintf(format, args...)}
 }
 
 func badConfig(format string, args ...any) *Error {
-	return &Error{Reason: ReasonConfig, Message: fmt.Sprintf(format, args...)}
+	return &Error{Reason: ReasonConfig, Event: ReasonConfig, Message: fmt.Sprintf(format, args...)}
 }
 
-func missing(format string, args ...any) *Error {
-	return &Error{Reason: ReasonConfig, Message: fmt.Sprintf(format, args...), Waiting: true}
+func missing(event, format string, args ...any) *Error {
+	return &Error{Reason: ReasonConfig, Event: event, Message: fmt.Sprintf(format, args...), Waiting: true}
 }
 
 // Objects are the Kubernetes objects of the pod's namespace that a pod can name, by name. One that
@@ -119,6 +131,9 @@ type Token struct {
 	ExpirationSeconds int64
 }
 
+// Skipped tells of a variable that is left out. Event is the reason of the event about it.
+type Skipped struct{ Event, Message string }
+
 // Plan is what a pod needs of virtax.
 type Plan struct {
 	// Stores are the stores the request refers to, by name. The pod's own, when it has one, is the
@@ -129,6 +144,8 @@ type Plan struct {
 	Tokens   []Token
 	Agent    agentv1.Config
 	Warnings []string
+	// Skipped are the optional variables that are left out, since what they name is not there.
+	Skipped []Skipped
 
 	request *machinepb.CreateRequest
 }

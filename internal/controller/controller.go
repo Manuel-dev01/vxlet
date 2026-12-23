@@ -322,7 +322,14 @@ func (c podsOf) Delete(ctx context.Context, name string, options metav1.DeleteOp
 func kubelet(p *provider.Provider, usage *stats.Source, pods corev1listers.PodLister) http.Handler {
 	return api.PodHandler(api.PodHandlerConfig{
 		RunInContainer: p.RunInContainer, AttachToContainer: p.AttachToContainer, PortForward: p.PortForward,
-		GetContainerLogs: p.GetContainerLogs, GetPods: p.GetPods,
+		GetContainerLogs: p.GetContainerLogs,
+		// /runningpods is for those of which something runs, as in the kubelet.
+		GetPods: func(context.Context) (pods []*corev1.Pod, _ error) {
+			for _, one := range p.Running() {
+				pods = append(pods, one.Pod)
+			}
+			return pods, nil
+		},
 		GetPodsFromKubernetes: func(context.Context) ([]*corev1.Pod, error) { return pods.List(labels.Everything()) },
 		GetStatsSummary:       usage.GetStatsSummary, GetMetricsResource: usage.GetMetricsResource,
 		// virtual-kubelet v1.14.1 takes one for the other in a port-forward, so they are the same.
