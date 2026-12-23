@@ -87,6 +87,11 @@ type worker struct {
 	tried   bool      // a disk was made for the pod, or may have been
 	parted  bool      // the others of its ReplicaSet know that it is no first replica
 
+	on         string    // the worker that the machine was last seen on, as was told
+	mover      *mover    // the move that is under way
+	answered   string    // the last request for a move that was taken out of the annotations, and
+	answeredAt time.Time // when
+
 	// The run of the container, as far as this controller knows it.
 	boot      string         // the guest's boot, and
 	runs      uint32         // how often its command was started again in it, when it was last asked
@@ -179,7 +184,8 @@ func (w *worker) drifted() bool {
 // seen is for a pod that changed in Kubernetes.
 func (w *worker) seen(pod *corev1.Pod) {
 	w.mu.Lock()
-	news := !equality.Semantic.DeepEqual(conditions(pod.Status, false), conditions(w.latest.Status, false))
+	news := !equality.Semantic.DeepEqual(conditions(pod.Status, false), conditions(w.latest.Status, false)) ||
+		pod.Annotations[state.AnnotationMoveTo] != w.latest.Annotations[state.AnnotationMoveTo]
 	differs := !sameStatus(pod.Status, w.latest.Status)
 	w.mu.Unlock()
 	if news {
@@ -772,6 +778,7 @@ func (w *worker) root(ctx context.Context, pod *corev1.Pod, image *modelpb.Disk,
 
 // watch sees to a machine that is there.
 func (w *worker) watch(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed) (time.Duration, error) {
+	w.moving(pod, machine)
 	seen := sight{machine: machine}
 	if stopped := modelpb.Phase_PHASE_STOPPED; machine.GetPhase() == stopped && machine.GetWanted() == stopped {
 		w.down = true

@@ -7,17 +7,19 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
 	clusterapi "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/cluster"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 )
 
 // worker is a hypervisor host. All of them are x86-64.
 type worker struct {
-	name   string
-	dead   bool
-	cpus   uint32
-	memory uint64
-	inUse  uint64
+	name       string
+	dead       bool
+	membership clusterpb.Membership
+	cpus       uint32
+	memory     uint64
+	inUse      uint64
 	// overcommit is how many times its memory a worker may give to machines; no limit when 0.
 	overcommit float64
 }
@@ -117,6 +119,8 @@ func (c *Control) lacks(w *worker, cpus uint32, more uint64) string {
 	switch {
 	case w.dead:
 		return "is dead"
+	case w.membership != clusterpb.Membership_MEMBERSHIP_SERVING:
+		return "is drained"
 	case w.cpus < cpus:
 		return "has too few processors"
 	case more > w.memory || w.inUse > w.memory-more:

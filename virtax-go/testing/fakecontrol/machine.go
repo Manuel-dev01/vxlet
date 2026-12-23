@@ -25,7 +25,7 @@ const (
 	memoryStep = 128 << 20
 )
 
-// machineServer has no Console, Moving or Back: vxlet does not call them yet.
+// machineServer has no Console or Back: vxlet does not call them.
 type machineServer struct {
 	machinepb.UnimplementedMachineServer
 	*Control
@@ -403,7 +403,7 @@ func (c *Control) want(id string, to modelpb.Phase, from ...modelpb.Phase) (*clu
 	if err != nil {
 		return nil, err
 	}
-	if m.Moving != nil {
+	if m.Moving != nil || m.Arriving != nil {
 		return nil, wrongPhase(m)
 	}
 	m.Wanted = to
@@ -440,7 +440,8 @@ func (s machineServer) Stop(_ context.Context, r *machinepb.StopRequest) (*clust
 	if err != nil {
 		return nil, err
 	}
-	m.Wanted, m.Moving, m.Waiting, m.Gently = modelpb.Phase_PHASE_STOPPED, nil, nil, nil
+	m.Wanted, m.Waiting, m.Gently = modelpb.Phase_PHASE_STOPPED, nil, nil
+	s.callOff(m, "the machine is wanted stopped") // the fake's own words
 	if !r.GetForce() {
 		m.Gently = r.Grace
 	}
@@ -459,7 +460,7 @@ func (s machineServer) Capture(_ context.Context, r *machinepb.CaptureRequest) (
 	if err != nil {
 		return nil, err
 	}
-	if m.Moving != nil {
+	if m.Moving != nil || m.Arriving != nil {
 		return nil, failure(client.Conflict, "another worker has not let the disk go yet",
 			&modelpb.DiskNotLetGo{Disk: find(m.Shape, bootBlock).GetBlock().GetDisk(), Worker: m.GetOn()})
 	}
@@ -510,14 +511,18 @@ func (s machineServer) Move(_ context.Context, r *machinepb.MoveRequest) (*clust
 	if err != nil {
 		return nil, err
 	}
-	if m.Moving != nil {
+	if m.Moving != nil || m.Arriving != nil {
 		return nil, wrongPhase(m)
+	}
+	if r.GetTo() == m.GetOn() { // which "does nothing"
+		return proto.CloneOf(m.Placed), nil
 	}
 	to, err := s.place(m.Needs, m.Shape, r.GetTo(), m.GetOn())
 	if err != nil {
 		return nil, err
 	}
-	m.Moving = proto.String(to)
+	m.Moving, m.move = proto.String(to), &move{from: m.GetOn(), to: to}
+	m.move.say(machinepb.MoveProgress_STEP_PREPARING)
 	if r.HeldStillAtMost != nil {
 		m.HeldStillAtMost = proto.Uint64(uint64(r.GetHeldStillAtMost()))
 	}
@@ -528,7 +533,7 @@ func (s machineServer) Move(_ context.Context, r *machinepb.MoveRequest) (*clust
 
 func (s machineServer) Resize(_ context.Context, r *machinepb.ResizeRequest) (*clusterpb.Placed, error) {
 	return s.change(r.GetMachine(), func(m *machine) error {
-		if m.Phase != modelpb.Phase_PHASE_RUNNING || m.Wanted != m.Phase || m.Moving != nil {
+		if m.Phase != modelpb.Phase_PHASE_RUNNING || m.Wanted != m.Phase || m.Moving != nil || m.Arriving != nil {
 			return wrongPhase(m)
 		}
 		cpus, memory, most := m.Shape.GetCpus(), m.Shape.GetMemory(), m.Shape.GetMost()

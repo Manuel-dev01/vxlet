@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -172,10 +173,10 @@ func (r *rig) restart() {
 		defer r.mu.Unlock()
 		r.told = append(r.told, pod)
 		// As the API server does, for a controller that starts later.
-		if now, err := r.kube.CoreV1().Pods(pod.Namespace).Get(ctx, pod.Name, metav1.GetOptions{}); err == nil && now.UID == pod.UID {
-			now = now.DeepCopy()
-			now.Status = pod.Status
-			_ = r.kube.Tracker().Update(corev1.SchemeGroupVersion.WithResource("pods"), now, now.Namespace)
+		patch, _ := json.Marshal([]map[string]any{
+			{"op": "test", "path": "/metadata/uid", "value": pod.UID}, {"op": "add", "path": "/status", "value": pod.Status},
+		})
+		if now, err := r.kube.CoreV1().Pods(pod.Namespace).Patch(ctx, pod.Name, types.JSONPatchType, patch, metav1.PatchOptions{}, "status"); err == nil {
 			_ = r.pods.Update(now)
 		}
 	})

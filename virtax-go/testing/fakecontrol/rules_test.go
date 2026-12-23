@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -639,7 +640,7 @@ func TestMove(t *testing.T) {
 		return err
 	}
 	refused(t, move(proto.String("c")), "no-such-node")
-	refused(t, move(proto.String("a")), "no-room")
+	refused(t, move(proto.String("a")), "") // it is there
 	refused(t, move(nil), "")
 	c.Idle()
 	if on := c.is(id, running).GetOn(); on != "b" {
@@ -647,6 +648,58 @@ func TestMove(t *testing.T) {
 	}
 	c.stop(id)
 	refused(t, move(nil), "wrong-phase")
+}
+
+// The progress of a move is told from its beginning, whenever somebody asks while it is under way.
+func TestMoving(t *testing.T) {
+	c := start(t, Workers("a", "b"))
+	id := c.run().Id
+	follow := func() ([]*machinepb.MoveProgress, error) {
+		stream, err := c.api.Machine.Moving(c.ctx, &machinepb.MovingRequest{Machine: id})
+		if err != nil {
+			return nil, err
+		}
+		var all []*machinepb.MoveProgress
+		for {
+			one, err := stream.Recv()
+			if err == io.EOF {
+				return all, nil
+			}
+			if err != nil {
+				return all, err
+			}
+			all = append(all, one)
+			if one.Step == machinepb.MoveProgress_STEP_COPYING_MEMORY {
+				c.HoldMoves(MoveArrives)
+			}
+			if one.Step == machinepb.MoveProgress_STEP_SWITCHING_OVER {
+				if now := c.is(id, running); now.GetOn() != "b" || now.GetArriving().GetFrom() != "a" || now.Moving != nil {
+					t.Errorf("on %q, arriving %v, moving %v", now.GetOn(), now.GetArriving(), now.Moving)
+				}
+				_, err := c.api.Machine.Move(c.ctx, &machinepb.MoveRequest{Machine: id})
+				refused(t, err, "wrong-phase")
+				c.HoldMoves(MoveGoes)
+			}
+		}
+	}
+	_, err := follow()
+	refused(t, err, "not-moving")
+
+	c.HoldMoves(MoveCopies)
+	must(c.api.Machine.Move(c.ctx, &machinepb.MoveRequest{Machine: id}))(t)
+	all, err := follow()
+	if last := len(all) - 1; err != nil || last != 3 || all[last].Step != machinepb.MoveProgress_STEP_DONE || all[last].GetHeldStill() != HeldStill {
+		t.Errorf("told %v, %v", all, err)
+	}
+
+	c.CallOffMove("too busy")
+	c.HoldMoves(MoveCopies)
+	must(c.api.Machine.Move(c.ctx, &machinepb.MoveRequest{Machine: id, To: proto.String("a")}))(t)
+	c.HoldMoves(MoveGoes)
+	c.Idle()
+	if now := c.is(id, running); now.GetOn() != "b" || now.GetCalledOff().GetWhy() != "too busy" || now.Moving != nil {
+		t.Errorf("on %q, called off %v", now.GetOn(), now.GetCalledOff())
+	}
 }
 
 func TestNetworks(t *testing.T) {
