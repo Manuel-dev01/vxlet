@@ -11,21 +11,18 @@ K=https://dl.k8s.io/release/v1.37.4/bin/linux/amd64/kubectl
 curl -fsSLO $K && echo "$(curl -fsSL $K.sha256)  kubectl" | sha256sum -c - && sudo install kubectl /usr/local/bin/ && rm kubectl
 echo 'export PATH=$PATH:/usr/local/go/bin:$HOME/.local/bin' >> ~/.bashrc && . ~/.bashrc
 git config --global user.name "…"; git config --global user.email "…"
-gh auth login -s write:packages && gh repo clone Manuel-dev01/vxlet ~/vxlet && cd ~/vxlet
+gh auth login && gh repo clone Manuel-dev01/vxlet ~/vxlet && cd ~/vxlet
 deploy/preflight.sh                       # goes on only when nothing is missing
 ```
 
-**2. The images of the relay and the agent.** They come before virtax, because adding them later means stopping every machine.
+**2. The images of the relay and the agent.** They come before virtax, because adding them later means stopping every machine. GitHub builds and pushes both, so no token has to be on the server:
 
 ```bash
-TAG=v0.1.0; IMAGE=ghcr.io/manuel-dev01/vxlet-kubelet-relay:$TAG      # never reuse a tag
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=$TAG" -o out/relay/vxlet ./cmd/vxlet
-podman build --platform linux/amd64 -f deploy/relay.Containerfile -t $IMAGE out/relay
-gh auth token | podman login ghcr.io -u manuel-dev01 --password-stdin && podman push $IMAGE
-make agent-image VERSION=$TAG && podman push ghcr.io/manuel-dev01/vxlet-agent:$TAG
+TAG=v0.1.0                                # never reuse a tag; the workflow refuses to
+gh workflow run images.yml -f tag=$TAG && sleep 5 && gh run watch
 ```
 
-Make both packages public on GitHub (Packages, Package settings), then check that each can be had signed out: `podman logout ghcr.io && podman pull $IMAGE`.
+A new package is private. Make both public once on GitHub (Packages, Package settings), then check that each can be had signed out: `podman pull ghcr.io/manuel-dev01/vxlet-agent:$TAG`, and the same for `vxlet-kubelet-relay`. To only build them here: `make agent-image relay-image VERSION=$TAG`.
 
 **3. virtax.** The installer works over SSH, here to the server itself.
 

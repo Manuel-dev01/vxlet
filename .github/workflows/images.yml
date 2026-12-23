@@ -1,0 +1,45 @@
+# Builds the two images that a virtax worker fetches, and pushes them to ghcr.io.
+# It runs only when somebody starts it. A tag is never used twice: the worker and
+# the machines tell versions apart by it.
+#
+# A new package is private. The worker fetches without signing in, so make it
+# public once by hand: Packages, the package, Package settings.
+name: images
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "A new version, such as v0.1.0"
+        required: true
+permissions:
+  contents: read
+  packages: write
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Check the tag
+        run: '[[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9.]+)?$ ]] || { echo "not a version: $TAG"; exit 1; }'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Sign in
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          printf %s "$TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          echo "REGISTRY=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+      - name: The tag has to be new
+        run: |
+          for image in vxlet-agent vxlet-kubelet-relay; do
+            if podman manifest inspect "docker://$REGISTRY/$image:$TAG" >/dev/null 2>&1; then echo "$image:$TAG is there already"; exit 1; fi
+          done
+      - name: Build
+        run: make agent-image relay-image VERSION="$TAG" REGISTRY="$REGISTRY"
+      - name: Push
+        run: |
+          for image in vxlet-agent vxlet-kubelet-relay; do podman push "$REGISTRY/$image:$TAG"; done

@@ -9,7 +9,7 @@ GEN_GO_VERSION      := v1.36.12
 GEN_GO_GRPC_VERSION := v1.6.2
 STATICCHECK_VERSION := v0.8.2
 
-.PHONY: build test lint proto tools agent-image e2e
+.PHONY: build test lint proto tools agent-image relay-image e2e
 
 build:
 	mkdir -p bin
@@ -36,11 +36,16 @@ tools:
 	go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@$(GEN_GO_GRPC_VERSION)
 	go install honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION)
 
-# Builds the image and leaves it on this machine. Pushing it is a step of its own.
+# Each builds an image and leaves it on this machine. Pushing it is a step of its own.
 agent-image:
 	mkdir -p bin/agent-image
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags '$(LDFLAGS)' -o bin/agent-image/agent ./agent
 	podman build --platform linux/amd64 -f agent/Containerfile -t $(REGISTRY)/vxlet-agent:$(VERSION) bin/agent-image
+
+relay-image:
+	mkdir -p bin/relay-image
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags '$(LDFLAGS)' -o bin/relay-image/vxlet ./cmd/vxlet
+	podman build --platform linux/amd64 -f deploy/relay.Containerfile -t $(REGISTRY)/vxlet-kubelet-relay:$(VERSION) bin/relay-image
 
 # On a cluster where vxlet runs, with KUBECONFIG set. All of it runs, and it fails when one part did.
 E2E ?= parity net relay guestbook forkscale storage move
