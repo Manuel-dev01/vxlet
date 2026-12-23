@@ -130,7 +130,11 @@ else
 fi
 held=$(vx port get "$port" --json | jq -r .port)
 [ "$held" = "$public_port" ] || say "the API keeps the public port it has, $held"
-url=https://$server_ip:$held
+public=https://$server_ip:$held
+# On a single server, virtax takes in a public port only from outside: the server itself gets no answer there. It
+# has a route to the machine's own address, which the machine keeps, and k3s puts that in its certificate as well.
+address=$(vx machine get "$machine" --json | jq -r '[.shape.devices[] | select(.name == "eth0") | .address][0] // empty')
+direct=${address:+https://$address:6443}
 
 # k3s writes the kubeconfig once its certificates are made. It passes through a
 # file only this user can read, and takes its place once it is whole.
@@ -140,27 +144,34 @@ trap 'rm -f "$draft"' EXIT
 say "waiting for k3s to write its kubeconfig"
 deadline=$((SECONDS + 180))
 until vx machine fs read "$machine" /etc/rancher/k3s/k3s.yaml 2>/dev/null |
-  sed "s#https://127\.0\.0\.1:6443#$url#" >"$draft" && grep -qF "server: $url" "$draft"; do
+  sed "s#https://127\.0\.0\.1:6443#$public#" >"$draft" && grep -qF "server: $public" "$draft"; do
   [ $SECONDS -lt $deadline ] ||
     die "k3s wrote no kubeconfig in 3 minutes. Its log: vx machine logs $machine --tail 50"
   sleep 2
 done
 chmod 600 "$draft"
-mv -f "$draft" "$kubeconfig"
 
-say "waiting for the API at $url"
-deadline=$((SECONDS + 180))
-until answer=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=5s get --raw /readyz 2>&1) && [ "$answer" = ok ]; do
+say "waiting for the API at $public${direct:+ or $direct}"
+deadline=$((SECONDS + 180)) url=""
+until [ -n "$url" ]; do
+  for at in "$public" $direct; do
+    answer=$(kubectl --kubeconfig "$draft" --server "$at" --request-timeout=5s get --raw /readyz 2>&1) || true
+    if [ "$answer" = ok ]; then url=$at; break; fi
+  done
+  [ -z "$url" ] || break
   if [ $SECONDS -ge $deadline ]; then
     # Asked again from inside, so that a closed port is not taken for a broken k3s.
     if vx machine exec "$machine" -- k3s kubectl get --raw /readyz >/dev/null 2>&1; then
-      die "k3s is ready inside its machine, and $url does not reach it ($answer). Look at the firewall, and at vx port get $port"
+      die "k3s is ready inside its machine, and neither $public nor ${direct:-its own address} reaches it ($answer). Look at the firewall, and at vx port get $port"
     fi
     die "k3s is not ready ($answer). Its log: vx machine logs $machine --tail 50"
   fi
   sleep 2
 done
+sed -i "s#server: $public#server: $url#" "$draft"
+mv -f "$draft" "$kubeconfig"
 
 say "k3s is ready at $url"
 say "the kubeconfig is $kubeconfig (mode 600)"
+[ "$url" = "$public" ] || say "for another computer, copy it and put $public in its server line"
 printf 'export KUBECONFIG=%q\n' "$kubeconfig"
