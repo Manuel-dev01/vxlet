@@ -45,23 +45,30 @@ Third-party parts, under their own licenses: virtual-kubelet (Apache-2.0), k3s (
 - `VIRTAX_API` and `VIRTAX_API_KEY` for that cluster, on the host where vxlet runs.
 - `kubectl`.
 
-### 1. Add the agent to the cluster
-Add this stanza to `cluster.toml` and apply it with `virtax-install up`:
+### 1. Add the agent and the relay to the cluster
+Add these to `cluster.toml` and apply it with `virtax-install up`. On a single server, do this before you start machines:
 ```toml
-[[cluster.guest_services]]
+[[cluster.host_services]]                      # carries kubelet connections to vxlet
+name   = "vxlet-kubelet"
+at     = "10.64.255.250"
+image  = "ghcr.io/manuel-dev01/vxlet-kubelet-relay:v0.1.0"
+config = { target = "127.0.0.1:10250" }
+
+[[cluster.guest_services]]                     # runs in every pod's machine
 name    = "vxlet-agent"
-image   = "<registry>/vxlet-agent:<version>"   # TODO: the published image
-command = ["agent"]
+image   = "ghcr.io/manuel-dev01/vxlet-agent:v0.1.0"
+command = ["/agent"]
 hooks   = ["before-capture", "after-start-from-point", "after-wake"]
 ```
 
-### 2. Start vxlet
+### 2. Start Kubernetes and vxlet
 ```sh
-# TODO(Day 10): exact commands, tested from a clean clone
-vxlet up          # makes the pod network and the k3s server machine, writes a kubeconfig, starts the controller
-export KUBECONFIG=$PWD/vxlet.kubeconfig
-kubectl get nodes # virtax-amd64
+# TODO(Day 10): test from a clean clone
+deploy/k3s-up.sh                               # k3s in a machine; writes ~/.kube/config-vxlet-dev
+export KUBECONFIG=~/.kube/config-vxlet-dev
+make build && bin/vxlet up                     # the node virtax-amd64 becomes Ready
 ```
+[deploy/README.md](deploy/README.md) goes from an empty server to this, and runs vxlet as a service.
 
 ### 3. Try it
 ```sh
