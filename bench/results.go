@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/Manuel-dev01/vxlet/bench/figures"
 	clusterapi "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/cluster"
@@ -92,7 +92,7 @@ func (r *results) marker(m mark) error { return json.NewEncoder(r.markers).Encod
 func (r *results) event(e event) error { return json.NewEncoder(r.events).Encode(e) }
 
 // describe adds what this measurement is made with to meta.jsonl.
-func (r *results) describe(ctx context.Context, b *bench, of *appsv1.Deployment, mode string) error {
+func (r *results) describe(ctx context.Context, b *bench, container corev1.Container, args map[string]any) error {
 	virtax, err := b.virtax.Cluster.Version(ctx, &clusterapi.VersionRequest{})
 	if err != nil {
 		return err
@@ -105,14 +105,13 @@ func (r *results) describe(ctx context.Context, b *bench, of *appsv1.Deployment,
 	if err != nil {
 		return err
 	}
-	container := of.Spec.Template.Spec.Containers[0]
 	resources, err := json.Marshal(container.Resources)
 	if err != nil {
 		return err
 	}
 	is := about{
 		T:        time.Now().UTC(),
-		Args:     map[string]any{"deployment": b.deployment, "mode": mode, "from": b.from, "to": b.to, "runs": b.runs, "work": b.work, "quiet": b.quiet.String(), "settle": b.settle.String()},
+		Args:     args,
 		Hardware: hardware(), Kernel: command("uname", "-r"), KSM: file("/sys/kernel/mm/ksm/run"),
 		Virtax: virtax.GetBuild(), Rules: virtax.GetRules(), Kubernetes: kubernetes.GitVersion, Vxlet: commit(),
 		Image: container.Image, Resources: string(resources),
@@ -236,12 +235,17 @@ func printFigures(to io.Writer, dirs []string) error {
 			kinds = append(kinds, k)
 		}
 	}
-	slices.SortFunc(kinds, func(a, b kind) int { return cmp.Or(a.from-b.from, a.n-b.n, strings.Compare(a.mode, b.mode)) }) // cold first
 	var notes []string
 	get := func(figure string, k kind) (figures.Summary, bool) {
 		summary, err := figures.Summarize(values[figure][k])
 		return summary, err == nil
 	}
+	printOthers(to, values, kinds)
+	kinds = slices.DeleteFunc(kinds, func(k kind) bool { return len(values[figureAllReady][k]) == 0 })
+	if len(kinds) == 0 {
+		return nil
+	}
+	slices.SortFunc(kinds, func(a, b kind) int { return cmp.Or(a.from-b.from, a.n-b.n, strings.Compare(a.mode, b.mode)) }) // cold first
 	cell := func(figure string, k kind, format string, slowest bool) string {
 		is, ok := get(figure, k)
 		if !ok {
