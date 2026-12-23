@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -87,7 +88,7 @@ func (a *API) start(ctx context.Context, assets string) error {
 	if a.authority, err = newAuthority(); err != nil {
 		return err
 	}
-	ports, err := freePorts(3)
+	ports, err := FreePorts(3)
 	if err != nil {
 		return err
 	}
@@ -304,16 +305,22 @@ func (a *API) files() (map[string]string, error) {
 	return paths, nil
 }
 
-// freePorts gives addresses on which nobody listens now.
-func freePorts(n int) ([]string, error) {
+// FreePorts gives addresses on which nobody listens now. The ports are below those that systems give to
+// connections: one of these could be taken before somebody listens there, or while nobody does.
+func FreePorts(n int) ([]string, error) {
 	var found []string
-	for range n {
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
+	var err error
+	for tries := 0; len(found) < n && tries < 100; tries++ {
+		var listener net.Listener
+		listener, err = net.Listen("tcp", fmt.Sprint("127.0.0.1:", 20000+rand.IntN(12000)))
 		if err != nil {
-			return nil, err
+			continue // another one is
 		}
 		defer func() { _ = listener.Close() }() // all of them at the end, so that they differ
 		found = append(found, listener.Addr().String())
+	}
+	if len(found) < n {
+		return nil, fmt.Errorf("find %d free ports: %w", n, err)
 	}
 	return found, nil
 }
