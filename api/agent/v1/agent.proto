@@ -19,6 +19,9 @@ service Agent {
   rpc PrepareFork(PrepareForkRequest) returns (Prepared);
   // Reidentify gives a machine started from a point the identity of its own pod.
   rpc Reidentify(Identity) returns (Reidentified);
+  // AwaitRun waits until the main command has started again or ended since the run that the caller knows
+  // of. It answers after 30 s at the latest.
+  rpc AwaitRun(AwaitRunRequest) returns (AwaitRunAnswer);
   // Stats reads the pod's processor, memory, network and file system use.
   rpc Stats(StatsRequest) returns (PodStats);
 }
@@ -37,12 +40,38 @@ message PodStatus {
   string address = 4;
   // /proc/sys/kernel/random/boot_id.
   string boot_id = 5;
-  // How often the main command was started again, when the agent counts it.
+  // How often the main command was started again since the machine booted.
   uint32 main_restarts = 6;
   // What the agent cannot do in this guest, such as "sock_destroy unavailable".
   repeated string warnings = 7;
   // Why the pod cannot be ready whatever its probes say, and empty when it can.
   string not_ready = 8;
+  // The last runs of the main command, the newest at the end. None before it has started.
+  repeated Run runs = 9;
+  // The main command has ended for good. The machine goes on, with its log, until it is stopped.
+  bool main_held = 10;
+}
+
+// Run is one run of the main command.
+message Run {
+  int64 started_unix_ms = 1;
+  // 0 while it runs.
+  int64 ended_unix_ms = 2;
+  // 128 and the signal's number when a signal ended it.
+  int32 exit_code = 3;
+  int32 signal = 4;
+  // Why it could not be started.
+  string message = 5;
+}
+
+message AwaitRunRequest {
+  // The last run that the caller knows of, as Status gave it; 0 for none.
+  int64 started_unix_ms = 1;
+  int64 ended_unix_ms = 2;
+}
+
+message AwaitRunAnswer {
+  bool changed = 1;
 }
 
 message ServiceTable {

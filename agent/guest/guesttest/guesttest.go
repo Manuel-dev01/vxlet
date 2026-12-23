@@ -167,3 +167,12 @@ func (m *Machine) Register(to grpc.ServiceRegistrar) {
 	initpb.RegisterGuestServer(to, m)
 	agentv1.RegisterAgentServer(to, m.Server)
 }
+
+// Runs has the shim say something of the machine's main command.
+func (m *Machine) Runs(change func(*guest.Runs)) {
+	runs := guest.ReadRuns(m.root, m.kernel.Boot)
+	change(&runs)
+	if err := runs.Keep(m.root); err != nil {
+		m.t.Error(err)
+	}
+}

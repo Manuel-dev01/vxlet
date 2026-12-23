@@ -1,0 +1,145 @@
+package guest
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"time"
+
+	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
+)
+
+const (
+	// mainDir is for the shim alone, which runs as the pod's user, so anyone may write there.
+	mainDir  = RunDir + "/main"
+	runsFile = mainDir + "/runs.json"
+	// keepRuns is how many runs are told of. The others are only counted.
+	keepRuns = 16
+	// maxRunsFile bounds what the agent reads of a file that is not its own.
+	maxRunsFile = 64 << 10
+	// lookEvery is how often AwaitRun looks at the file, and awaitTime how long it waits.
+	lookEvery, awaitTime = 250 * time.Millisecond, 30 * time.Second
+)
+
+// Run is one run of the pod's main command. The times are in Unix milliseconds.
+type Run struct {
+	Started int64  `json:"started"`
+	Ended   int64  `json:"ended,omitempty"` // 0 while it runs
+	Code    int32  `json:"code,omitempty"`
+	Signal  int32  `json:"signal,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+// Runs is what the shim keeps of the main command. It is in RunDir, so a boot begins it anew.
+type Runs struct {
+	Boot string `json:"boot"`
+	// Total is how many there were in this boot, and Last are the newest of them.
+	Total uint32 `json:"total"`
+	Last  []Run  `json:"last"`
+	// Held says that the command has ended for good, and that the shim holds the machine until it is stopped.
+	Held bool `json:"held,omitempty"`
+}
+
+// ReadRuns gives the runs of this boot, and none when nothing is known of them.
+func ReadRuns(root, boot string) Runs {
+	none := Runs{Boot: boot}
+	path := filepath.Join(root, runsFile)
+	// The pod can put anything there. What is no file, such as a pipe, could block.
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return none
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return none
+	}
+	defer file.Close()
+	text, err := io.ReadAll(io.LimitReader(file, maxRunsFile))
+	var runs Runs
+	if err != nil || json.Unmarshal(text, &runs) != nil || runs.Boot != boot || int(runs.Total) < len(runs.Last) || len(runs.Last) > keepRuns {
+		return none
+	}
+	return runs
+}
+
+// Keep writes them down.
+func (r *Runs) Keep(root string) error {
+	text, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	return put(filepath.Join(root, runsFile), text, 0o644)
+}
+
+// Begin adds a run.
+func (r *Runs) Begin(at time.Time) {
+	r.Total++
+	r.Last = append(r.Last, Run{Started: at.UnixMilli()})
+	r.Last = r.Last[max(0, len(r.Last)-keepRuns):]
+}
+
+// End says how the last run ended.
+func (r *Runs) End(at time.Time, code, signal int32, message string) {
+	last := &r.Last[len(r.Last)-1]
+	last.Ended, last.Code, last.Signal, last.Message = max(at.UnixMilli(), last.Started), code, signal, message
+}
+
+// makeMainDir makes the shim's directory.
+func (s *Server) makeMainDir() {
+	path := s.path(mainDir)
+	err := os.MkdirAll(path, 0o755)
+	if err == nil {
+		err = os.Chmod(path, fs.ModeSticky|0o777) // whatever the umask
+	}
+	if err != nil {
+		s.warn("how the main command ends cannot be kept", err)
+	}
+}
+
+func (s *Server) runs() Runs { return ReadRuns(s.root, s.system.BootID()) }
+
+// AwaitRun waits until the last run of the main command is another than the one given, or has ended since.
+// It also returns after a while in which nothing happened.
+func (s *Server) AwaitRun(ctx context.Context, request *agentv1.AwaitRunRequest) (*agentv1.AwaitRunAnswer, error) {
+	late := time.NewTimer(awaitTime)
+	defer late.Stop()
+	look := time.NewTicker(lookEvery)
+	defer look.Stop()
+	var before fs.FileInfo
+	for {
+		if info, err := os.Lstat(s.path(runsFile)); err == nil && (before == nil || !os.SameFile(before, info) || !info.ModTime().Equal(before.ModTime())) {
+			before = info
+			var last Run
+			if runs := s.runs(); len(runs.Last) > 0 {
+				last = runs.Last[len(runs.Last)-1]
+			}
+			if last.Started != request.GetStartedUnixMs() || last.Ended != request.GetEndedUnixMs() {
+				return &agentv1.AwaitRunAnswer{Changed: true}, nil
+			}
+		} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-late.C:
+			return &agentv1.AwaitRunAnswer{}, nil
+		case <-look.C:
+		}
+	}
+}
+
+// tellRuns puts what is known of the main command into the pod's status.
+func (s *Server) tellRuns(status *agentv1.PodStatus) {
+	runs := s.runs()
+	status.MainRestarts = max(runs.Total, 1) - 1
+	status.MainHeld = runs.Held
+	for _, run := range runs.Last {
+		status.Runs = append(status.Runs, &agentv1.Run{
+			StartedUnixMs: run.Started, EndedUnixMs: run.Ended, ExitCode: run.Code, Signal: run.Signal, Message: run.Message,
+		})
+	}
+}

@@ -105,6 +105,7 @@ func New(options Options) *Server {
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
 	}
+	s.makeMainDir()
 	text, err := os.ReadFile(s.path(identityFile))
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
@@ -658,7 +659,7 @@ func (s *Server) Status(context.Context, *agentv1.StatusRequest) (*agentv1.PodSt
 	s.noting.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return &agentv1.PodStatus{
+	answer := &agentv1.PodStatus{
 		Generation:   s.identity.Generation,
 		Reidentified: s.identity.Reidentified,
 		TableVersion: s.services.version.Load(),
@@ -666,5 +667,7 @@ func (s *Server) Status(context.Context, *agentv1.StatusRequest) (*agentv1.PodSt
 		BootId:       s.system.BootID(),
 		Warnings:     warnings,
 		NotReady:     s.notReady(),
-	}, nil
+	}
+	s.tellRuns(answer)
+	return answer, nil
 }

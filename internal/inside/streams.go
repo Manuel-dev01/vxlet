@@ -39,6 +39,8 @@ const timestampFormat = "2006-01-02T15:04:05.000000000Z07:00"
 // ErrAttach is what Attach answers.
 var ErrAttach = errors.New("attach is not supported by vxlet; use exec")
 
+var errPrevious = errdefs.InvalidInput("vxlet keeps no logs of a container's previous run")
+
 // errSending says that a message could not be sent. Recv gives the reason.
 var errSending = errors.New("the stream has ended")
 
@@ -60,7 +62,7 @@ func NewStreams(c *client.Client) *Streams {
 // A Tail of 0 means every line, because opts has the same 0 for `--tail=0` and for no --tail at all.
 func (s *Streams) Logs(ctx context.Context, machine string, opts api.ContainerLogOpts) (io.ReadCloser, error) {
 	if opts.Previous {
-		return nil, errdefs.InvalidInput("vxlet keeps no logs of a container's previous run")
+		return nil, errPrevious
 	}
 	request := &insidepb.LogsRequest{Machine: machine, Follow: &opts.Follow}
 	if opts.Tail > 0 {
@@ -69,26 +71,23 @@ func (s *Streams) Logs(ctx context.Context, machine string, opts api.ContainerLo
 		tail := uint32(opts.Tail)
 		request.Tail = &tail
 	}
-	since := opts.SinceTime
-	if opts.SinceSeconds > 0 {
-		since = time.Now().Add(-time.Duration(opts.SinceSeconds) * time.Second)
-	}
-
 	ctx, cancel := context.WithCancel(ctx)
 	stream, err := s.client.Inside.Logs(ctx, request)
 	if err != nil {
 		cancel()
 		return nil, logsError(err)
 	}
-	return &logReader{
-		stream: stream, cancel: cancel, since: since,
-		timestamps: opts.Timestamps, limited: opts.LimitBytes > 0, room: opts.LimitBytes,
-	}, nil
+	return newLogReader(stream, cancel, opts), nil
+}
+
+// lines are those of a log, one after the other, and then io.EOF.
+type lines interface {
+	Recv() (*insidepb.Line, error)
 }
 
 // logReader receives in Read itself, so there is no goroutine that could be left behind.
 type logReader struct {
-	stream     insidepb.Inside_LogsClient
+	stream     lines
 	cancel     context.CancelFunc
 	since      time.Time
 	timestamps bool

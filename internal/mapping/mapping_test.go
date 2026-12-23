@@ -386,25 +386,25 @@ func TestServiceLinks(t *testing.T) {
 	}
 }
 
-// virtax gives a machine the image's arguments when it is given none, and Kubernetes drops them with a command.
-func TestTheImagesArgumentsAreNotAdded(t *testing.T) {
+func TestTheCommandRunsThroughTheAgent(t *testing.T) {
+	image := []string{"serve"}
 	for _, c := range []struct {
-		command, args, imageArgs []string
-		want                     []string // the command and then the arguments
+		command, args []string
+		policy        corev1.RestartPolicy
+		want          []string
 	}{
-		{[]string{"sleep", "300"}, nil, []string{"sh"}, []string{"sleep", "|", "300"}},
-		{[]string{"/app"}, nil, []string{"serve"}, []string{agentPath, "|", "exec", "--", "/app"}},
-		{[]string{"/app"}, nil, nil, []string{"/app", "|"}},
-		{[]string{"/app", "-v"}, []string{"x"}, []string{"serve"}, []string{"/app", "-v", "|", "x"}},
-		{nil, nil, []string{"serve"}, []string{"/entry", "|", "serve"}},
+		{[]string{"sleep", "300"}, nil, "", []string{"exec", "--", "sleep", "300"}},
+		{[]string{"/app"}, nil, corev1.RestartPolicyAlways, []string{"exec", "--", "/app"}}, // without the image's arguments
+		{[]string{"/app", "-v"}, []string{"x"}, corev1.RestartPolicyNever, []string{"exec", "--hold=ended", "--", "/app", "-v", "x"}},
+		{nil, nil, corev1.RestartPolicyOnFailure, []string{"exec", "--hold=succeeded", "--", "/entry", "serve"}},
 	} {
-		in := input(func(_ *corev1.Pod, container *corev1.Container) {
-			container.Command, container.Args = c.command, c.args
+		in := input(func(pod *corev1.Pod, container *corev1.Container) {
+			pod.Spec.RestartPolicy, container.Command, container.Args = c.policy, c.command, c.args
 		})
-		in.Image = &modelpb.ImageSays{Command: []string{"/entry"}, Args: c.imageArgs}
+		in.Image = &modelpb.ImageSays{Command: []string{"/entry"}, Args: image}
 		run := inside(mustPlan(t, in)).GetRun()
-		if got := append(append(slices.Clone(run.GetCommand()), "|"), run.GetArgs()...); !slices.Equal(got, c.want) {
-			t.Errorf("command %q args %q, image %q: got %q, want %q", c.command, c.args, c.imageArgs, got, c.want)
+		if !slices.Equal(run.GetCommand(), []string{agentPath}) || !slices.Equal(run.GetArgs(), c.want) {
+			t.Errorf("command %q args %q: got %q %q, want the agent with %q", c.command, c.args, run.GetCommand(), run.GetArgs(), c.want)
 		}
 	}
 }
@@ -414,7 +414,7 @@ func TestSecretInTheCommandIsWarnedOf(t *testing.T) {
 		c.EnvFrom = []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "db"}}}}
 		c.Args = []string{"--password=$(PASSWORD)"}
 	}))
-	if got := inside(plan).GetRun().GetArgs(); !reflect.DeepEqual(got, []string{"--password=hunter2"}) {
+	if got := inside(plan).GetRun().GetArgs(); !reflect.DeepEqual(got, []string{"exec", "--", "/entry", "--password=hunter2"}) {
 		t.Errorf("args = %q", got)
 	}
 	if text := strings.Join(plan.Warnings, "\n"); !strings.Contains(text, "PASSWORD") || strings.Contains(text, "hunter2") {

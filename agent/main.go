@@ -2,8 +2,8 @@
 
 // Command agent is vxlet's guest service. Init runs it in every pod's machine as "agent SOCKET".
 //
-// "agent exec -- COMMAND ARGS…" is the shim a pod's main command can be started through: it waits until
-// the pod has its DNS and its Services, and becomes the command.
+// "agent exec -- COMMAND ARGS…" is the shim that a pod's main command is started through: it waits until the
+// pod has its DNS and its Services, runs the command, and keeps how it ended for the controller.
 package main
 
 import (
@@ -15,12 +15,10 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
-	"time"
 
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
@@ -32,8 +30,7 @@ import (
 var version = "dev"
 
 const (
-	shimWait = 5 * time.Second
-	maxLog   = 1 << 20
+	maxLog = 1 << 20
 	// The Service table of a large cluster is more than grpc-go's 4 MiB.
 	maxRequest = 64 << 20
 )
@@ -45,49 +42,16 @@ func main() {
 	case len(args) == 1 && args[0] == "version":
 		fmt.Println("vxlet-agent", version)
 	case len(args) > 0 && args[0] == "exec":
-		err = become(args[1:])
+		os.Exit(shim(args[1:]))
 	case len(args) > 0 && strings.HasPrefix(args[len(args)-1], "/"):
 		err = serve(args[len(args)-1]) // init adds the socket as the last argument
 	default:
-		err = errors.New("usage: agent SOCKET, agent exec -- COMMAND ARGS..., or agent version")
+		err = errors.New("usage: agent SOCKET, agent exec [--hold=ended|succeeded] -- COMMAND ARGS..., or agent version")
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "vxlet-agent:", err)
-		// As a shell says it: 127 for a command that is not there, 126 for one that cannot be run.
-		switch {
-		case errors.Is(err, exec.ErrNotFound), errors.Is(err, fs.ErrNotExist):
-			os.Exit(127)
-		case errors.Is(err, fs.ErrPermission):
-			os.Exit(126)
-		}
 		os.Exit(1)
 	}
-}
-
-// become waits for the pod to be ready and turns into the command, which keeps the process id, the
-// variables and the user. When the pod is not ready in time the command starts all the same.
-func become(command []string) error {
-	if len(command) > 0 && command[0] == "--" {
-		command = command[1:]
-	}
-	if len(command) == 0 {
-		return errors.New("exec was given no command")
-	}
-	boot := guest.Linux{}.BootID()
-	ready := false
-	for first := true; !ready && (first || guest.Held("", boot)); first = false {
-		ctx, cancel := context.WithTimeout(context.Background(), shimWait)
-		ready = guest.WaitReady(ctx, "", boot)
-		cancel()
-	}
-	if !ready {
-		fmt.Fprintf(os.Stderr, "vxlet-agent: the pod's DNS and Services were not there after %v; starting anyway\n", shimWait)
-	}
-	path, err := exec.LookPath(command[0])
-	if err != nil {
-		return err
-	}
-	return &fs.PathError{Op: "exec", Path: path, Err: syscall.Exec(path, command, os.Environ())}
 }
 
 func serve(socket string) error {

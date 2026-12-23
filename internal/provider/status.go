@@ -89,6 +89,9 @@ type sight struct {
 
 	started, ready bool
 	message        string // why it is not ready
+	// runs is what the agent says of the main command, and forked that the machine came out of another pod's.
+	runs   runs
+	forked bool
 	// restarts is how often the container was started again since the last sight, other than after one that
 	// said again.
 	restarts int32
@@ -159,6 +162,19 @@ func podStatus(pod *corev1.Pod, hostIP string, now metav1.Time, seen sight) core
 
 	ran := before.State.Running != nil
 	end := seen.ended()
+	rests := false // the command has ended, and init starts it again
+	if last := seen.runs.now(); last != nil && !seen.gone && seen.machine.GetPhase() != modelpb.Phase_PHASE_STOPPED {
+		switch runs := seen.runs.reckon(&container, before, *status.StartTime, seen.forked); {
+		case runs:
+		case seen.runs.held:
+			end = terminated(last, container.ContainerID)
+		default:
+			rests = true
+			container.LastTerminationState.Terminated = terminated(last, container.ContainerID)
+		}
+	}
+	running := container.State.Running
+	container.State.Running = nil
 	if end != nil && seen.again {
 		if ran || container.LastTerminationState.Terminated == nil { // or else it was told already
 			end.StartedAt, end.FinishedAt = *status.StartTime, now
@@ -179,21 +195,27 @@ func podStatus(pod *corev1.Pod, hostIP string, now metav1.Time, seen sight) core
 				end.StartedAt = before.State.Running.StartedAt
 			}
 		}
-		container.State.Terminated = end
+		container.State.Terminated, container.Started = end, new(bool)
 		status.Phase = corev1.PodFailed
 		if end.ExitCode == 0 && end.Reason == "Completed" {
 			status.Phase = corev1.PodSucceeded
 		} else if end.Reason != "Error" {
 			status.Reason, status.Message = end.Reason, end.Message
 		}
+	case rests:
+		container.State.Waiting = &corev1.ContainerStateWaiting{Reason: reasonCrashLoop, Message: "the command has ended, and is started again after a wait"}
+		container.Started = new(bool)
+		status.Phase = corev1.PodRunning
 	case seen.machine != nil && seen.machine.GetPhase() != modelpb.Phase_PHASE_STOPPED:
-		running := before.State.Running
+		container.RestartCount += seen.restarts
+		if !ran && before.LastTerminationState.Terminated != nil && container.RestartCount == before.RestartCount {
+			container.RestartCount++ // the machine was started again
+		}
 		switch {
-		case !ran && container.LastTerminationState.Terminated != nil:
-			container.RestartCount++
-			running = &corev1.ContainerStateRunning{StartedAt: now}
-		case !ran || seen.restarts > 0:
-			container.RestartCount += seen.restarts
+		case running != nil && seen.restarts == 0:
+		case ran && seen.restarts == 0:
+			running = before.State.Running
+		default:
 			running = &corev1.ContainerStateRunning{StartedAt: now}
 		}
 		container.State.Running = running

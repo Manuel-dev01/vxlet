@@ -106,16 +106,18 @@ type worker struct {
 
 	// The run of the container, as far as this controller knows it.
 	boot      string         // the guest's boot, and
-	runs      uint32         // how often its command was started again in it, when it was last asked
+	runAt     int64          // when the run of its command began that was seen last, 0 before one was, and
+	follower  *follower      // what waits for its end
 	anew      time.Time      // when the container was seen to run anew, if it was
 	resume    *inside.Resume // what was known of it before there was a prober
 	started   chan error     // how its postStart hook ended
 	prober    *inside.Prober
 	endProber func()
 
-	halt halt
-	kill *kill // set while the container is stopped to be started again
-	down bool  // the machine was seen stopped, and not since to be on its way up
+	logged bool // the log was kept, or could not be
+	halt   halt
+	kill   *kill // set while the container is stopped to be started again
+	down   bool  // the machine was seen stopped, and not since to be on its way up
 	// ended is when it ended, while it waits to be started again.
 	ended     time.Time
 	crashes   crashes
@@ -308,6 +310,7 @@ func (w *worker) send(again bool) {
 
 func (w *worker) run(ctx context.Context) {
 	defer w.stopProber()
+	defer w.unawait()
 	retry := firstRetry
 	for ctx.Err() == nil {
 		w.mu.Lock()
@@ -376,6 +379,7 @@ func (w *worker) step(ctx context.Context) (time.Duration, error) {
 	}
 	if ended(pod) {
 		w.stopProber()
+		w.unawait()
 		w.unmovable(ctx, pod)
 		if w.mu.Lock(); w.told {
 			w.mu.Unlock()
@@ -386,7 +390,7 @@ func (w *worker) step(ctx context.Context) (time.Duration, error) {
 			w.mu.Unlock()
 			w.send(false)
 		}
-		return idle, nil // it stays as it ended until it is deleted
+		return w.finish(ctx, machine) // and it stays as it ended until it is deleted
 	}
 	until := deadline(pod)
 	if expired(pod) {
@@ -423,6 +427,7 @@ func expired(pod *corev1.Pod) bool {
 func (w *worker) expire(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed) (time.Duration, error) {
 	stopped := modelpb.Phase_PHASE_STOPPED
 	if machine != nil && (machine.GetPhase() != stopped || machine.GetWanted() != stopped) {
+		w.keepLog(ctx, machine) // without what it writes while it stops
 		return w.stop(ctx, pod, machine, graceOf(pod.Spec.TerminationGracePeriodSeconds))
 	}
 	w.stopProber()
@@ -833,7 +838,10 @@ func (w *worker) root(ctx context.Context, pod *corev1.Pod, image *modelpb.Disk,
 // watch sees to a machine that is there.
 func (w *worker) watch(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed) (time.Duration, error) {
 	w.moving(pod, machine)
-	seen := sight{machine: machine}
+	seen := sight{machine: machine, forked: w.comesWarm(pod, machine)}
+	if machine.GetPhase() != modelpb.Phase_PHASE_RUNNING {
+		w.unawait()
+	}
 	if stopped := modelpb.Phase_PHASE_STOPPED; machine.GetPhase() == stopped && machine.GetWanted() == stopped {
 		w.down = true
 	} else if w.down {
@@ -869,7 +877,7 @@ func (w *worker) watch(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 		seen.started, seen.message = true, "the machine is hibernated"
 	case modelpb.Phase_PHASE_STOPPED:
 		w.stopProber()
-		w.boot, w.runs, w.anew, w.resume = "", 0, time.Time{}, nil
+		w.boot, w.runAt, w.anew, w.resume = "", 0, time.Time{}, nil
 		if w.kill != nil {
 			seen.why = w.kill.why
 		}
@@ -941,15 +949,9 @@ func (w *worker) serve(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 	call, cancel := context.WithTimeout(ctx, agentTime)
 	defer cancel()
 	status, err := agent.Status(call, &agentv1.StatusRequest{})
-	if boot, runs := status.GetBootId(), status.GetMainRestarts(); err == nil && (boot != w.boot || runs != w.runs) {
-		if w.boot != "" { // the container runs anew, without this controller's doing
-			w.anew, w.resume, seen.restarts = time.Now(), nil, 1
-			if boot == w.boot && runs > w.runs {
-				seen.restarts = int32(runs - w.runs)
-			}
-		}
-		w.stopProber() // and what it said of the run before
-		w.boot, w.runs = boot, runs
+	if err == nil {
+		w.look(pod, status, seen)
+		w.await(agent, seen.runs.now())
 	}
 	if handled, after, err := w.ailing(ctx, pod, machine, err); handled {
 		w.serves(seen)
@@ -982,6 +984,12 @@ func (w *worker) serve(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 	}
 	w.poll = firstPoll
 
+	if last := seen.runs.now(); last.GetEndedUnixMs() != 0 {
+		if seen.runs.held {
+			return 0, nil // the machine is to be stopped
+		}
+		return w.renew(ctx, pod)
+	}
 	if w.prober == nil {
 		done, err := w.postStart(pod, machine)
 		if err != nil {
@@ -999,6 +1007,29 @@ func (w *worker) serve(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 		w.offer(pod, machine)
 	}
 	return w.renew(ctx, pod)
+}
+
+// look sees whether the container's command runs anew or has ended, without this controller's doing. What the
+// probes said is of the run before then.
+func (w *worker) look(pod *corev1.Pod, status *agentv1.PodStatus, seen *sight) {
+	seen.runs = runsOf(status)
+	last := seen.runs.now()
+	booted := w.boot != "" && w.boot != status.GetBootId()
+	again := w.runAt != 0 && last.GetStartedUnixMs() != w.runAt
+	if w.boot == "" && last != nil && len(pod.Status.ContainerStatuses) > 0 { // with no controller there
+		running := pod.Status.ContainerStatuses[0].State.Running
+		again = running != nil && seen.runs.since(running.StartedAt) > 0
+	}
+	if booted && len(pod.Status.ContainerStatuses) > 0 && pod.Status.ContainerStatuses[0].State.Running != nil {
+		seen.restarts = 1
+	}
+	if booted || again {
+		w.anew, w.resume = time.Now(), nil
+	}
+	if booted || again || last.GetEndedUnixMs() != 0 {
+		w.stopProber()
+	}
+	w.boot, w.runAt = status.GetBootId(), last.GetStartedUnixMs()
 }
 
 // renew makes the pod's tokens anew when it is time, and says when to look again. After a restart of the
@@ -1066,6 +1097,7 @@ func (w *worker) clear(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 	if err := w.p.leftovers(ctx, w.uid); err != nil {
 		return 0, err
 	}
+	w.p.dropLog(w.uid)
 	// Last, since the pod's name can be given out again after it.
 	w.tell(sight{machine: w.last, gone: true, removing: true})
 	return 0, errDone

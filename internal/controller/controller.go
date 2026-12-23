@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -150,7 +151,7 @@ func Run(ctx context.Context, cfg Config) error {
 		Pods: pods.Lister(), ConfigMaps: core.ConfigMaps().Lister(), Secrets: core.Secrets().Lister(), Services: core.Services().Lister(),
 		Claims: core.PersistentVolumeClaims().Lister(), Volumes: core.PersistentVolumes().Lister(),
 		Image: image(disks, core.Secrets().Lister(), cfg.Architecture, cfg.Log),
-		Table: services.Table, Forks: forks, AgentVersion: cfg.Version, Events: events, Log: cfg.Log,
+		Table: services.Table, Forks: forks, AgentVersion: cfg.Version, LogDir: filepath.Join(cfg.Dir, "logs", name), Events: events, Log: cfg.Log,
 	})
 	if err := follow(ctx, core.Secrets().Informer(), core.ConfigMaps().Informer(), p, cfg.Log); err != nil {
 		return err

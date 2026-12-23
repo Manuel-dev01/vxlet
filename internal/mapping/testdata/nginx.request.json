@@ -102,10 +102,13 @@
           },
           "run": {
             "args": [
+              "exec",
+              "--",
+              "/entry",
               "serve"
             ],
             "command": [
-              "/entry"
+              "/virtax/services/vxlet-agent/agent"
             ],
             "whenItEnds": "WHEN_IT_ENDS_RESTART"
           },

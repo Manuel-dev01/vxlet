@@ -94,11 +94,15 @@
           },
           "run": {
             "args": [
+              "exec",
+              "--hold=succeeded",
+              "--",
+              "/bin/worker",
               "--db=pg://app:hunter2@db",
               "--mode=fast"
             ],
             "command": [
-              "/bin/worker"
+              "/virtax/services/vxlet-agent/agent"
             ],
             "user": "1000",
             "whenItEnds": "WHEN_IT_ENDS_RESTART_ON_FAILURE",

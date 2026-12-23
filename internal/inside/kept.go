@@ -1,0 +1,131 @@
+package inside
+
+import (
+	"bufio"
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/virtual-kubelet/virtual-kubelet/errdefs"
+	"github.com/virtual-kubelet/virtual-kubelet/node/api"
+	"google.golang.org/protobuf/proto"
+
+	insidepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/inside"
+)
+
+// maxKept is the most that is kept of a log, by its file's size. The kubelet's limit is the same.
+const maxKept = 10 << 20
+
+// KeepLog writes what the container's command wrote to a file, since the cluster gives no log of a machine that is
+// stopped. When there is more than fits, the newest lines are kept.
+func (s *Streams) KeepLog(ctx context.Context, machine, path string) error {
+	stream, err := s.client.Inside.Logs(ctx, &insidepb.LogsRequest{Machine: machine, Follow: proto.Bool(false)})
+	if err != nil {
+		return logsError(err)
+	}
+	var lines [][]byte
+	size := 0
+	for {
+		line, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return logsError(err)
+		}
+		text, err := proto.Marshal(line)
+		if err != nil {
+			return err
+		}
+		text = append(binary.AppendUvarint(nil, uint64(len(text))), text...)
+		lines, size = append(lines, text), size+len(text)
+		for size > maxKept && len(lines) > 1 {
+			size -= len(lines[0])
+			lines[0], lines = nil, lines[1:]
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), ".log-*") // mode 600: a log can hold a secret
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	to := bufio.NewWriter(file)
+	for _, line := range lines {
+		_, _ = to.Write(line) // Flush says it
+	}
+	if err := errors.Join(to.Flush(), file.Close()); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), path)
+}
+
+// KeptLog is Logs for a log that KeepLog kept. It is complete, so there is nothing to follow.
+func KeptLog(path string, opts api.ContainerLogOpts) (io.ReadCloser, error) {
+	if opts.Previous {
+		return nil, errPrevious
+	}
+	file, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errdefs.NotFound("the container has ended, and its log was not kept")
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	from := bufio.NewReader(io.LimitReader(file, 2*maxKept))
+	var lines []*insidepb.Line
+	for {
+		size, err := binary.ReadUvarint(from)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil || size > 2*maxKept {
+			return nil, fmt.Errorf("the kept log is damaged: %w", errors.Join(err, io.ErrUnexpectedEOF))
+		}
+		text := make([]byte, size)
+		line := &insidepb.Line{}
+		if _, err := io.ReadFull(from, text); err != nil {
+			return nil, fmt.Errorf("the kept log is damaged: %w", err)
+		}
+		if err := proto.Unmarshal(text, line); err != nil {
+			return nil, fmt.Errorf("the kept log is damaged: %w", err)
+		}
+		lines = append(lines, line)
+	}
+	if opts.Tail > 0 {
+		lines = lines[max(0, len(lines)-opts.Tail):]
+	}
+	return newLogReader((*kept)(&lines), func() {}, opts), nil
+}
+
+// kept gives the lines of a kept log.
+type kept []*insidepb.Line
+
+func (k *kept) Recv() (*insidepb.Line, error) {
+	if len(*k) == 0 {
+		return nil, io.EOF
+	}
+	line := (*k)[0]
+	*k = (*k)[1:]
+	return line, nil
+}
+
+// newLogReader gives the lines as opts wants them, except for the tail, which was taken already.
+func newLogReader(from lines, cancel context.CancelFunc, opts api.ContainerLogOpts) *logReader {
+	since := opts.SinceTime
+	if opts.SinceSeconds > 0 {
+		since = time.Now().Add(-time.Duration(opts.SinceSeconds) * time.Second)
+	}
+	return &logReader{
+		stream: from, cancel: cancel, since: since,
+		timestamps: opts.Timestamps, limited: opts.LimitBytes > 0, room: opts.LimitBytes,
+	}
+}

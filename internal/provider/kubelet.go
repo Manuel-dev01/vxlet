@@ -1,8 +1,10 @@
 package provider
 
 import (
+	"cmp"
 	"context"
 	"io"
+	"os"
 
 	"github.com/virtual-kubelet/virtual-kubelet/errdefs"
 	"github.com/virtual-kubelet/virtual-kubelet/node/api"
@@ -12,6 +14,8 @@ import (
 	machinepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/machine"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 
+	"github.com/Manuel-dev01/vxlet/internal/inside"
+	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 )
 
@@ -56,6 +60,10 @@ func (p *Provider) GetContainerLogs(
 	machine, err := p.container(ctx, namespace, podName, containerName)
 	if err != nil {
 		return nil, err
+	}
+	if machine.GetPhase() == modelpb.Phase_PHASE_STOPPED {
+		uid := types.UID(machine.GetLabels()[state.LabelPodUID])
+		return inside.KeptLog(cmp.Or(p.logPath(uid), os.DevNull), opts)
 	}
 	return p.streams.Logs(ctx, machine.GetId(), opts)
 }

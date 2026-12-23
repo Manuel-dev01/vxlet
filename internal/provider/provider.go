@@ -69,6 +69,9 @@ type Config struct {
 	// AgentVersion is that of the agent that a machine gets. A pod does not start from the memory of one that has
 	// another.
 	AgentVersion string
+	// LogDir is the directory for the logs of containers that have ended, whose machines are stopped and give none.
+	// They are not kept when it is empty.
+	LogDir string
 	// Events takes what happens to the pods, for kubectl describe. It may be nil.
 	Events record.EventRecorder
 
@@ -439,6 +442,9 @@ func (p *Provider) adopt(ctx context.Context) error {
 			}
 			p.mu.Unlock()
 		}
+	}
+	if len(failed) == 0 {
+		p.dropLogs()
 	}
 	return errors.Join(failed...)
 }

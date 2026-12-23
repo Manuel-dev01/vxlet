@@ -97,6 +97,8 @@ type rig struct {
 	stopNow    context.CancelFunc
 	// hangs has every agent answer nothing, and probeHangs only no probe.
 	hangs, probeHangs atomic.Bool
+	agents            sync.Map // inGuest by machine
+	logs              string
 	// reidentify answers in the place of the agents, when it is set and gives something.
 	reidentify atomic.Pointer[func(*agentv1.Identity) (*agentv1.Reidentified, error)]
 
@@ -113,8 +115,11 @@ func newRig(t *testing.T, options ...fakecontrol.Option) *rig {
 	r := &rig{
 		t: t, kube: fake.NewClientset(), pods: index(), configMaps: index(), secrets: index(), sets: index(), claims: index(), volumes: index(), events: record.NewFakeRecorder(1000),
 	}
+	r.logs = t.TempDir()
 	r.cluster = fakecontrol.New(t, append(options, fakecontrol.GuestService(agentv1.ServiceName, func(host fakecontrol.Host, from any) fakecontrol.Guest {
-		return inGuest{boot(host, from), r}
+		in := inGuest{boot(host, from), r}
+		r.agents.Store(host.Machine(), in)
+		return in
 	}))...)
 	r.api = r.cluster.Dial()
 	r.kube.PrependReactor("create", "serviceaccounts", func(action clienttesting.Action) (bool, runtime.Object, error) {
@@ -163,7 +168,7 @@ func (r *rig) restart() {
 		Pods: corev1listers.NewPodLister(r.pods), ConfigMaps: corev1listers.NewConfigMapLister(r.configMaps),
 		Secrets: corev1listers.NewSecretLister(r.secrets), Services: corev1listers.NewServiceLister(services),
 		Image: func(context.Context, *corev1.Pod, *corev1.Container) (*modelpb.Disk, error) { return r.image, nil },
-		Table: r.table.Load, Events: r.events, Forks: forks, AgentVersion: "test",
+		Table: r.table.Load, Events: r.events, Forks: forks, AgentVersion: "test", LogDir: r.logs,
 		Claims: corev1listers.NewPersistentVolumeClaimLister(r.claims), Volumes: corev1listers.NewPersistentVolumeLister(r.volumes),
 	})
 	r.Provider = p

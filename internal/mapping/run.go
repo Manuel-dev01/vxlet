@@ -1,6 +1,7 @@
 package mapping
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -27,18 +28,21 @@ func ResolveCommand(container *corev1.Container, image *modelpb.ImageSays, vars 
 // agentPath is where the worker puts the agent in a pod's machine.
 const agentPath = "/virtax/services/vxlet-agent/agent"
 
-// withoutImageArgs says the same command so that virtax does not add the image's arguments to it. It does so
-// whenever a machine is given none, also when it is given a command: "sleep 300" from an image that says "sh" would
-// run "sleep 300 sh". The command's own words after the first go as arguments, and a command of one word is run by
-// the agent's shim, whose arguments they are then.
-func withoutImageArgs(command, args []string, image *modelpb.ImageSays) (_, _ []string) {
-	if len(args) > 0 || len(command) == 0 || len(image.GetArgs()) == 0 {
-		return command, args
+// throughShim has the agent run the command. The agent waits for the pod's DNS and Services first, and keeps how
+// the command ended, which virtax does not say. When the command is not started again, the agent holds the machine
+// until the controller knows of it.
+//
+// It also has virtax not add the image's arguments, as it does to a command without any of its own. Kubernetes
+// drops them when a pod has a command.
+func throughShim(command, args []string, policy corev1.RestartPolicy) (_, _ []string) {
+	shim := []string{"exec"}
+	switch policy {
+	case corev1.RestartPolicyNever:
+		shim = append(shim, "--hold=ended")
+	case corev1.RestartPolicyOnFailure:
+		shim = append(shim, "--hold=succeeded")
 	}
-	if len(command) > 1 {
-		return command[:1], command[1:]
-	}
-	return []string{agentPath}, []string{"exec", "--", command[0]}
+	return []string{agentPath}, slices.Concat(shim, []string{"--"}, command, args)
 }
 
 func expandAll(texts []string, vars func(string) (string, bool)) []string {
@@ -113,7 +117,7 @@ func (b *builder) run() (*modelpb.Run, error) {
 		b.plan.Warnings = append(b.plan.Warnings, "the command names the secret variable "+name+
 			", so its value is part of the machine's command, which virtax shows")
 	}
-	command, args = withoutImageArgs(command, args, b.in.Image)
+	command, args = throughShim(command, args, b.pod.Spec.RestartPolicy)
 	run := &modelpb.Run{
 		Command:    command,
 		Args:       args,

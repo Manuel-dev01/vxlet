@@ -28,6 +28,7 @@ const (
 	Agent_Probe_FullMethodName         = "/vxlet.agent.v1.Agent/Probe"
 	Agent_PrepareFork_FullMethodName   = "/vxlet.agent.v1.Agent/PrepareFork"
 	Agent_Reidentify_FullMethodName    = "/vxlet.agent.v1.Agent/Reidentify"
+	Agent_AwaitRun_FullMethodName      = "/vxlet.agent.v1.Agent/AwaitRun"
 	Agent_Stats_FullMethodName         = "/vxlet.agent.v1.Agent/Stats"
 )
 
@@ -46,6 +47,9 @@ type AgentClient interface {
 	PrepareFork(ctx context.Context, in *PrepareForkRequest, opts ...grpc.CallOption) (*Prepared, error)
 	// Reidentify gives a machine started from a point the identity of its own pod.
 	Reidentify(ctx context.Context, in *Identity, opts ...grpc.CallOption) (*Reidentified, error)
+	// AwaitRun waits until the main command has started again or ended since the run that the caller knows
+	// of. It answers after 30 s at the latest.
+	AwaitRun(ctx context.Context, in *AwaitRunRequest, opts ...grpc.CallOption) (*AwaitRunAnswer, error)
 	// Stats reads the pod's processor, memory, network and file system use.
 	Stats(ctx context.Context, in *StatsRequest, opts ...grpc.CallOption) (*PodStats, error)
 }
@@ -108,6 +112,16 @@ func (c *agentClient) Reidentify(ctx context.Context, in *Identity, opts ...grpc
 	return out, nil
 }
 
+func (c *agentClient) AwaitRun(ctx context.Context, in *AwaitRunRequest, opts ...grpc.CallOption) (*AwaitRunAnswer, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AwaitRunAnswer)
+	err := c.cc.Invoke(ctx, Agent_AwaitRun_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *agentClient) Stats(ctx context.Context, in *StatsRequest, opts ...grpc.CallOption) (*PodStats, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(PodStats)
@@ -133,6 +147,9 @@ type AgentServer interface {
 	PrepareFork(context.Context, *PrepareForkRequest) (*Prepared, error)
 	// Reidentify gives a machine started from a point the identity of its own pod.
 	Reidentify(context.Context, *Identity) (*Reidentified, error)
+	// AwaitRun waits until the main command has started again or ended since the run that the caller knows
+	// of. It answers after 30 s at the latest.
+	AwaitRun(context.Context, *AwaitRunRequest) (*AwaitRunAnswer, error)
 	// Stats reads the pod's processor, memory, network and file system use.
 	Stats(context.Context, *StatsRequest) (*PodStats, error)
 	mustEmbedUnimplementedAgentServer()
@@ -159,6 +176,9 @@ func (UnimplementedAgentServer) PrepareFork(context.Context, *PrepareForkRequest
 }
 func (UnimplementedAgentServer) Reidentify(context.Context, *Identity) (*Reidentified, error) {
 	return nil, status.Error(codes.Unimplemented, "method Reidentify not implemented")
+}
+func (UnimplementedAgentServer) AwaitRun(context.Context, *AwaitRunRequest) (*AwaitRunAnswer, error) {
+	return nil, status.Error(codes.Unimplemented, "method AwaitRun not implemented")
 }
 func (UnimplementedAgentServer) Stats(context.Context, *StatsRequest) (*PodStats, error) {
 	return nil, status.Error(codes.Unimplemented, "method Stats not implemented")
@@ -274,6 +294,24 @@ func _Agent_Reidentify_Handler(srv interface{}, ctx context.Context, dec func(in
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Agent_AwaitRun_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AwaitRunRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServer).AwaitRun(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Agent_AwaitRun_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServer).AwaitRun(ctx, req.(*AwaitRunRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _Agent_Stats_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(StatsRequest)
 	if err := dec(in); err != nil {
@@ -318,6 +356,10 @@ var Agent_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Reidentify",
 			Handler:    _Agent_Reidentify_Handler,
+		},
+		{
+			MethodName: "AwaitRun",
+			Handler:    _Agent_AwaitRun_Handler,
 		},
 		{
 			MethodName: "Stats",
