@@ -1,0 +1,282 @@
+#!/usr/bin/env bash
+# What kubectl and a pod may expect of any node: logs, exec, port-forward, files, variables, restarts, probes.
+#   KUBECONFIG=~/.kube/config-vxlet-dev test/e2e/parity.sh          ONLY="logs exec_tty" for some of it
+cd "$(dirname "$0")/../.."
+source test/e2e/lib.sh
+
+case_logs() {
+  k apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: talker}
+spec:
+  terminationGracePeriodSeconds: 1
+  containers:
+  - name: main
+    image: $BUSYBOX
+    command: [sh, -c, 'echo first; echo to-stderr >&2; i=0; while :; do i=\$((i+1)); echo line-\$i; sleep 1; done']
+YAML
+  ready talker
+  eventually 20 sh -c 'kubectl -n "$NS" logs talker | grep -q line-3'
+  k logs talker | has -x first || fail "the first line is not there"
+  k logs talker | has -x to-stderr || fail "stderr is not there"
+  same 1 "$(k logs talker --tail=1 | wc -l | tr -d ' ')" "the number of lines of --tail=1"
+  k logs talker --timestamps --tail=1 | has -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]+ line-' || fail "no timestamp: $(k logs talker --timestamps --tail=1)"
+  ! k logs talker --since=2s | has -x first || fail "--since=2s gives the first line"
+  local before after
+  before=$(k logs talker --tail=1)
+  after=$( (timeout 5 kubectl -n "$NS" logs -f talker --tail=1 || true) | tail -n 1)
+  [ "$before" != "$after" ] || fail "logs -f gives nothing new in 5 s"
+}
+
+case_exec() {
+  sleeper shell
+  ready shell
+  same "a b" "$(k exec shell -- echo a b)" "the output"
+  local code=0
+  k exec shell -- sh -c 'exit 7' 2>/dev/null || code=$?
+  same 7 $code "the exit code"
+  same 65536 "$(head -c 65536 /dev/zero | k exec -i shell -- wc -c | tr -d ' ')" "the size of what came in"
+  same err "$(k exec shell -- sh -c 'echo out; echo err >&2' 2>&1 >/dev/null)" "stderr"
+}
+
+case_exec_tty() {
+  command -v script >/dev/null || skip "script is not installed here"
+  sleeper tty
+  ready tty
+  local said
+  said=$(script -qec "stty rows 41 cols 107; kubectl -n $NS exec -it tty -- sh -c 'tty; sleep 1; stty size'" /dev/null </dev/null)
+  grep -q '/dev/' <<<"$said" || fail "no terminal: $said"
+  grep -q '41 107' <<<"$said" || fail "the terminal has another size: $said"
+}
+
+case_copy() {
+  sleeper copy
+  ready copy
+  head -c 3000000 /dev/urandom >"$WORK/there"
+  k cp "$WORK/there" copy:/tmp/file >/dev/null
+  k cp copy:/tmp/file "$WORK/back" >/dev/null
+  cmp "$WORK/there" "$WORK/back" || fail "the file came back changed"
+}
+
+case_port_forward() {
+  k run web --image="$NGINX" --restart=Never >/dev/null
+  ready web
+  k port-forward pod/web :80 >"$WORK/forward" 2>&1 &
+  local forward=$! port
+  trap 'kill $forward 2>/dev/null' EXIT
+  eventually 10 grep -q 'Forwarding from 127' "$WORK/forward"
+  port=$(sed -n 's/.*127.0.0.1:\([0-9]*\) .*/\1/p' "$WORK/forward")
+  for _ in 1 2 3; do curl -sf -m 5 "http://127.0.0.1:$port/" | has nginx || fail "no answer through the port"; done
+}
+
+case_variables() {
+  k create configmap settings --from-literal=MODE=fast --from-literal=LEVEL=3 >/dev/null
+  k create secret generic login --from-literal=PASSWORD='p a$s' >/dev/null
+  sleeper vars "    envFrom:
+    - configMapRef: {name: settings}
+    env:
+    - {name: LEVEL, value: '4'}
+    - {name: PASSWORD, valueFrom: {secretKeyRef: {name: login, key: PASSWORD}}}
+    - {name: URL, value: 'pg://\$(PASSWORD)@db'}
+    - {name: POD, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+    - {name: MEMORY, valueFrom: {resourceFieldRef: {resource: limits.memory}}}
+    resources: {limits: {cpu: '1', memory: 512Mi}}"
+  ready vars
+  same 'fast|4|p a$s|pg://p a$s@db|vars|536870912' "$(k exec vars -- sh -c 'echo "$MODE|$LEVEL|$PASSWORD|$URL|$POD|$MEMORY"')" "the variables"
+}
+
+case_files() {
+  k create secret generic key --from-literal=id=hunter2 >/dev/null
+  head -c 900000 /dev/urandom | base64 -w 0 | head -c 900000 >"$WORK/big"
+  k create configmap big --from-file=big="$WORK/big" >/dev/null
+  k create configmap live --from-literal=value=one >/dev/null
+  k apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: files, labels: {a: b}}
+spec:
+  terminationGracePeriodSeconds: 1
+  containers:
+  - name: main
+    image: $BUSYBOX
+    command: [sleep, infinity]
+    volumeMounts:
+    - {name: key, mountPath: /key}
+    - {name: big, mountPath: /big}
+    - {name: live, mountPath: /live}
+    - {name: about, mountPath: /about}
+    - {name: empty, mountPath: /empty}
+  volumes:
+  - {name: key, secret: {secretName: key, defaultMode: 0400}}
+  - {name: big, configMap: {name: big}}
+  - {name: live, configMap: {name: live}}
+  - {name: about, downwardAPI: {items: [{path: labels, fieldRef: {fieldPath: metadata.labels}}]}}
+  - {name: empty, emptyDir: {}}
+YAML
+  ready files
+  same hunter2 "$(k exec files -- cat /key/id)" "the secret file"
+  same 400 "$(k exec files -- stat -L -c %a /key/id)" "its mode"
+  same "$(sha256sum <"$WORK/big")" "$(k exec files -- sh -c 'sha256sum </big/big')" "the sum of the large file"
+  same 'a="b"' "$(k exec files -- cat /about/labels)" "the labels file"
+  k exec files -- sh -c 'echo x >/empty/x && cat /empty/x' >/dev/null || fail "the emptyDir cannot be written"
+  k patch configmap live -p '{"data":{"value":"two"}}' >/dev/null
+  eventually 90 sh -c '[ "$(kubectl -n "$NS" exec files -- cat /live/value)" = two ]'
+}
+
+case_missing_secret() {
+  sleeper lacks "    env: [{name: P, valueFrom: {secretKeyRef: {name: later, key: p}}}]"
+  eventually 30 sh -c '[ "$(kubectl -n "$NS" get pod lacks -o "jsonpath={.status.containerStatuses[0].state.waiting.reason}")" = CreateContainerConfigError ]'
+  eventually 10 has_event Pod/lacks MandatorySecretNotFound
+  k create secret generic later --from-literal=p=here >/dev/null
+  ready lacks
+  same here "$(k exec lacks -- sh -c 'echo $P')" "the variable"
+}
+
+# once NAME POLICY COMMAND: a pod whose command ends.
+once() {
+  k apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: $1}
+spec:
+  restartPolicy: $2
+  terminationGracePeriodSeconds: 1
+  containers:
+  - name: main
+    image: $BUSYBOX
+    command: [sh, -c, '$3']
+    volumeMounts: [{name: kept, mountPath: /kept}]
+  volumes: [{name: kept, emptyDir: {}}]
+YAML
+}
+
+is_phase() { [ "$(of "$1" '{.status.phase}')" = "$2" ]; }
+
+case_restart_never() {
+  once ends Never 'echo bye; exit 3'
+  eventually 60 is_phase ends Failed
+  same 3 "$(of ends '{.status.containerStatuses[0].state.terminated.exitCode}')" "the exit code"
+  same bye "$(k logs ends)" "the log of a pod that has ended"
+  once works Never 'exit 0'
+  eventually 60 is_phase works Succeeded
+}
+
+case_restart_on_failure() {
+  once again OnFailure '[ -e /kept/x ] && exit 0; touch /kept/x; exit 1'
+  eventually 90 is_phase again Succeeded
+  same 1 "$(of again '{.status.containerStatuses[0].restartCount}')" "the restarts"
+}
+
+case_restart_always() {
+  once crashes Always 'sleep 1; exit 1'
+  eventually 90 sh -c '[ "$(kubectl -n "$NS" get pod crashes -o "jsonpath={.status.containerStatuses[0].restartCount}")" -ge 2 ]'
+  eventually 60 sh -c '[ "$(kubectl -n "$NS" get pod crashes -o "jsonpath={.status.containerStatuses[0].state.waiting.reason}")" = CrashLoopBackOff ]'
+}
+
+case_grace() {
+  k apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: polite}
+spec:
+  terminationGracePeriodSeconds: 60
+  containers:
+  - {name: main, image: $BUSYBOX, command: [sh, -c, 'trap "sleep 3; exit 0" TERM; while :; do sleep 0.2; done']}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: deaf}
+spec:
+  terminationGracePeriodSeconds: 5
+  containers:
+  - {name: main, image: $BUSYBOX, command: [sh, -c, 'trap "" TERM; while :; do sleep 0.2; done']}
+YAML
+  ready polite
+  ready deaf
+  local began=$SECONDS took
+  k delete pod polite >/dev/null
+  took=$((SECONDS - began))
+  { [ $took -ge 3 ] && [ $took -lt 20 ]; } || fail "a pod that stops in 3 s was gone after $took s, with a grace of 60 s"
+  began=$SECONDS
+  k delete pod deaf >/dev/null
+  took=$((SECONDS - began))
+  { [ $took -ge 5 ] && [ $took -lt 20 ]; } || fail "a pod that does not stop was gone after $took s, with a grace of 5 s"
+}
+
+case_liveness() {
+  sleeper alive "    livenessProbe: {exec: {command: [test, '!', -e, /tmp/dead]}, periodSeconds: 1, failureThreshold: 2}"
+  ready alive
+  k exec alive -- touch /tmp/dead || true
+  eventually 60 sh -c '[ "$(kubectl -n "$NS" get pod alive -o "jsonpath={.status.containerStatuses[0].restartCount}")" -ge 1 ]'
+  eventually 10 has_event Pod/alive Unhealthy
+}
+
+case_resources() {
+  sleeper sized "    resources: {limits: {cpu: '2', memory: 768Mi}}"
+  ready sized
+  same 2 "$(k exec sized -- nproc)" "the processors"
+  local kib
+  kib=$(k exec sized -- awk '/MemTotal/{print $2}' /proc/meminfo)
+  { [ "$kib" -gt $((600 * 1024)) ] && [ "$kib" -le $((768 * 1024)) ]; } || fail "it has $kib KiB of memory, and asked for 768 MiB"
+}
+
+case_job() {
+  k create job sum --image="$BUSYBOX" -- sh -c 'echo $((6*7))' >/dev/null
+  k wait --for=condition=Complete job/sum --timeout=90s >/dev/null || fail "the job does not end"
+  same 42 "$(k logs job/sum)" "what it wrote"
+}
+
+case_statefulset() {
+  k apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Service
+metadata: {name: peers}
+spec: {clusterIP: None, selector: {app: peer}, ports: [{port: 80}]}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: peer}
+spec:
+  serviceName: peers
+  replicas: 2
+  selector: {matchLabels: {app: peer}}
+  template:
+    metadata: {labels: {app: peer}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers: [{name: main, image: $NGINX}]
+YAML
+  k rollout status statefulset/peer --timeout=120s >/dev/null || fail "it is not rolled out"
+  local first
+  first=$(of peer-0 '{.metadata.uid}')
+  same peer-0 "$(k exec peer-0 -- hostname)" "the host name"
+  k delete pod peer-0 >/dev/null
+  k rollout status statefulset/peer --timeout=120s >/dev/null || fail "peer-0 does not come back"
+  [ "$first" != "$(of peer-0 '{.metadata.uid}')" ] || fail "peer-0 is the same pod"
+  k exec peer-1 -- curl -sf -m 5 http://peer-0.peers/ | has nginx || fail "peer-1 does not reach peer-0 by its name"
+}
+
+# What vxlet cannot run is refused with a reason, and not run in another way.
+case_refusal_told() {
+  k apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: host}
+spec:
+  hostNetwork: true
+  nodeName: $NODE
+  containers: [{name: main, image: $BUSYBOX, command: [sleep, infinity]}]
+YAML
+  eventually 20 has_event Pod/host UnsupportedPodSpec
+}
+
+case_private_image() {
+  [ -n "${PRIVATE_IMAGE:-}" ] || skip "PRIVATE_IMAGE and PULL_CONFIG (a docker config.json) are not set"
+  k create secret generic pull --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson="$PULL_CONFIG" >/dev/null
+  k run private --image="$PRIVATE_IMAGE" --restart=Never --overrides='{"spec":{"imagePullSecrets":[{"name":"pull"}]}}' >/dev/null
+  eventually 120 sh -c '[ -n "$(kubectl -n "$NS" get pod private -o "jsonpath={.status.containerStatuses[0].imageID}")" ]'
+}
+
+suite logs exec exec_tty copy port_forward variables files missing_secret restart_never restart_on_failure restart_always \
+  grace liveness resources job statefulset refusal_told private_image
