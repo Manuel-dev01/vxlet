@@ -632,7 +632,8 @@ func (s *Scaler) Holds(ctx context.Context, pod types.UID) (bool, error) {
 		return false, fmt.Errorf("look for the points of a pod: %w", err)
 	}
 	for _, point := range points {
-		if point.GetLabels()[state.LabelPodUID] == string(pod) {
+		// A point that one pod starts from has the UID of that pod, and nothing of its.
+		if has := point.GetLabels(); has[state.LabelPodUID] == string(pod) && has[state.LabelPodFork] == "" {
 			return true, nil
 		}
 	}

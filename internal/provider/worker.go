@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -74,6 +75,7 @@ type worker struct {
 	forked   bool           // what runs in it came out of the memory of another pod's
 	failed   *inside.Failed // what the prober says of a container that has to be killed
 	backsOff bool           // a step failed, and the next one waits
+	lent     atomic.Int32   // how many captures need the machine that other pods are to start from
 
 	// The rest is for the worker's own goroutine.
 	last    *clusterpb.Placed // the machine as last seen
@@ -86,6 +88,7 @@ type worker struct {
 	doomed  *doomed   // a fork that failed and is to be removed
 	tried   bool      // a disk was made for the pod, or may have been
 	parted  bool      // the others of its ReplicaSet know that it is no first replica
+	marked  bool      // the pod says which one it was forked from, and its point is gone
 
 	on         string    // the worker that the machine was last seen on, as was told
 	mover      *mover    // the move that is under way
@@ -433,7 +436,11 @@ func (w *worker) live(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 			return after, err
 		}
 	}
-	return w.watch(ctx, pod, machine)
+	after, err := w.watch(ctx, pod, machine)
+	if err == nil {
+		err = w.settled(ctx, pod, machine)
+	}
+	return after, err
 }
 
 // hadMachine says whether the pod's status names a machine.
@@ -522,6 +529,9 @@ func (w *worker) destroy(ctx context.Context, id string) error {
 func (w *worker) create(ctx context.Context, pod *corev1.Pod) (time.Duration, error) {
 	if err := mapping.Supported(pod); err != nil {
 		return 0, err // before an image is fetched for nothing
+	}
+	if forksPod(pod) {
+		return 0, w.createFork(ctx, pod)
 	}
 	image, err := w.fetch(ctx, pod)
 	if err != nil {
@@ -994,6 +1004,11 @@ func (w *worker) clear(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 		w.log.Info("removed the machine", "machine", machine.GetId())
 		w.p.freed(pod)
 		return 0, nil // look again: with the answer lost there could be another
+	}
+	if forksPod(pod) || len(pod.Spec.Containers) == 0 { // or it is not known
+		if err := w.p.removePoints(ctx, w.uid); err != nil {
+			return 0, err
+		}
 	}
 	if err := w.p.leftovers(ctx, w.uid); err != nil {
 		return 0, err

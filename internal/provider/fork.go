@@ -131,7 +131,9 @@ func (w *worker) form(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 		w.unformed = false
 		w.mu.Unlock()
 		w.last = machine
-		w.p.Forks.Forked(pod, machine.GetLabels()[state.LabelPoint], nil)
+		if !forksPod(pod) {
+			w.p.Forks.Forked(pod, machine.GetLabels()[state.LabelPoint], nil)
+		}
 		return true, 0, nil
 	}
 	_, refused := errors.AsType[onForkFailed](err)
@@ -170,6 +172,11 @@ func (w *worker) unmake(ctx context.Context, pod *corev1.Pod, machine *clusterpb
 	w.doomed, w.forming, w.poll = nil, time.Time{}, firstPoll
 	if _, other := errors.AsType[unfilled](was.why); other {
 		was.why = fmt.Errorf("%w: %w", context.Canceled, was.why) // which is held against nobody
+	}
+	if forksPod(pod) { // nobody else counts its failures, so it is for the worker to wait after each
+		err := fmt.Errorf("the fork failed: %w", was.why)
+		w.tell(sight{waiting: waitingFor(err)})
+		return err
 	}
 	w.p.Forks.Forked(pod, was.point, was.why)
 	return nil
@@ -350,7 +357,7 @@ func (p *Provider) forgetStores(err error, stores map[string]string) {
 // release lets a capture of a machine that is to stop come to its end, in the background. It gives what is
 // closed then, and nil when there is nothing to wait for.
 func (w *worker) release(pod *corev1.Pod, machine *clusterpb.Placed) chan struct{} {
-	if !w.scales(pod) || forks(machine) {
+	if w.p.Forks == nil || w.lent.Load() == 0 && (!w.scales(pod) || forks(machine)) {
 		return nil
 	}
 	released := make(chan struct{})
