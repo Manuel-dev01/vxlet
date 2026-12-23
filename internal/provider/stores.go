@@ -97,12 +97,9 @@ func (p *Provider) fill(ctx context.Context, want mapping.Store) (string, error)
 		id = there[0].GetId()
 	} else {
 		made, err := p.Virtax.Secret.CreateStore(ctx, &secretpb.CreateStoreRequest{
-			Described: &modelpb.Described{Name: &want.Name, Labels: &modelpb.Labels{Labels: want.Labels}},
+			Described: &modelpb.Described{Name: &want.Name, Labels: &modelpb.Labels{Labels: want.Labels}}, Secrets: want.Data,
 		})
-		if err != nil {
-			return "", err
-		}
-		id = made.GetId()
+		return made.GetId(), err
 	}
 	_, err = p.Virtax.Secret.SetAll(ctx, &secretpb.SetAllRequest{Store: id, Secrets: want.Data})
 	if !client.Is(err, "secret-in-use") {

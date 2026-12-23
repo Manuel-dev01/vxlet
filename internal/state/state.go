@@ -30,6 +30,7 @@ const (
 	LabelCSISize      = "vxlet.dev/csi-size"   // the bytes a volume was asked for with
 	LabelObject       = "vxlet.dev/object"
 	LabelRun          = "vxlet.dev/run"
+	LabelNode         = "vxlet.dev/node" // of a ready-point: the Kubernetes node whose pods it is for
 	LabelImage        = "vxlet.dev/image"
 	LabelImageDigest  = "vxlet.dev/image-digest"
 	// LabelPoint is on a fork's root disk and machine: the id of the point they were made from. A root

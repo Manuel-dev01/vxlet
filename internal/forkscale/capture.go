@@ -371,6 +371,9 @@ func (s *Scaler) capture(set *set, c *candidate) (*modelpb.Point, error) {
 	labels := state.ForReadyPoint(s.Cluster, set.rs.namespace, string(set.rs.uid), set.rs.template, c.hash).
 		With(state.LabelPod, c.pod.Name). // which a fork says it is from
 		With(state.LabelPodUID, string(c.pod.UID))
+	if s.Node != "" {
+		labels = labels.With(state.LabelNode, s.Node)
+	}
 	if run := c.pod.Labels[state.LabelRun]; run != "" {
 		labels = labels.With(state.LabelRun, run)
 	}

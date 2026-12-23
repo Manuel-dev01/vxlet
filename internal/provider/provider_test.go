@@ -152,7 +152,7 @@ func (r *rig) restart() {
 	services := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
 	var p *Provider // the one that these forks are for, also after another restart
 	forks := forkscale.New(ctx, forkscale.Config{
-		Virtax: r.api, Cluster: "test", Pods: corev1listers.NewPodLister(r.pods), ReplicaSets: appsv1listers.NewReplicaSetLister(r.sets),
+		Virtax: r.api, Cluster: "test", Node: "virtax-amd64", Pods: corev1listers.NewPodLister(r.pods), ReplicaSets: appsv1listers.NewReplicaSetLister(r.sets),
 		Changed: func(rs types.UID) { p.ForksChanged(rs) },
 	})
 	p = New(ctx, Config{

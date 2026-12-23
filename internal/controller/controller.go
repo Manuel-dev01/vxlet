@@ -132,7 +132,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	disks := images.New(images.Config{Virtax: cfg.Virtax, Cluster: cfg.Cluster, Log: cfg.Log})
 	forks := forkscale.New(ctx, forkscale.Config{
-		Virtax: cfg.Virtax, Cluster: cfg.Cluster, Pods: pods.Lister(), ReplicaSets: all.Apps().V1().ReplicaSets().Lister(),
+		Virtax: cfg.Virtax, Cluster: cfg.Cluster, Node: name, Pods: pods.Lister(), ReplicaSets: all.Apps().V1().ReplicaSets().Lister(),
 		Events: events, Changed: func(rs types.UID) { p.ForksChanged(rs) }, Log: cfg.Log.With("part", "ready-points"),
 	})
 	p = provider.New(ctx, provider.Config{
@@ -153,6 +153,12 @@ func Run(ctx context.Context, cfg Config) error {
 	bound := func(claim any) { p.ClaimChanged(claim.(*corev1.PersistentVolumeClaim)) }
 	if _, err := core.PersistentVolumeClaims().Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: bound, UpdateFunc: func(_, now any) { bound(now) },
+	}); err != nil {
+		return err
+	}
+	there := func(volume any) { p.VolumeChanged(volume.(*corev1.PersistentVolume)) }
+	if _, err := core.PersistentVolumes().Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
+		AddFunc: there, UpdateFunc: func(_, now any) { there(now) },
 	}); err != nil {
 		return err
 	}

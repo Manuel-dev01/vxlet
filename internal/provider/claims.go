@@ -57,13 +57,33 @@ func (p *Provider) claimDisks(ctx context.Context, pod *corev1.Pod) (map[string]
 
 // ClaimChanged has the pods try again that wait for a claim.
 func (p *Provider) ClaimChanged(claim *corev1.PersistentVolumeClaim) {
+	p.wakeFor(claim.Namespace, claim.Name)
+}
+
+// VolumeChanged is ClaimChanged for a PersistentVolume, which can be seen after its claim.
+func (p *Provider) VolumeChanged(volume *corev1.PersistentVolume) {
+	if of := volume.Spec.ClaimRef; of != nil {
+		p.wakeFor(of.Namespace, of.Name)
+	}
+}
+
+// freed has the pods try again that wait for the volumes of a pod whose machine is gone.
+func (p *Provider) freed(pod *corev1.Pod) {
+	for i := range pod.Spec.Volumes {
+		if name := mapping.ClaimName(pod, &pod.Spec.Volumes[i]); name != "" {
+			p.wakeFor(pod.Namespace, name)
+		}
+	}
+}
+
+func (p *Provider) wakeFor(namespace, claim string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, w := range p.pods {
 		w.mu.Lock()
-		pod, waits := w.latest, w.machine == "" && w.latest.Namespace == claim.Namespace
+		pod, waits := w.latest, w.machine == "" && w.latest.Namespace == namespace
 		for i := range pod.Spec.Volumes {
-			if waits && mapping.ClaimName(pod, &pod.Spec.Volumes[i]) == claim.Name {
+			if waits && mapping.ClaimName(pod, &pod.Spec.Volumes[i]) == claim {
 				w.wake()
 			}
 		}

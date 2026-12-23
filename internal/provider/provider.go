@@ -345,8 +345,10 @@ func (p *Provider) Machine(namespace, name string) (string, error) {
 	if w == nil {
 		return "", errdefs.NotFoundf("pod %s/%s is not here", namespace, name)
 	}
-	if id := w.machineID(); id != "" {
-		return id, nil
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.machine != "" && !w.unformed { // or else what is reached there is another pod
+		return w.machine, nil
 	}
 	return "", errdefs.NotFoundf("pod %s/%s has no machine yet", namespace, name)
 }

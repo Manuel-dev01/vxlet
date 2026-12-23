@@ -63,6 +63,9 @@ const waitsForFirst = "waiting for the first replica to be ready"
 type Config struct {
 	Virtax  *client.Client
 	Cluster string // the vxlet cluster's name
+	// Node is the Kubernetes node whose pods this is for. Of several nodes, one for each kind of processor, each
+	// has points of its own: another knows neither their pods nor who forks from them.
+	Node string
 
 	Pods        corev1listers.PodLister
 	ReplicaSets appsv1listers.ReplicaSetLister
@@ -407,7 +410,7 @@ func (s *Scaler) view(rs owner) ReplicaSetView {
 func (s *Scaler) current(points []*modelpb.Point) []*modelpb.Point {
 	now := make([]*modelpb.Point, 0, len(points))
 	for _, point := range points {
-		if _, there := s.removing[point.GetId()]; there {
+		if _, there := s.removing[point.GetId()]; there || !s.owns(point) {
 			continue
 		}
 		if why, there := s.givenUp[point.GetId()]; there {
@@ -417,6 +420,12 @@ func (s *Scaler) current(points []*modelpb.Point) []*modelpb.Point {
 		now = append(now, point)
 	}
 	return now
+}
+
+// owns says whether a point is for the pods of this node.
+func (s *Scaler) owns(point *modelpb.Point) bool {
+	node := point.GetLabels()[state.LabelNode]
+	return node == "" || node == s.Node
 }
 
 // Forked says how the start of a pod from a point went: with a nil error, that the pod has an identity of
@@ -581,6 +590,37 @@ func (s *Scaler) Release(ctx context.Context, machine string) error {
 		s.Log.Warn("a machine is stopped before its point is ready", "machine", machine)
 	}
 	return ctx.Err()
+}
+
+// Stays says that a machine that Release was called for runs again and may be captured.
+func (s *Scaler) Stays(machine string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.leaving, machine)
+}
+
+// Gone is to be called when a pod is deleted or has ended. When it was the first replica, for whose memory
+// others wait, another takes its place at once.
+func (s *Scaler) Gone(pod *corev1.Pod) {
+	rs, ok := ownerOf(pod)
+	if !ok || !Wants(pod) {
+		return
+	}
+	s.mu.Lock()
+	set, first := s.sets[rs.uid], false
+	if set != nil {
+		delete(set.pods, pod.UID)
+		for hash, one := range set.cold {
+			if one.pod == pod.UID {
+				delete(set.cold, hash)
+				first = true
+			}
+		}
+	}
+	s.mu.Unlock()
+	if first {
+		s.tell(rs.uid)
+	}
 }
 
 // Holds says whether a point still refers to what a pod had to itself. A point names the secret stores of

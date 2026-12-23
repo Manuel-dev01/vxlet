@@ -70,6 +70,7 @@ type worker struct {
 	unwanted chan struct{} // closed once removing is true
 	grace    time.Duration
 	machine  string         // virtax's id, once known
+	unformed bool           // the machine still has the identity of the pod it was forked from
 	forked   bool           // what runs in it came out of the memory of another pod's
 	failed   *inside.Failed // what the prober says of a container that has to be killed
 	backsOff bool           // a step failed, and the next one waits
@@ -82,6 +83,9 @@ type worker struct {
 	waits   *Waiting  // what the pod waits for that has no machine yet
 	making  *made     // what its machine was made with, until a fork has it all
 	forming time.Time // since when a fork runs without an identity of its own
+	doomed  *doomed   // a fork that failed and is to be removed
+	tried   bool      // a disk was made for the pod, or may have been
+	parted  bool      // the others of its ReplicaSet know that it is no first replica
 
 	// The run of the container, as far as this controller knows it.
 	boot      string         // the guest's boot, and
@@ -284,6 +288,9 @@ func (w *worker) run(ctx context.Context) {
 	defer w.stopProber()
 	retry := firstRetry
 	for ctx.Err() == nil {
+		w.mu.Lock()
+		w.backsOff = false // what comes during the step must be looked at after it
+		w.mu.Unlock()
 		stepCtx, cancel := context.WithTimeout(ctx, callTime)
 		after, err := w.step(stepCtx)
 		cancel()
@@ -304,6 +311,7 @@ func (w *worker) run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 		case <-w.woken:
+			retry = firstRetry // there is news, so the next failure is another
 		case <-timer.C:
 		}
 		timer.Stop()
@@ -321,8 +329,22 @@ func (w *worker) step(ctx context.Context) (time.Duration, error) {
 	if err != nil {
 		return 0, fmt.Errorf("look for the machine: %w", err)
 	}
-	if machine != nil {
+	unformed := machine != nil && nascent(pod, machine)
+	w.mu.Lock()
+	w.unformed = unformed
+	w.mu.Unlock()
+	if machine != nil && !unformed {
 		w.last = machine
+	}
+	if removing || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+		w.part(pod)
+	}
+	if removing {
+		w.drop() // or a store could be made after the look for what is left
+	}
+	if unformed && (removing || w.doomed == nil && expired(pod)) {
+		// Whatever is in it is still the pod it was forked from. No hook and no signal may have it say goodbye.
+		return 0, w.destroy(ctx, machine.GetId())
 	}
 	if removing {
 		return w.clear(ctx, pod, machine, grace)
@@ -341,7 +363,7 @@ func (w *worker) step(ctx context.Context) (time.Duration, error) {
 		return idle, nil // it stays as it ended until it is deleted
 	}
 	until := deadline(pod)
-	if !until.IsZero() && !time.Now().Before(until) {
+	if expired(pod) {
 		return w.expire(ctx, pod, machine)
 	}
 	after, err := w.live(ctx, pod, machine)
@@ -359,6 +381,11 @@ func deadline(pod *corev1.Pod) time.Time {
 	return pod.Status.StartTime.Add(time.Duration(*pod.Spec.ActiveDeadlineSeconds) * time.Second)
 }
 
+func expired(pod *corev1.Pod) bool {
+	until := deadline(pod)
+	return !until.IsZero() && !time.Now().Before(until)
+}
+
 // expire ends a pod that ran for longer than it may.
 func (w *worker) expire(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed) (time.Duration, error) {
 	stopped := modelpb.Phase_PHASE_STOPPED
@@ -372,6 +399,9 @@ func (w *worker) expire(ctx context.Context, pod *corev1.Pod, machine *clusterpb
 
 // live takes the next step of a pod that is to run.
 func (w *worker) live(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed) (time.Duration, error) {
+	if w.doomed != nil {
+		return 0, w.unmake(ctx, pod, machine)
+	}
 	if machine == nil {
 		if w.last != nil || hadMachine(pod) {
 			w.stopProber()
@@ -516,7 +546,10 @@ func (w *worker) create(ctx context.Context, pod *corev1.Pod) (time.Duration, er
 	}
 	w.waits = nil
 
-	err = w.start(ctx, pod, image, point, hash)
+	err = w.start(ctx, pod, image, objects, point, hash)
+	if err != nil {
+		w.drop()
+	}
 	if failed, ok := errors.AsType[forkFailed](err); ok && point != nil {
 		w.p.Forks.Forked(pod, point.GetId(), failed.error)
 	}
@@ -530,8 +563,15 @@ func (w *worker) create(ctx context.Context, pod *corev1.Pod) (time.Duration, er
 var errChanged = errors.New("what the pod gets has changed")
 
 // start makes the pod's machine from a point, or from the image when there is none. hash is of what the pod
-// was to get when that was decided.
-func (w *worker) start(ctx context.Context, pod *corev1.Pod, image *modelpb.Disk, point *modelpb.Point, hash string) error {
+// was to get when that was decided, which objects have.
+func (w *worker) start(
+	ctx context.Context, pod *corev1.Pod, image *modelpb.Disk, objects mapping.Objects, point *modelpb.Point, hash string,
+) error {
+	// The stores are filled meanwhile. A fork needs them only once it runs.
+	making, err := w.make(ctx, pod, mapping.Input{Objects: objects, Image: image.GetSays(), InputsHash: hash})
+	if err != nil {
+		return err
+	}
 	root, err := w.root(ctx, pod, image, point)
 	if errors.Is(err, errUnwanted) {
 		return err
@@ -539,57 +579,74 @@ func (w *worker) start(ctx context.Context, pod *corev1.Pod, image *modelpb.Disk
 	if err != nil {
 		return fmt.Errorf("the root disk: %w", forkFailed{err})
 	}
-	select {
-	case w.p.creating <- struct{}{}:
-		defer func() { <-w.p.creating }()
-	case <-w.unwanted:
-		return errUnwanted
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	objects, err := w.p.objects(pod.Namespace) // as they are after the wait
-	if err != nil {
-		return err
-	}
-	now, err := w.inputs(pod, objects, image.GetLabels()[state.LabelImageDigest])
-	if err != nil {
-		return err
-	}
-	if now != hash {
-		return errChanged
-	}
-	making, err := w.make(ctx, pod, mapping.Input{Objects: objects, Image: image.GetSays(), RootDisk: root, InputsHash: hash})
-	if err != nil {
-		return err
-	}
 	var request *machinepb.CreateRequest
 	if point != nil {
 		if request, err = making.plan.ForkRequest(point); err != nil {
-			err = forkFailed{err}
+			return forkFailed{err}
 		}
+		request.GetStart().GetPoint().Disk = root
 	} else {
-		request, err = making.plan.Request(making.stores)
+		stores, err := w.filled(ctx, making)
+		if err != nil {
+			return err
+		}
+		if request, err = making.plan.Request(stores); err != nil {
+			return err
+		}
+		request.GetStart().GetOci().Disk = root
 	}
+	machine, err := w.ask(ctx, pod, image, request, hash)
 	if err != nil {
+		if point == nil { // a fork names none of them yet
+			w.p.forgetStores(err, making.stores)
+		}
 		return err
-	}
-	machine, err := w.p.Virtax.Machine.Create(ctx, request)
-	if err != nil {
-		w.p.forgetStores(err, making.stores)
-		return fmt.Errorf("the machine: %w", forkFailed{err})
 	}
 	for _, warning := range making.plan.Warnings {
 		w.log.Warn("not as on another node", "warning", warning)
 	}
 	w.log.Info("made the machine", "machine", machine.GetId(), "point", point.GetId())
 	if point != nil {
-		w.making = making
+		w.mu.Lock()
+		w.unformed = true
+		w.mu.Unlock()
 		w.event(corev1.EventTypeNormal, eventCreated, "Created machine %s from the memory of the pod %s", machine.GetId(), point.GetLabels()[state.LabelPod])
 	} else {
+		w.making = nil
 		w.event(corev1.EventTypeNormal, eventCreated, "Created machine %s", machine.GetId())
 	}
 	w.has(machine.GetId())
 	return nil
+}
+
+// ask has the cluster make the machine, when it is this pod's turn and the pod would still get the same.
+func (w *worker) ask(ctx context.Context, pod *corev1.Pod, image *modelpb.Disk, request *machinepb.CreateRequest, hash string) (*clusterpb.Placed, error) {
+	select {
+	case w.p.creating <- struct{}{}:
+		defer func() { <-w.p.creating }()
+	case <-w.unwanted:
+		return nil, errUnwanted
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if hash != "" {
+		objects, err := w.p.objects(pod.Namespace)
+		if err != nil {
+			return nil, err
+		}
+		now, err := w.inputs(pod, objects, image.GetLabels()[state.LabelImageDigest])
+		if err != nil {
+			return nil, err
+		}
+		if now != hash {
+			return nil, errChanged
+		}
+	}
+	machine, err := w.p.Virtax.Machine.Create(ctx, request)
+	if err != nil {
+		return nil, fmt.Errorf("the machine: %w", forkFailed{err})
+	}
+	return machine, nil
 }
 
 // fetch waits for the pod's image, for as long as the pod is wanted. The steps after it are short and are
@@ -671,15 +728,22 @@ func (w *worker) root(ctx context.Context, pod *corev1.Pod, image *modelpb.Disk,
 			return "", err
 		}
 	}
-	list, err := w.p.Virtax.Disk.List(ctx, &diskpb.ListRequest{Matching: &modelpb.Matching{Name: &name, Labels: want}, Frozen: proto.Bool(false)})
-	if err != nil {
-		return "", err
-	}
+	var there []*modelpb.Disk
+	if w.tried || !pod.CreationTimestamp.After(w.p.began) {
+		list, err := w.p.Virtax.Disk.List(ctx, &diskpb.ListRequest{Matching: &modelpb.Matching{Name: &name, Labels: want}, Frozen: proto.Bool(false)})
+		if err != nil {
+			return "", err
+		}
+		there = list.GetDisks()
+	} // Else nobody made one before. Should that be wrong, by the clocks, the other goes with the pod.
+	w.tried = true
 	var id string
-	for _, disk := range list.GetDisks() {
+	for _, disk := range there {
 		switch {
 		case disk.Failed != nil: // removed with the pod
-		case disk.GetLabels()[state.LabelPoint] != point.GetId(): // of a try to start the pod in another way
+		case point != nil, disk.GetLabels()[state.LabelPoint] != "":
+			// Of a try to start the pod in another way, or of a fork that failed. The memory of a point goes with
+			// the disk as it was then, and any that a machine has written to since would be ruined by it.
 			if _, err := w.p.Virtax.Disk.Remove(ctx, &diskpb.RemoveRequest{Disk: disk.GetId()}); err != nil && !client.Is(err, "no-such-disk") {
 				return "", err
 			}
@@ -692,11 +756,14 @@ func (w *worker) root(ctx context.Context, pod *corev1.Pod, image *modelpb.Disk,
 		if err != nil {
 			return "", err
 		}
+		if disk.GetReady() {
+			return disk.GetId(), nil
+		}
 		id = disk.GetId()
 	}
 	ctx, cancel := w.whileWanted(ctx, pod)
 	defer cancel(nil)
-	_, err = w.p.Virtax.DiskReady(ctx, id)
+	_, err := w.p.Virtax.DiskReady(ctx, id)
 	if err != nil && context.Cause(ctx) == errUnwanted {
 		return "", errUnwanted
 	}
@@ -710,7 +777,7 @@ func (w *worker) watch(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 		w.down = true
 	} else if w.down {
 		// It was started again, also when the answer to that was lost. What it was stopped for is over.
-		w.down, w.ended, w.halt, w.kill = false, time.Time{}, halt{}, nil
+		w.startedAgain(machine)
 	}
 	switch machine.GetPhase() {
 	case modelpb.Phase_PHASE_RUNNING:
@@ -755,6 +822,14 @@ func (w *worker) watch(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 	}
 	w.tell(seen)
 	return idle, nil
+}
+
+// startedAgain forgets what the machine was stopped for.
+func (w *worker) startedAgain(machine *clusterpb.Placed) {
+	w.down, w.ended, w.halt, w.kill = false, time.Time{}, halt{}, nil
+	if w.p.Forks != nil {
+		w.p.Forks.Stays(machine.GetId())
+	}
 }
 
 // hadRun says whether the pod's container was seen to run.
@@ -885,8 +960,8 @@ func (w *worker) reidentify(ctx context.Context, agent agentv1.AgentClient, pod 
 		identity.HostAliases = append(identity.HostAliases, &agentv1.HostAlias{Ip: alias.IP, Hostnames: alias.Hostnames})
 	}
 	answer, err := agent.Reidentify(ctx, identity)
-	if err == nil && answer.GetOnForkExit() != 0 {
-		err = onForkFailed{fmt.Errorf("the on-fork command ended with %d: %s", answer.GetOnForkExit(), answer.GetOnForkOutput())}
+	if err == nil && answer.GetOnForkExit() != 0 { // what it wrote may hold a secret
+		err = onForkFailed{fmt.Errorf("the on-fork command ended with %d", answer.GetOnForkExit())}
 	}
 	return err
 }
@@ -910,6 +985,7 @@ func (w *worker) clear(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 			return 0, fmt.Errorf("remove the machine: %w", err)
 		}
 		w.log.Info("removed the machine", "machine", machine.GetId())
+		w.p.freed(pod)
 		return 0, nil // look again: with the answer lost there could be another
 	}
 	if err := w.p.leftovers(ctx, w.uid); err != nil {

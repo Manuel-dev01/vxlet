@@ -62,7 +62,7 @@ func (s *Scaler) sweep(ctx context.Context) error {
 	for _, point := range points {
 		// The list was asked for by label. What is removed is worth a second look.
 		has := point.GetLabels()
-		if has[state.LabelCluster] == s.Cluster && has[state.LabelRole] == string(state.RoleReadyPoint) && has[state.LabelRSUID] != "" {
+		if has[state.LabelCluster] == s.Cluster && has[state.LabelRole] == string(state.RoleReadyPoint) && has[state.LabelRSUID] != "" && s.owns(point) {
 			uid := types.UID(has[state.LabelRSUID])
 			sets[uid] = append(sets[uid], point)
 		}

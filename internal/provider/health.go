@@ -330,7 +330,7 @@ func (w *worker) startAgain(ctx context.Context, pod *corev1.Pod, machine *clust
 		return 0, fmt.Errorf("start the machine again: %w", err)
 	}
 	// Should the cluster call this start off, the next try waits its turn.
-	w.down, w.ended, w.halt, w.kill = false, time.Time{}, halt{}, nil
+	w.startedAgain(machine)
 	return idle, nil // an event comes when it runs
 }
 

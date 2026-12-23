@@ -25,7 +25,7 @@ import (
 const (
 	// formTime is how long a fork may run without an identity of its own before it is given up.
 	formTime = 30 * time.Second
-	// identityTime is how long one try at it may take. The pod's on-fork command has 10 s of it.
+	// identityTime is how long one try at it may take, with all its calls. The pod's on-fork command has 10 s of it.
 	identityTime = 15 * time.Second
 )
 
@@ -91,9 +91,11 @@ func (w *worker) offer(pod *corev1.Pod, machine *clusterpb.Placed) {
 func forks(machine *clusterpb.Placed) bool { return machine.GetLabels()[state.LabelForkedFrom] != "" }
 
 // nascent says whether a machine is a fork that may still have the identity of its source. Until that is
-// changed the pod's status does not name the machine, so a controller that starts anew knows as well.
+// changed the pod's status does not name the machine, so a controller that starts anew knows as well. The
+// machine's configuration is that of its pod before all of it is done, and so it alone would not do.
 func nascent(pod *corev1.Pod, machine *clusterpb.Placed) bool {
-	return forks(machine) && !hadMachine(pod)
+	config, _ := mapping.AgentConfig(machine)
+	return forks(machine) && (!hadMachine(pod) || config.Pod.UID != string(pod.UID))
 }
 
 // form makes a fork the pod it is to be. It says so once that is done.
@@ -105,7 +107,7 @@ func (w *worker) form(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 		if off := machine.GetCalledOff(); off != nil {
 			why = "its start was called off: " + off.GetWhy()
 		}
-		return false, 0, w.unmake(ctx, pod, machine, errors.New(why))
+		return false, 0, w.giveUp(ctx, pod, machine, errors.New(why))
 	case phase != modelpb.Phase_PHASE_RUNNING:
 		if why := machine.GetWaiting(); why != "" {
 			waiting.Message += ": " + why
@@ -117,15 +119,24 @@ func (w *worker) form(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 		w.forming = time.Now()
 	}
 	err = w.identify(ctx, pod, machine)
+	select {
+	case <-w.unwanted:
+		return false, 0, nil
+	default:
+	}
 	if err == nil {
 		w.log.Info("the fork is the pod now", "machine", machine.GetId(), "took", time.Since(w.forming))
-		w.forming, w.poll, w.making = time.Time{}, firstPoll, nil
+		w.forming, w.poll, w.making = time.Time{}, firstPoll, nil // its stores are filled
+		w.mu.Lock()
+		w.unformed = false
+		w.mu.Unlock()
+		w.last = machine
 		w.p.Forks.Forked(pod, machine.GetLabels()[state.LabelPoint], nil)
 		return true, 0, nil
 	}
 	_, refused := errors.AsType[onForkFailed](err)
 	if refused || time.Since(w.forming) > w.p.formTime {
-		return false, 0, w.unmake(ctx, pod, machine, err)
+		return false, 0, w.giveUp(ctx, pod, machine, err)
 	}
 	w.log.Debug("the fork has no identity of its own yet", "machine", machine.GetId(), "error", err)
 	w.tell(sight{waiting: waiting})
@@ -133,15 +144,43 @@ func (w *worker) form(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 	return false, after, nil
 }
 
-// unmake removes a fork that never became its pod, and says why. The pod is started anew after it.
-func (w *worker) unmake(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed, why error) error {
-	if err := w.destroy(ctx, machine.GetId()); err != nil {
-		return fmt.Errorf("remove the fork that failed: %w", err)
+// doomed is a fork that failed: from which point, and why.
+type doomed struct {
+	point string
+	why   error
+}
+
+// giveUp has a fork removed that never became its pod.
+func (w *worker) giveUp(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed, why error) error {
+	w.doomed = &doomed{machine.GetLabels()[state.LabelPoint], why}
+	return w.unmake(ctx, pod, machine)
+}
+
+// unmake removes the fork that failed, if it is still there, and says why it is gone. The pod is started anew
+// after it. Until all of this is done, nothing else is done with the pod but to delete it.
+func (w *worker) unmake(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed) error {
+	if machine != nil {
+		if err := w.destroy(ctx, machine.GetId()); err != nil {
+			return fmt.Errorf("remove the fork that failed: %w", err)
+		}
 	}
 	w.has("")
-	w.last, w.making, w.forming, w.poll = nil, nil, time.Time{}, firstPoll
-	w.p.Forks.Forked(pod, machine.GetLabels()[state.LabelPoint], why)
+	w.drop()
+	was := w.doomed
+	w.doomed, w.forming, w.poll = nil, time.Time{}, firstPoll
+	if _, other := errors.AsType[unfilled](was.why); other {
+		was.why = fmt.Errorf("%w: %w", context.Canceled, was.why) // which is held against nobody
+	}
+	w.p.Forks.Forked(pod, was.point, was.why)
 	return nil
+}
+
+// part says once that the pod is deleted or has ended, to those that may wait for it.
+func (w *worker) part(pod *corev1.Pod) {
+	if !w.parted && w.scales(pod) {
+		w.p.Forks.Gone(pod)
+	}
+	w.parted = true
 }
 
 // forkFailed is a failure of the steps in which a fork differs from a cold start. Only these say something of
@@ -150,11 +189,17 @@ type forkFailed struct{ error }
 
 func (f forkFailed) Unwrap() error { return f.error }
 
-// onForkFailed is the failure of a pod's on-fork command. It is not run again in the same machine.
+// onForkFailed is the failure of a pod's on-fork command. It is not run again in the same machine,
+// unless another controller goes on with that.
 type onForkFailed struct{ error }
 
-// identify gives a fork the variables, files and configuration of its pod, and then its identity.
+// identify gives a fork the variables, files and configuration of its pod, and then its identity. It can be cut
+// off anywhere, since a fork that does not get there is removed.
 func (w *worker) identify(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed) error {
+	ctx, cancel := context.WithTimeout(ctx, identityTime)
+	defer cancel()
+	ctx, stop := w.whileWanted(ctx, pod)
+	defer stop(nil)
 	if config, _ := mapping.AgentConfig(machine); config.Pod.UID != string(pod.UID) {
 		making := w.making
 		if making == nil { // a controller before this one made the machine
@@ -169,9 +214,15 @@ func (w *worker) identify(ctx context.Context, pod *corev1.Pod, machine *cluster
 			if making, err = w.make(ctx, pod, mapping.Input{Objects: objects, Image: image.GetSays()}); err != nil {
 				return err
 			}
-			w.making = making
 		}
-		environment, err := making.plan.Environment(making.stores)
+		stores, err := w.filled(ctx, making)
+		if err != nil {
+			if ctx.Err() == nil {
+				w.drop() // and make them again
+			}
+			return unfilled{err}
+		}
+		environment, err := making.plan.Environment(stores)
 		if err != nil {
 			return err
 		}
@@ -181,8 +232,8 @@ func (w *worker) identify(ctx context.Context, pod *corev1.Pod, machine *cluster
 		}
 		// The services come last: that they are the pod's says that all of this is done.
 		if _, err := w.p.Virtax.Inside.Environment(ctx, &insidepb.EnvironmentRequest{Machine: machine.GetId(), Environment: environment}); err != nil {
-			w.making = nil // a store of it may be gone
-			w.p.forgetStores(err, making.stores)
+			w.p.forgetStores(err, stores) // one may be gone
+			w.drop()
 			return fmt.Errorf("its variables and files: %w", err)
 		}
 		if _, err := w.p.Virtax.Inside.Services(ctx, &insidepb.ServicesRequest{Machine: machine.GetId(), Services: services}); err != nil {
@@ -197,19 +248,24 @@ func (w *worker) identify(ctx context.Context, pod *corev1.Pod, machine *cluster
 	if !ok {
 		return errors.New("the machine has no agent of vxlet's")
 	}
-	ctx, cancel := context.WithTimeout(ctx, identityTime)
-	defer cancel()
 	agent := agentv1.NewAgentClient(w.p.Virtax.GuestConn(machine.GetId(), agentv1.ServiceName))
 	return w.reidentify(ctx, agent, pod, machine, config)
 }
 
 // made is what a pod's machine is made with.
 type made struct {
-	plan   *mapping.Plan
-	stores map[string]string // the ids of its secret stores, by name
+	plan *mapping.Plan
+	done chan struct{} // closed when the secret stores are filled, or that has failed
+	// These are set by then.
+	stores  map[string]string // the ids of the stores, by name
+	renewAt time.Time
+	err     error
 }
 
-// make plans the pod's machine and fills the secret stores that it needs.
+// fillTime is how long the secret stores of a pod may take to be filled.
+const fillTime = time.Minute
+
+// make plans the pod's machine, and begins to fill the secret stores that it needs.
 func (w *worker) make(ctx context.Context, pod *corev1.Pod, in mapping.Input) (*made, error) {
 	in.Pod, in.Cluster, in.AgentToken = pod, w.p.Cluster, rand.Text()
 	var err error
@@ -220,25 +276,67 @@ func (w *worker) make(ctx context.Context, pod *corev1.Pod, in mapping.Input) (*
 	if err != nil {
 		return nil, err
 	}
-	stores := map[string]string{}
+	w.drop()
+	making := &made{plan: plan, done: make(chan struct{}), stores: map[string]string{}}
+	w.making = making
+	go func() {
+		defer close(making.done)
+		// Not cut off when the pod is deleted: a store could then be made after the look for what is left.
+		ctx, cancel := context.WithTimeout(w.p.ctx, fillTime)
+		defer cancel()
+		making.err = w.p.fillStores(ctx, pod, making)
+	}()
+	return making, nil
+}
+
+func (p *Provider) fillStores(ctx context.Context, pod *corev1.Pod, making *made) (err error) {
+	plan := making.plan
 	for _, store := range plan.Stores {
 		if store.Name != plan.PodStore {
-			stores[store.Name], err = w.p.sharedStore(ctx, store)
+			making.stores[store.Name], err = p.sharedStore(ctx, store)
 		} else {
 			for _, token := range plan.Tokens {
-				if store.Data[token.Entry], err = w.p.token(ctx, pod, token); err != nil {
-					return nil, err
+				if store.Data[token.Entry], err = p.token(ctx, pod, token); err != nil {
+					return err
 				}
 			}
-			w.renewAt = renewal(plan.Tokens, time.Now())
-			stores[store.Name], err = w.p.fill(ctx, store)
+			making.renewAt = renewal(plan.Tokens, time.Now())
+			making.stores[store.Name], err = p.fill(ctx, store)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("the secret store %s: %w", store.Name, err)
+			return fmt.Errorf("the secret store %s: %w", store.Name, err)
 		}
 	}
-	return &made{plan, stores}, nil
+	return nil
 }
+
+// filled waits for the secret stores, and gives their ids by name.
+func (w *worker) filled(ctx context.Context, making *made) (map[string]string, error) {
+	select {
+	case <-making.done:
+	case <-w.unwanted:
+		return nil, errUnwanted
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if making.err == nil {
+		w.renewAt = making.renewAt
+	}
+	return making.stores, making.err
+}
+
+// drop forgets what the pod's machine was to be made with, once nothing is done for it any more.
+func (w *worker) drop() {
+	if w.making != nil {
+		<-w.making.done
+		w.making = nil
+	}
+}
+
+// unfilled is a failure that has nothing to do with the fork that waits for its stores.
+type unfilled struct{ error }
+
+func (u unfilled) Unwrap() error { return u.error }
 
 // forgetStores is for a call that failed because a store that it names is not there after all.
 func (p *Provider) forgetStores(err error, stores map[string]string) {

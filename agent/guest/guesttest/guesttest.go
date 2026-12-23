@@ -78,12 +78,23 @@ type memory struct {
 	last                *initpb.ConfigureRequest
 }
 
+// directory is for the files of an agent. The agent may still write one when the test is over, which t.TempDir
+// would call a failure.
+func directory(t testing.TB) string {
+	dir, err := os.MkdirTemp("", "vxlet-agent-")
+	if err != nil {
+		t.Error(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 // Boots gives what starts the agent in each machine, for a fakecontrol.NewGuest. The agent of a fork has its
 // source's files, and what its source was last told.
 func Boots(t testing.TB) func(host fakecontrol.Host, from any) *Machine {
 	var boots atomic.Int64
 	return func(host fakecontrol.Host, from any) *Machine {
-		m := &Machine{t: t, kernel: &kernel{Kernel: Kernel{Host: host}}, root: t.TempDir()}
+		m := &Machine{t: t, kernel: &kernel{Kernel: Kernel{Host: host}}, root: directory(t)}
 		if from == nil {
 			m.kernel.Boot = fmt.Sprint("boot-", boots.Add(1))
 			m.Server = guest.New(guest.Options{Root: m.root, System: m.kernel})
@@ -114,7 +125,7 @@ func (m *Machine) Configure(ctx context.Context, request *initpb.ConfigureReques
 func (m *Machine) Memory() any {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	had := memory{boot: m.kernel.Boot, address: m.kernel.Host.Address(), root: m.t.TempDir(), last: m.last}
+	had := memory{boot: m.kernel.Boot, address: m.kernel.Host.Address(), root: directory(m.t), last: m.last}
 	if err := os.CopyFS(had.root, os.DirFS(m.root)); err != nil {
 		m.t.Error(err)
 	}
