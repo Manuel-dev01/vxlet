@@ -22,6 +22,8 @@ export interface Group {
   ready?: Summary;
   answered?: Summary;
   first_embed?: Summary;
+  /** From the first call to the first answer to a real request. A fork is ready before it has touched its memory. */
+  first_answer?: Summary;
   all_ready?: Summary;
   host_idle?: Summary;
   host_worked?: Summary;
@@ -82,6 +84,7 @@ export function group(records: readonly AnyRecord[]): Group[] {
     into.ready = maybe(there(mine.map((one) => one.ready_ms)));
     into.answered = maybe(there(mine.map((one) => one.answered_ms)));
     into.first_embed = maybe(there(mine.map((one) => one.work?.first_ms)));
+    into.first_answer = maybe(there(mine.map((one) => (one.ready_ms !== undefined && one.work?.first_ms !== undefined ? one.ready_ms + one.work.first_ms : undefined))));
     into.all_ready = maybe(there(into.runs.map((run) => run.all_ready_ms)));
     // A machine that failed still holds memory, and that is no other replica's. One that was never made holds none.
     const known = into.runs.filter((run) => !into.failed.some((one) => one.invocation === run.invocation && one.sample === run.sample && one.machine !== undefined));
@@ -221,15 +224,15 @@ export function render(records: readonly AnyRecord[], n = GATE.n): string {
     `Fork setup: capture→ready ${list(setups.map((s) => show(s.point_ready_ms)))}; point memory ${list([...new Set(setups.map((s) => `${(s.point_memory / GiB).toFixed(0)} GiB declared`))])}; pin done in ${list(setups.map((s) => (s.pin_ms !== undefined ? show(s.pin_ms) : `NOT PINNED (${s.pin_error})`)))}`,
     `Fixed cost of forking: one source and its point took ${list(setups.map((s) => `${mib(s.host_taken)} MiB`))} of host memory. It is not in the figures below, which are for each extra replica.`,
     "",
-    "| N | Mode | Runs | Ready, median | Ready, slowest | All-ready | Answers exec, median | Host MiB/replica (idle) | Host MiB/replica (after work) | Totals MiB/replica |",
-    "|---|---|---|---|---|---|---|---|---|---|",
+    "| N | Mode | Runs | Ready, median | Ready, slowest | All-ready | First real answer, median | Answers exec, median | Host MiB/replica (idle) | Host MiB/replica (after work) | Totals MiB/replica |",
+    "|---|---|---|---|---|---|---|---|---|---|---|",
   ];
   const polled = new Set(groups.map((one) => one.poll_ms)).size > 1;
   for (const one of groups) {
     const runs = one.whole === one.begun ? `${one.begun}` : `${one.whole} whole of ${one.begun}`;
     const all = one.n === 1 ? "—" : one.all_ready ? `${cell(one.all_ready, show)} (slowest ${show(one.all_ready.slowest)})` : "never";
     lines.push(
-      `| ${[one.n, `${one.mode}${polled ? ` (${one.poll_ms} ms polling)` : ""}`, runs, cell(one.ready, show), cell(one.ready, show, true), all, cell(one.answered, show), cell(one.host_idle, mib), cell(one.host_worked, mib), cell(one.totals_idle, mib)].join(" | ")} |`,
+      `| ${[one.n, `${one.mode}${polled ? ` (${one.poll_ms} ms polling)` : ""}`, runs, cell(one.ready, show), cell(one.ready, show, true), all, cell(one.first_answer, show), cell(one.answered, show), cell(one.host_idle, mib), cell(one.host_worked, mib), cell(one.totals_idle, mib)].join(" | ")} |`,
     );
   }
 
@@ -246,6 +249,14 @@ export function render(records: readonly AnyRecord[], n = GATE.n): string {
     }
   }
   notes.push(...gate.notes);
+  // The gate is about Ready. This is what a user waits for, and it is said beside the gate whatever it is.
+  for (const fork of groups.filter((one) => one.mode === "fork" && one.first_answer)) {
+    const same = groups.find((one) => one.mode === "cold" && one.n === fork.n && one.first_answer);
+    const cold = same ?? groups.find((one) => one.mode === "cold" && one.n === 1 && one.first_answer);
+    if (!cold) continue;
+    const against = same ? "" : `, against ONE cold start alone, as ${fork.n} at once have no figure: all ready ${times(fork.all_ready && cold.ready && cold.ready.median / fork.all_ready.median)}, and`;
+    lines.push(`Until the first real answer, N=${fork.n}${fork.poll_ms !== cold.poll_ms ? ` (${fork.poll_ms} ms polling)` : ""}${against || ":"} ${times(cold.first_answer!.median / fork.first_answer!.median)} (cold ${show(cold.first_answer!.median)}, fork ${show(fork.first_answer!.median)})`);
+  }
 
   const full = groups.flatMap((one) => (one.mode === "cold" ? one.runs : [])).filter((run) => run.stopped !== undefined || only(records, "replica").some((r) => r.invocation === run.invocation && r.sample === run.sample && noRoom(r)));
   lines.push(

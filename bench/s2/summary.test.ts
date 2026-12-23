@@ -69,6 +69,13 @@ test("the verdict: both thresholds have to be met", () => {
   }
 });
 
+test("the time to the first real answer stands beside the gate", () => {
+  const same = render(both({}, {}));
+  assert.match(same, /Until the first real answer, N=10: 19\.96× \(cold 10\.0\d* s, fork 0\.501 s\)/);
+  const alone = render([...runs("cold", { n: 1, times: [10_000], mib: 1000 }), ...runs("fork", { times: [500], mib: 100 }), control()]);
+  assert.match(alone, /N=10, against ONE cold start alone, as 10 at once have no figure: all ready 20\.00×, and 19\.96×/);
+});
+
 test("a ratio just short of its threshold is not printed as if it met it", () => {
   assert.match(render(both({ times: [4_999.9] }, {})), /fork all-ready\): 9\.99×/);
 });
