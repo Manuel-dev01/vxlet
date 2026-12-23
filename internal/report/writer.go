@@ -151,9 +151,6 @@ func trim(s Status) Status {
 	s.Pods = slices.SortedFunc(slices.Values(s.Pods), func(a, b Pod) int {
 		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name), cmp.Compare(a.UID, b.UID))
 	})
-	for i := range s.Pods {
-		s.Pods[i].Stores = slices.Sorted(slices.Values(s.Pods[i].Stores))
-	}
 	s.Moves = slices.SortedFunc(slices.Values(s.Moves), func(a, b Move) int {
 		return cmp.Or(b.At.Compare(a.At), cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Pod, b.Pod))
 	})

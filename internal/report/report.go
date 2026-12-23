@@ -52,8 +52,6 @@ type Pod struct {
 	Phase     string `json:"phase,omitempty"` // the machine's, such as running
 	// ForkedFrom is the pod whose memory it started from.
 	ForkedFrom string `json:"forkedFrom,omitempty"`
-	// Stores are the names of its secret stores. What is in them belongs nowhere near here.
-	Stores []string `json:"stores,omitempty"`
 }
 
 // Point is a ready-point: the memory that the new pods of a ReplicaSet start from.
@@ -67,7 +65,7 @@ type Point struct {
 	// PinnedOn are the workers that have all of the point on their own disk, of the Workers that could.
 	PinnedOn []string `json:"pinnedOn,omitempty"`
 	Workers  int      `json:"workers,omitempty"`
-	// Forks is how many pods were started from it.
+	// Forks is how many of the pods that are there now were started from it.
 	Forks  int       `json:"forks"`
 	MadeAt time.Time `json:"madeAt"`
 	Why    string    `json:"why,omitempty"` // it failed or must not be used
@@ -75,11 +73,12 @@ type Point struct {
 
 // Move is a move of a pod's machine that is over.
 type Move struct {
-	Namespace   string    `json:"namespace"`
-	Pod         string    `json:"pod"`
-	From        string    `json:"from"`
-	To          string    `json:"to"`
-	HeldStillMS int64     `json:"heldStillMs"` // how long the machine stood still
+	Namespace string `json:"namespace"`
+	Pod       string `json:"pod"`
+	From      string `json:"from"`
+	To        string `json:"to"`
+	// HeldStillMS is how long the machine stood still, and absent when nobody heard.
+	HeldStillMS *int64    `json:"heldStillMs,omitempty"`
 	At          time.Time `json:"at"`
 	Error       string    `json:"error,omitempty"` // why it was not moved
 }

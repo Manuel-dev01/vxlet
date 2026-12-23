@@ -147,9 +147,9 @@ func runStatus(ctx context.Context, c *call, args []string) error {
 			pods.row(p.Namespace, p.Name, p.Phase, p.Worker, p.Machine, p.ForkedFrom)
 		}
 		for _, m := range node.Moves {
-			still := fmt.Sprintf("%d ms", m.HeldStillMS)
-			if m.Error != "" {
-				still = none // it was not moved, so the time says nothing
+			still := none
+			if m.HeldStillMS != nil && m.Error == "" { // of a machine that was not moved, the time says nothing
+				still = fmt.Sprintf("%d ms", *m.HeldStillMS)
 			}
 			moves.row(m.Namespace, m.Pod, m.From, m.To, still, age(m.At, now), m.Error)
 		}

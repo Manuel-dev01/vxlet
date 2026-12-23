@@ -53,10 +53,9 @@ func TestWriterWritesOnlyWhatChanged(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		began := time.Now()
 		kube := fake.NewClientset()
-		pods := []Pod{{Namespace: "a", Name: "web-1", Stores: []string{"sec-2", "sec-1"}}, {Namespace: "a", Name: "web-0"}}
+		pods := []Pod{{Namespace: "a", Name: "web-1"}, {Namespace: "a", Name: "web-0"}}
 		start(t, kube, "virtax-amd64", func(context.Context) (Status, error) {
 			slices.Reverse(pods) // as from a map: another order is no change
-			slices.Reverse(pods[slices.IndexFunc(pods, func(p Pod) bool { return p.Stores != nil })].Stores)
 			return Status{Cluster: "dev", Version: "v1", Pods: slices.Clone(pods)}, nil
 		}, quiet)
 
@@ -174,7 +173,7 @@ func TestTrim(t *testing.T) {
 	for i := range 5000 {
 		in.Pods = append(in.Pods, Pod{
 			Namespace: "default", Name: fmt.Sprintf("web-%04d", 4999-i), UID: "0b5e6f0a-7a35-4e1a-9d7f-0a4b6f1c2d3e", Machine: "mch_0123456789abcdef",
-			Worker: "worker-0", Phase: "running", ForkedFrom: "web-0000", Stores: []string{"sec-0123456789ab", "sec-ba9876543210"},
+			Worker: "worker-0", Phase: "running", ForkedFrom: "web-0000",
 		})
 	}
 	for i := range 50 {

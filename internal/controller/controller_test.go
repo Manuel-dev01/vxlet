@@ -47,6 +47,7 @@ import (
 	utilexec "k8s.io/client-go/util/exec"
 
 	"github.com/Manuel-dev01/vxlet/agent/guest/guesttest"
+	"github.com/Manuel-dev01/vxlet/internal/report"
 	insidepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/inside"
 	machinepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/machine"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
@@ -393,6 +394,34 @@ func TestRun(t *testing.T) {
 	}
 	if forks != int(replicas)-1 {
 		t.Errorf("%d of %d replicas were forked", forks, replicas)
+	}
+
+	var told report.Status
+	until(t, "kubectl vxlet can tell of all replicas and their ready-point", func() bool {
+		all, err := report.Read(ctx, k)
+		if err != nil || len(all.Nodes) != 1 {
+			return false
+		}
+		told = all.Nodes[0]
+		return len(told.Pods) == int(replicas) && len(told.Points) == 1 && told.Points[0].Forks == int(replicas)-1
+	})
+	if told.Node != "virtax-amd64" || told.Cluster != "test" || told.Version != "v1.37.1+vxlet.test" {
+		t.Errorf("the status is of %q, %q, %q", told.Node, told.Cluster, told.Version)
+	}
+	if point := told.Points[0]; point.Namespace != "default" || point.ReplicaSet != "api-5d4" || point.State != "pinned" && point.State != "ready" || point.MemoryBytes == 0 {
+		t.Errorf("the ready-point is told as %+v", point)
+	}
+	cold := 0
+	for _, pod := range told.Pods {
+		if pod.Machine == "" || pod.Worker == "" || pod.Phase != "running" {
+			t.Errorf("a pod is told as %+v", pod)
+		}
+		if pod.ForkedFrom == "" {
+			cold++
+		}
+	}
+	if cold != 1 {
+		t.Errorf("%d replicas are told to have started cold: %+v", cold, told.Pods)
 	}
 
 	sidecar, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)

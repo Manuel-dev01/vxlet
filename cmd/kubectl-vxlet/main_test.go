@@ -438,7 +438,7 @@ func written(t *testing.T, at time.Time) *corev1.ConfigMap {
 			Node: "virtax-amd64", Cluster: "dev", Version: "v0.1.0", WrittenAt: at,
 			Pods: []report.Pod{
 				{Namespace: "lab", Name: "trial", UID: "uid-trial", Machine: "mch_3", Worker: "worker-1", Phase: "running"},
-				{Namespace: "shop", Name: "web-0", UID: "uid-web-0", Machine: "mch_1", Worker: "worker-0", Phase: "running", Stores: []string{"sec-1"}},
+				{Namespace: "shop", Name: "web-0", UID: "uid-web-0", Machine: "mch_1", Worker: "worker-0", Phase: "running"},
 				{Namespace: "shop", Name: "web-1", UID: "uid-web-1", ForkedFrom: "web-0"},
 			},
 			Points: []report.Point{
@@ -446,7 +446,7 @@ func written(t *testing.T, at time.Time) *corev1.ConfigMap {
 				{ID: "pnt_2", Name: "rp-2-abcd", Namespace: "lab", ReplicaSet: "trial-abcd", State: "invalid", MemoryBytes: 256 << 20, Workers: 2, MadeAt: at.Add(-26 * time.Hour), Why: "the capture failed:\n\tno room"},
 			},
 			Moves: []report.Move{
-				{Namespace: "shop", Pod: "web-0", From: "worker-1", To: "worker-0", HeldStillMS: 31, At: at.Add(-90 * time.Second)},
+				{Namespace: "shop", Pod: "web-0", From: "worker-1", To: "worker-0", HeldStillMS: new(int64(31)), At: at.Add(-90 * time.Second)},
 				{Namespace: "shop", Pod: "web-1", From: "worker-1", To: "worker-9", At: at.Add(-3 * time.Hour), Error: "no such worker"},
 			},
 			PodsLeftOut: 4,
@@ -525,7 +525,7 @@ func TestTablesAsJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(r.stdout), &status); err != nil {
 		t.Fatal(err)
 	}
-	if len(status.Nodes) != 2 || len(status.Nodes[0].Pods) != 3 || status.Nodes[0].Pods[1].Stores[0] != "sec-1" {
+	if len(status.Nodes) != 2 || len(status.Nodes[0].Pods) != 3 || status.Nodes[0].Pods[1].Machine != "mch_1" {
 		t.Errorf("the status is %+v", status)
 	}
 

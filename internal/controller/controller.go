@@ -39,6 +39,7 @@ import (
 	"github.com/Manuel-dev01/vxlet/internal/netsvc"
 	"github.com/Manuel-dev01/vxlet/internal/node"
 	"github.com/Manuel-dev01/vxlet/internal/provider"
+	"github.com/Manuel-dev01/vxlet/internal/report"
 	"github.com/Manuel-dev01/vxlet/internal/stats"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
@@ -241,6 +242,7 @@ func Run(ctx context.Context, cfg Config) error {
 	start("the Services", services.Run)
 	start("the pods", p.Run)
 	start("the ready-points", forks.Run)
+	start("the status", report.NewWriter(cfg.Kube, name, tell(cfg, pods.Lister(), p, forks), cfg.Log.With("part", "status")).Run)
 	if cfg.CSISocket != "" {
 		driver := csi.New(csi.Config{Virtax: cfg.Virtax, Cluster: cfg.Cluster, Version: cfg.Version, Log: cfg.Log.With("part", "csi")})
 		start("the CSI driver", func(ctx context.Context) error { return driver.Serve(ctx, cfg.CSISocket) })
