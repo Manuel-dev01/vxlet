@@ -80,7 +80,10 @@ kubectl vxlet points
 
 ### Remove it
 ```sh
-vxlet down        # removes every virtax object labelled with this vxlet cluster
+# TODO(Day 10): test. Delete the workloads first: vxlet has to run to remove their machines.
+kubectl delete deploy,sts,ds,job,pod,pvc --all -A
+bin/vxlet gc --dry-run                         # lists what is left of vxlet's, and removes nothing
+deploy/k3s-down.sh                             # then the k3s machine, its port and its disks
 ```
 
 ## How it works
