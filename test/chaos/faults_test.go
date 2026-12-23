@@ -54,6 +54,7 @@ func TestAgentRestarts(t *testing.T) {
 func TestControlPlaneAway(t *testing.T) {
 	w := newWorld(t)
 	w.start()
+	w.service("api") // before the pods: a later one gives them other variables, and with that needs another point
 	w.deploy("api", 1)
 	w.pod("gone")
 	w.ready("gone")
@@ -63,7 +64,7 @@ func TestControlPlaneAway(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	w.link.down()
 	w.remove("gone")
-	w.service("api")
+	w.endpoint("api", "10.44.0.200")
 	time.Sleep(away)
 	for _, machine := range w.machines() {
 		if machine.GetLabels()[state.LabelForkedFrom] == "" && machine.GetLabels()[state.LabelPod] != "gone" {

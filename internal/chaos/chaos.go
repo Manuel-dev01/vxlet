@@ -30,7 +30,8 @@ var Points = []string{
 	"fork.after-services",         // Inside.Services has answered: the fork has its own configuration
 	"table.mid-push",              // one agent took the Service table, and others may not have it
 	"csi.after-disk-create",       // the disk of a volume or a snapshot was asked for
-	"move.after-move-call",        // Machine.Move has answered; nothing calls it yet
+	"move.after-move-call",        // Machine.Move has answered
+	"podfork.after-capture",       // Machine.Capture has answered, for a pod that starts from another that it names
 }
 
 // Mark begins the line that the process writes to its standard error before it kills itself. A process that was

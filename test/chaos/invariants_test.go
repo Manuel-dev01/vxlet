@@ -64,6 +64,18 @@ func (w *world) orphanDisk() string {
 	return disk.GetId()
 }
 
+// orphanPoint is what the pod would have started from.
+func (w *world) orphanPoint(of string) string {
+	w.Helper()
+	described := ofNobody(state.RoleReadyPoint, state.PodPointName(nobody))
+	described.Labels.Labels[state.LabelPodFork] = "nobody"
+	point, err := w.virtax.Machine.Capture(w.Context(), &machinepb.CaptureRequest{Machine: of, Described: described})
+	if err != nil {
+		w.Fatal(err)
+	}
+	return point.GetId()
+}
+
 func (w *world) orphanStore() string {
 	w.Helper()
 	store, err := w.virtax.Secret.CreateStore(w.Context(), &secretpb.CreateStoreRequest{Described: ofNobody(state.RoleSecret, state.StoreName(nobody))})
@@ -161,6 +173,10 @@ func TestInvariantsAreChecked(t *testing.T) {
 				must(w.virtax.Point.Remove(t.Context(), &pointpb.RemoveRequest{Point: point.GetId()}))
 			}
 		}},
+		{I4, "a point for a pod that is gone", func() func() {
+			point := w.orphanPoint(first)
+			return func() { must(w.virtax.Point.Remove(t.Context(), &pointpb.RemoveRequest{Point: point})) }
+		}},
 		{I5, "a fork that says it is the pod it came from", func() func() {
 			w.guests.mu.Lock()
 			other := w.guests.machines[first].now.Load()
@@ -217,7 +233,11 @@ func TestOrphansAreRemoved(t *testing.T) {
 		t.Errorf("before there is an orphan vxlet gc says:\n%s", said)
 	}
 
-	orphans := []string{w.orphanMachine(), w.orphanDisk(), w.orphanStore()}
+	machine := w.orphanMachine()
+	if _, err := w.virtax.UntilPhase(t.Context(), machine, modelpb.Phase_PHASE_RUNNING); err != nil {
+		t.Fatal(err)
+	}
+	orphans := []string{machine, w.orphanDisk(), w.orphanPoint(machine), w.orphanStore()}
 	before := len(w.fake.Calls())
 	said := gc()
 	t.Logf("vxlet gc says:\n%s", said)

@@ -157,21 +157,19 @@ func newWorld(t *testing.T, options ...fakecontrol.Option) *world {
 		namespace: "t-" + strings.ToLower(rand.Text()[:8]), key: hex.EncodeToString([]byte(rand.Text())),
 	}
 	w.virtax = w.fake.Dial()
-	w.link = newLink(t, strings.TrimPrefix(w.fake.Endpoint(), "http://"))
+	ports, err := kubeapi.FreePorts(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.listen = ports[0]
+	w.link = newLink(t, ports[1], strings.TrimPrefix(w.fake.Endpoint(), "http://"))
 	w.checker = &Checker{Virtax: w.virtax, Kube: w.kube, Cluster: clusterName, Node: nodeName, Table: func() uint64 { return w.vxlet.table.Load() }}
 
-	var err error
 	if w.dir, err = os.MkdirTemp("", "v"); err != nil { // a socket's path has about a hundred characters at most
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(w.dir) })
 	w.socket = filepath.Join(w.dir, "csi.sock")
-	free, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	w.listen = free.Addr().String()
-	_ = free.Close()
 
 	if err := shared.api.Namespace(t.Context(), w.namespace); err != nil {
 		t.Fatal(err)
@@ -288,10 +286,9 @@ type link struct {
 	running  sync.WaitGroup
 }
 
-func newLink(t testing.TB, to string) *link {
-	l := &link{t: t, to: to, address: "127.0.0.1:0", open: map[net.Conn]bool{}}
+func newLink(t testing.TB, address, to string) *link {
+	l := &link{t: t, to: to, address: address, open: map[net.Conn]bool{}}
 	l.up()
-	l.address = l.listener.Addr().String() // the same one from now on
 	t.Cleanup(func() { l.down(); l.running.Wait() })
 	return l
 }
@@ -404,7 +401,7 @@ func (w *world) begin(crashAt string) *vxlet {
 	one := &vxlet{ended: make(chan struct{}), up: make(chan struct{}), file: filepath.Join(w.dir, fmt.Sprintf("vxlet-%d.log", len(w.all)))}
 	one.cmd = exec.Command(shared.vxlet, "up", "--debug", "--cluster="+clusterName, "--kubeconfig="+shared.api.Kubeconfig,
 		"--kubelet-address=127.0.0.1", "--kubelet-port="+port, "--listen="+w.listen, "--service-cidr="+kubeapi.ServiceCIDR,
-		"--dir="+filepath.Join(w.dir, "state"), "--csi-socket="+w.socket)
+		"--dir="+filepath.Join(w.dir, "state"), "--csi-socket="+w.socket, "--debug-listen=")
 	one.cmd.Env = append(w.environment(), chaos.Variable+"="+crashAt)
 	log, err := os.Create(one.file)
 	if err != nil {

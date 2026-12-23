@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/Manuel-dev01/vxlet/internal/chaos"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
@@ -145,6 +146,7 @@ func (w *worker) move(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 func (w *worker) askMove(ctx context.Context, id, to string) (*clusterpb.Placed, error) {
 	for until := time.Now().Add(moveTime); ; {
 		machine, err := w.p.Virtax.Machine.Move(ctx, &machinepb.MoveRequest{Machine: id, To: &to})
+		chaos.At("move.after-move-call")
 		if err == nil {
 			return machine, nil
 		}

@@ -44,7 +44,7 @@ const (
 	// I3: each pod has exactly one root disk, the one its machine starts from. No deleted pod has one.
 	I3 = "I3"
 	// I4: a ReplicaSet has at most one ready-point that is not invalid for a template, and none is being captured
-	// for longer than a minute.
+	// for longer than a minute. A point that a single pod starts from goes once that pod is ready, or gone.
 	I4 = "I4"
 	// I5: the agent of every forked pod has the pod's own identity, of the generation in its configuration.
 	I5 = "I5"
@@ -274,8 +274,12 @@ func (c *Checker) points(_ context.Context, s *seen) (found []Violation) {
 		if _, invalid := has[forkscale.LabelInvalid]; invalid || point.Failed != nil || point.Doubtful != nil {
 			continue
 		}
-		key := has[state.LabelRSUID] + "/" + has[state.LabelTemplateHash]
-		usable[key] = append(usable[key], point.GetId())
+		if fork := has[state.LabelPodFork]; fork == "" {
+			key := has[state.LabelRSUID] + "/" + has[state.LabelTemplateHash]
+			usable[key] = append(usable[key], point.GetId())
+		} else if uid := has[state.LabelPodUID]; !s.alive(uid) || isReady(s.pods[uid]) {
+			say("the point %s was made for the pod %s alone, which has no more use for it", point.GetId(), fork)
+		}
 		if made := point.GetMade().AsTime(); !point.GetReady() && time.Since(made) > most {
 			say("the point %s has been in capture since %s", point.GetId(), made.Format(time.RFC3339))
 		}
@@ -333,7 +337,9 @@ func (c *Checker) agents(ctx context.Context, s *seen) (found []Violation) {
 func (c *Checker) stores(_ context.Context, s *seen) (found []Violation) {
 	held := map[string]bool{}
 	for _, point := range s.points {
-		held[point.GetLabels()[state.LabelPodUID]] = true
+		if has := point.GetLabels(); has[state.LabelPodFork] == "" { // or it is the pod's that starts from it
+			held[has[state.LabelPodUID]] = true
+		}
 	}
 	for _, store := range s.stores {
 		uid := store.GetLabels()[state.LabelPodUID]

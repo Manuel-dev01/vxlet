@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/Manuel-dev01/vxlet/internal/chaos"
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
@@ -145,6 +146,7 @@ func (w *worker) captureOf(ctx context.Context, pod *corev1.Pod, of types.Namesp
 	if err != nil {
 		return nil, fmt.Errorf("capture the pod %s: %w", of.Name, err)
 	}
+	chaos.At("podfork.after-capture")
 	w.log.Info("captured the pod it starts from", "source", of.Name, "point", point.GetId())
 	// The source stays until the point is ready, or it would fail.
 	return w.p.Virtax.PointReady(ctx, point.GetId())

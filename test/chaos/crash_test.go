@@ -2,10 +2,12 @@ package chaos
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc"
@@ -14,6 +16,7 @@ import (
 	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/Manuel-dev01/vxlet/internal/chaos"
 	driver "github.com/Manuel-dev01/vxlet/internal/csi"
@@ -21,16 +24,18 @@ import (
 	diskpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/disk"
 	pointpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/point"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
+	"github.com/Manuel-dev01/vxlet/virtax-go/testing/fakecontrol"
 )
 
 // crash is one way to die: vxlet runs with a crash point, something brings it there, and it is started again.
 type crash struct {
-	at     string       // as VXLET_CRASH_AT has it
-	first  func(*world) // what is there before, made by a vxlet with no crash point
-	drive  func(*world) // brings vxlet to the crash point
-	away   func(*world) // happens while no vxlet runs
-	after  func(*world) // is to be so once the invariants hold
-	called string       // the test's name, when at does not tell it from the others
+	with   []fakecontrol.Option // for the virtax cluster
+	at     string               // as VXLET_CRASH_AT has it
+	first  func(*world)         // what is there before, made by a vxlet with no crash point
+	drive  func(*world)         // brings vxlet to the crash point
+	away   func(*world)         // happens while no vxlet runs
+	after  func(*world)         // is to be so once the invariants hold
+	called string               // the test's name, when at does not tell it from the others
 }
 
 func runPod(w *world)    { w.pod("web") }
@@ -98,6 +103,67 @@ func nineForks(w *world) {
 	onePoint(w)
 }
 
+// forkWeb has a second pod start from the memory of the first.
+func forkWeb(w *world) {
+	w.pod("web")
+	w.ready("web")
+	w.pod("copy", func(pod *corev1.Pod) { pod.Annotations = map[string]string{state.AnnotationForkOf: "web"} })
+}
+
+func webWasForked(w *world) {
+	w.Helper()
+	if from := w.machineOf("copy").GetLabels()[state.LabelForkedFrom]; from != "web" {
+		w.Errorf("the pod copy was forked from %q", from)
+	}
+	w.until("the pod says what it was forked from", func() bool { return w.get("copy").Annotations[state.AnnotationForkedFrom] == "web" })
+	noPointIsLeft(w)
+}
+
+func noPointIsLeft(w *world) {
+	w.Helper()
+	points, err := w.virtax.Point.List(w.Context(), &pointpb.ListRequest{})
+	if err != nil || len(points.GetPoints()) != 0 {
+		w.Errorf("the points %v are left, %v", points, err)
+	}
+	podRuns(w)
+}
+
+var twoWorkers = []fakecontrol.Option{fakecontrol.Workers("worker-1", "worker-2")}
+
+// elsewhere is the worker of the two that the pod web is asked to go to.
+func elsewhere(w *world) string { return w.get("web").Labels["elsewhere"] }
+
+// moveWeb asks for a move that takes long enough for a controller to find it under way when it comes back.
+func moveWeb(w *world) {
+	w.fake.MovesTake(4 * time.Second)
+	w.pod("web")
+	w.ready("web")
+	to := "worker-1"
+	if w.machineOf("web").GetOn() == to {
+		to = "worker-2"
+	}
+	patch := fmt.Sprintf(`{"metadata":{"labels":{"elsewhere":%q},"annotations":{%q:%q}}}`, to, state.AnnotationMoveTo, to)
+	if _, err := w.kube.CoreV1().Pods(w.namespace).Patch(w.Context(), "web", types.MergePatchType, []byte(patch), metav1.PatchOptions{}); err != nil {
+		w.Fatal(err)
+	}
+}
+
+func webHasMoved(w *world) {
+	w.Helper()
+	w.until("the request for the move is taken off", func() bool { return w.get("web").Annotations[state.AnnotationMoveTo] == "" })
+	if machine := w.machineOf("web"); machine.GetOn() != elsewhere(w) || machine.Moving != nil || machine.Arriving != nil {
+		w.Errorf("the machine is %v, want it on %s", machine, elsewhere(w))
+	}
+	w.until("an event tells of the move", func() bool {
+		events, err := w.kube.CoreV1().Events(w.namespace).List(w.Context(), metav1.ListOptions{FieldSelector: "involvedObject.name=web,reason=" + state.ReasonMoved})
+		return err == nil && len(events.Items) == 1
+	})
+	if moves := w.fake.Calls("Machine.Move"); len(moves) != 1 {
+		w.Errorf("the move was asked for %d times, want once", len(moves))
+	}
+	podRuns(w)
+}
+
 var crashes = []crash{
 	{at: "create.after-root-copy", drive: runPod, after: podRuns},
 	{at: "create.after-machine-create", drive: runPod, after: podRuns},
@@ -117,6 +183,15 @@ var crashes = []crash{
 	{at: "create.after-machine-create", called: "removed meanwhile", drive: runPod, away: removePod, after: nothingIsLeft},
 	{at: "capture.after-capture", called: "scaled to none meanwhile", drive: deployOne, away: func(w *world) { w.scale("api", 0) }},
 	{at: "fork.after-create:3", called: "scaled down meanwhile", drive: oneToTen, away: func(w *world) { w.scale("api", 2) }, after: onePoint},
+
+	{at: "podfork.after-capture", drive: forkWeb, after: webWasForked},
+	{at: "podfork.after-capture", called: "removed meanwhile", drive: forkWeb, away: func(w *world) { w.remove("copy") }, after: noPointIsLeft},
+	{at: "move.after-move-call", with: twoWorkers, drive: moveWeb, after: webHasMoved},
+	{at: "move.after-move-call", called: "over meanwhile", with: twoWorkers, drive: moveWeb, away: func(w *world) {
+		for machine := w.machineOf("web"); machine.Moving != nil || machine.GetOn() != elsewhere(w); machine = w.machineOf("web") {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}, after: webHasMoved},
 
 	// Each of the five agents gets the table when vxlet starts, and then again when the endpoint is there. It dies
 	// after two of them have that one.
@@ -145,7 +220,7 @@ func TestCrashes(t *testing.T) {
 			name += " " + one.called
 		}
 		t.Run(name, func(t *testing.T) {
-			w := newWorld(t)
+			w := newWorld(t, one.with...)
 			if one.first != nil {
 				vxlet := w.start()
 				one.first(w)
@@ -172,9 +247,6 @@ func TestCrashes(t *testing.T) {
 // TestCrashesAreAll sees to it that a new crash point gets a case.
 func TestCrashesAreAll(t *testing.T) {
 	for _, point := range chaos.Points {
-		if point == "move.after-move-call" { // nothing moves a machine yet
-			continue
-		}
 		if !slices.ContainsFunc(crashes, func(one crash) bool { name, _, _ := strings.Cut(one.at, ":"); return name == point }) {
 			t.Errorf("no test has vxlet die at %s", point)
 		}
