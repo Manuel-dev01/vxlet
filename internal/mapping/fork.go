@@ -75,6 +75,9 @@ func (p *Plan) ForkRequest(point *modelpb.Point) (*machinepb.CreateRequest, erro
 	if depth := point.GetLabels()[state.LabelDepth]; depth != "" {
 		labels = labels.With(state.LabelDepth, depth)
 	}
+	if image := point.GetLabels()[state.LabelImage]; image != "" {
+		labels = labels.With(state.LabelImage, image)
+	}
 	if err := labels.Validate(); err != nil {
 		return nil, badConfig("the machine's labels: %v", err)
 	}

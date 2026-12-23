@@ -328,10 +328,14 @@ func TestMove(t *testing.T) {
 		took           time.Duration
 	}{
 		{"moved", nil, func(r *rig) { r.post(3*time.Second, event("e", "2", "Moved", line)) }, 0, "pod/web-0 moved: " + line, "", 3 * time.Second},
-		{"not moved", nil, func(r *rig) { r.post(time.Second, event("e", "2", "MoveFailed", "no worker is named worker-1")) },
-			1, "", "error: pod/web-0 was not moved: no worker is named worker-1", time.Second},
-		{"an Event of an earlier move does not count", []runtime.Object{event("old", "1", "Moved", "long ago")},
-			func(r *rig) { r.post(2*time.Second, event("e", "2", "MoveFailed", "full")) }, 1, "", "full", 2 * time.Second},
+		{"not moved", nil, func(r *rig) {
+			r.post(time.Second, event("e", "2", "MoveFailed", "Not moved from worker-0 to worker-1: no worker has that name"))
+		},
+			1, "", "error: pod/web-0 was not moved: Not moved from worker-0 to worker-1: no worker has that name", time.Second},
+		{"an Event of an earlier move does not count", []runtime.Object{event("old", "1", "Moved", "worker-2 → worker-1")},
+			func(r *rig) {
+				r.post(2*time.Second, event("e", "2", "MoveFailed", "Not moved from worker-0 to worker-1: full"))
+			}, 1, "", "full", 2 * time.Second},
 		// An Event with the text of an earlier one is that one, counted once more.
 		{"the same as before happens again", []runtime.Object{event("old", "1", "Moved", line)}, func(r *rig) {
 			go func() {
@@ -397,7 +401,6 @@ func TestMoveIsRefused(t *testing.T) {
 		to   string
 		err  string
 	}{
-		{"it is there", web(), "worker-0", "pod/web-0 is on worker-0 already"},
 		{"another move is under way", under, "worker-1", "to be moved to worker-2 already"},
 		{"not on vxlet", elsewhere, "worker-1", "not vxlet's"},
 	} {
@@ -575,4 +578,34 @@ func TestAge(t *testing.T) {
 			t.Errorf("since %s: %s, want %s", c.since, got, c.want)
 		}
 	}
+}
+
+// A drain moves the pod to another worker than the one that was asked for, and the request still stands.
+func TestAnotherMoveIsNotThisOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, web(), written(t, time.Now()))
+		r.post(time.Second, event("drain", "2", "Moved", "worker-0 → worker-3, held still 12 ms"))
+		code := r.run("move", "pod/web-0", "--to", "worker-1", "--timeout=20s")
+		if to := r.pods()[0].Annotations[state.AnnotationMoveTo]; code == 0 && to == "worker-1" {
+			t.Errorf("it ended with 0 and said %q, while the request to move to %s stands", r.stdout, to)
+		}
+	})
+}
+
+// A move that takes long is warned of, and is not over.
+func TestWarningIsNotTheEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, web(), written(t, time.Now()))
+		r.post(time.Second, event("w", "2", state.ReasonMoveStuck, "The machine mch_1 is between two workers: worker-1 does not say that it runs there. "+
+			"If it does not come to it, bring it back with: vx machine back mch_1"))
+		r.post(3*time.Second, event("e", "3", "Moved", "worker-0 → worker-1"))
+		r.want(0, "moved", "", "move", "pod/web-0", "--to", "worker-1", "--timeout=20s")
+		time.Sleep(5 * time.Second) // the events are all posted
+	})
+}
+
+// The status is written every 5 s. The pod left worker-0 just now, and is to go back.
+func TestMoveBackAtOnce(t *testing.T) {
+	r := newRig(t, web(), written(t, time.Now().Add(-4*time.Second)), event("e", "2", "Moved", "worker-0 → worker-1, held still 31 ms"))
+	r.want(0, "is to be moved to worker-0", "", "move", "web-0", "--to=worker-0", "--wait=false")
 }

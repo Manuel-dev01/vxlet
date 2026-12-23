@@ -43,6 +43,7 @@ func (r *rig) answered(name string) {
 			return false
 		}
 		_ = r.pods.Update(pod)
+		r.Seen(pod)
 		return true
 	})
 }
@@ -310,4 +311,115 @@ func TestDrain(t *testing.T) {
 		defer r.Provider.mu.Unlock()
 		return len(r.draining) == 0
 	})
+}
+
+// The same worker asked for again right after a move that was called off.
+func TestMoveRetriedAtOnce(t *testing.T) {
+	for _, after := range []time.Duration{300 * time.Millisecond, driftTime + 300*time.Millisecond} { // the second passes
+		t.Run(after.String(), func(t *testing.T) { t.Parallel(); retried(t, after) })
+	}
+}
+
+func retried(t *testing.T, after time.Duration) {
+	r := newRig(t, fakecontrol.Workers("worker-1", "worker-2"))
+	pod := podOf("web")
+	r.create(pod)
+	r.ready(pod)
+	r.cluster.CallOffMove("it writes too fast")
+	r.asks("web", "worker-2")
+	r.said("it writes too fast")
+	r.answered("web")
+	time.Sleep(after) // the user reads it, and types it again
+	r.asks("web", "worker-2")
+	r.said("worker-1 → worker-2") // 10 s
+}
+
+// The event that ends a drain is missed, as when the leader changes.
+func TestDrainEndMissed(t *testing.T) {
+	r := newRig(t, fakecontrol.Workers("worker-1", "worker-2"))
+	r.event(&clusterapi.Event{What: &clusterapi.Event_NodeMembership{NodeMembership: &clusterapi.NodeMembership{
+		Node: "worker-2", To: clusterapi.NodeMembership_TO_DRAINING}}})
+	time.Sleep(100 * time.Millisecond)
+	r.cluster.EndEvents() // the stream begins anew, and all is looked at; the worker serves
+	r.Resync()
+	time.Sleep(time.Second)
+	before := len(r.cluster.Calls("Machine.List"))
+	time.Sleep(2 * time.Second)
+	if n := len(r.cluster.Calls("Machine.List")) - before; n > 2 {
+		t.Errorf("%d lists of the machines in 2 s with nothing to follow", n)
+	}
+}
+
+// A drain takes the machine further as soon as it has arrived.
+func TestHeldStillOfTwoMoves(t *testing.T) {
+	r := newRig(t, fakecontrol.Workers("worker-1", "worker-2", "worker-3"))
+	pod := podOf("web")
+	r.create(pod)
+	r.ready(pod)
+	r.cluster.HoldMoves(fakecontrol.MoveArrives)
+	r.asks("web", "worker-2")
+	r.until("it arrives", func() bool { return r.machines()[0].Arriving != nil })
+	for _, node := range []string{"worker-1", "worker-2"} {
+		if _, err := r.api.Cluster.Drain(t.Context(), &clusterapi.DrainRequest{Node: node}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.cluster.MovesTake(500 * time.Millisecond)
+	r.cluster.HoldMoves(fakecontrol.MoveGoes)
+	for _, one := range r.said("→ worker-3") {
+		if strings.Contains(one, "worker-1 → worker-3, held still 12 ms") {
+			t.Errorf("two moves of 12 ms each are told as %q", one)
+		}
+	}
+}
+
+// A pod ends while a move of it is asked for.
+func TestMoveOfEndedPod(t *testing.T) {
+	r := newRig(t, fakecontrol.Workers("worker-1", "worker-2"))
+	pod := podOf("job", func(p *corev1.Pod) { p.Spec.RestartPolicy = corev1.RestartPolicyNever })
+	r.create(pod)
+	r.ready(pod)
+	r.cluster.HoldMoves(fakecontrol.MoveCopies)
+	r.asks("job", "worker-2")
+	r.until("it moves", func() bool { return r.machines()[0].Moving != nil })
+	r.cluster.EndCommand(r.machines()[0].GetId(), 0)
+	r.until("it has ended", func() bool { return r.status(pod).Phase == corev1.PodSucceeded })
+	r.cluster.HoldMoves(fakecontrol.MoveGoes)
+	r.answered("job")
+	r.asks("job", "worker-1")
+	r.said("the pod has ended")
+	r.answered("job")
+}
+
+// A request is taken off only when it is the one that was answered.
+func TestAsked(t *testing.T) {
+	r := newRig(t)
+	pod := podOf("web")
+	r.create(pod)
+	r.ready(pod)
+	r.asks("web", "worker-9") // that is no worker, but nobody has looked yet or it is answered
+	r.answered("web")
+	now := func() *corev1.Pod {
+		is, err := r.kube.CoreV1().Pods("default").Get(t.Context(), "web", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return is
+	}
+	is := now().DeepCopy()
+	metav1.SetMetaDataAnnotation(&is.ObjectMeta, state.AnnotationMoveTo, "worker-2")
+	if err := r.kube.Tracker().Update(corev1.SchemeGroupVersion.WithResource("pods"), is, is.Namespace); err != nil {
+		t.Fatal(err)
+	}
+	w := &worker{p: r.Provider, uid: pod.UID, log: r.Log}
+	if !w.asked(t.Context(), pod, "worker-1") || now().Annotations[state.AnnotationMoveTo] != "worker-2" {
+		t.Errorf("an answer to one request took off another: %v", now().Annotations)
+	}
+	other := &worker{p: r.Provider, uid: "other", log: r.Log}
+	if !other.asked(t.Context(), pod, "worker-2") || now().Annotations[state.AnnotationMoveTo] != "worker-2" {
+		t.Errorf("an answer to an earlier pod of the name took off the request: %v", now().Annotations)
+	}
+	if !w.asked(t.Context(), pod, "worker-2") || now().Annotations[state.AnnotationMoveTo] != "" {
+		t.Errorf("the request is still there: %v", now().Annotations)
+	}
 }

@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -12,6 +13,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
+	"github.com/Manuel-dev01/vxlet/internal/forkscale"
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
@@ -84,11 +87,20 @@ func (w *worker) memoryOf(ctx context.Context, pod *corev1.Pod, of types.Namespa
 		}
 	}
 	if point == nil {
-		if point, err = w.captureOf(ctx, pod, of); err != nil {
+		point, err = w.captureOf(ctx, pod, of)
+		if err != nil && context.Cause(ctx) == errUnwanted {
+			return nil, errUnwanted
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
 	if !point.GetReady() {
+		// The source stays until its memory is in the pool, or the point would fail. A controller before this one may
+		// have begun it.
+		if source := w.p.find(of); source != nil && source != w && source.machineID() == point.GetOf() && source.lend() {
+			defer source.lent.Add(-1)
+		}
 		point, err = w.p.Virtax.PointReady(ctx, point.GetId())
 	}
 	if err != nil && context.Cause(ctx) == errUnwanted {
@@ -129,7 +141,7 @@ func (w *worker) captureOf(ctx context.Context, pod *corev1.Pod, of types.Namesp
 	labels := state.ForCluster(w.p.Cluster.Name, state.RoleReadyPoint).
 		With(state.LabelNamespace, pod.Namespace).With(state.LabelPod, of.Name).
 		With(state.LabelPodFork, pod.Name).With(state.LabelPodUID, string(w.uid)).
-		With(state.LabelDepth, strconv.Itoa(deep+1))
+		With(state.LabelSourceUID, string(source.uid)).With(state.LabelDepth, strconv.Itoa(deep+1))
 	if from := source.pod().Status.ContainerStatuses; len(from) > 0 && from[0].ImageID != "" {
 		labels = labels.With(state.LabelImage, from[0].ImageID)
 	}
@@ -139,7 +151,18 @@ func (w *worker) captureOf(ctx context.Context, pod *corev1.Pod, of types.Namesp
 	if err := labels.Validate(); err != nil {
 		return nil, err
 	}
-	point, err := w.p.Virtax.Machine.Capture(ctx, &machinepb.CaptureRequest{Machine: machine.GetId(), Described: &modelpb.Described{
+	if err := w.readyFork(ctx, source, machine); err != nil {
+		return nil, err
+	}
+	if err := forkscale.CountCapture(ctx, w.p.Virtax, machine); errors.Is(err, forkscale.ErrSpent) {
+		return refuse("the pod %s was captured as often as a machine can be: %v", of.Name, err)
+	} else if err != nil {
+		return nil, err
+	}
+	// This is not cut off when the fork is deleted: the point could come after the look for what is left of it.
+	asking, cancel := context.WithTimeout(context.WithoutCancel(ctx), captureTime)
+	defer cancel()
+	point, err := w.p.Virtax.Machine.Capture(asking, &machinepb.CaptureRequest{Machine: machine.GetId(), Described: &modelpb.Described{
 		Name: proto.String(state.PodPointName(string(w.uid))), Labels: &modelpb.Labels{Labels: labels},
 	}})
 	if err != nil {
@@ -148,6 +171,30 @@ func (w *worker) captureOf(ctx context.Context, pod *corev1.Pod, of types.Namesp
 	w.log.Info("captured the pod it starts from", "source", of.Name, "point", point.GetId())
 	// The source stays until the point is ready, or it would fail.
 	return w.p.Virtax.PointReady(ctx, point.GetId())
+}
+
+// captureTime is how long the cluster may take to begin a capture.
+const captureTime = time.Minute
+
+// readyFork has the source's agent write what it holds to disk and leave nothing half done, for the fork to start from.
+func (w *worker) readyFork(ctx context.Context, source *worker, machine *clusterpb.Placed) error {
+	config, ok := mapping.AgentConfig(machine)
+	if !ok || config.Pod.UID != string(source.uid) {
+		return errors.New("the agent of the pod it is to start from does not have that pod's configuration")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*agentTime)
+	defer cancel()
+	agent := agentv1.NewAgentClient(w.p.Virtax.GuestConn(machine.GetId(), agentv1.ServiceName))
+	if _, err := agent.PrepareFork(ctx, &agentv1.PrepareForkRequest{Token: config.Token}); err != nil {
+		return fmt.Errorf("ready the pod it is to start from for its capture: %w", err)
+	}
+	return nil
+}
+
+func (w *worker) isRemoved() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.removing
 }
 
 // lend has the worker keep its machine until lent is counted down again, if there is one to lend.
@@ -227,6 +274,17 @@ func (p *Provider) removePoint(ctx context.Context, point *modelpb.Point) error 
 	_, err := p.Virtax.Point.Remove(ctx, &pointpb.RemoveRequest{Point: point.GetId()})
 	if err != nil && !client.IsClass(err, client.Missing) {
 		return fmt.Errorf("remove the point %s: %w", point.GetName(), err)
+	}
+	if p.Forks != nil {
+		p.Forks.Captured()
+	}
+	// The secret store of its source stayed for it, and nobody else thinks of that when the source is gone.
+	source := types.UID(point.GetLabels()[state.LabelSourceUID])
+	p.mu.Lock()
+	w := p.pods[source]
+	p.mu.Unlock()
+	if source != "" && (w == nil || w.isRemoved()) {
+		p.Resync()
 	}
 	return nil
 }

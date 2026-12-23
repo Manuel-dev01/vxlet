@@ -239,6 +239,9 @@ func (b *bench) once(ctx context.Context, out *results, pods *watched, mode stri
 		for i, event := range events {
 			failed = append(failed, out.event(event))
 			for _, s := range stages {
+				if !s.has(event) {
+					continue
+				}
 				failed = append(failed, sample(s.figure, i, s.to(event).Sub(s.from(event)).Seconds(), "s", event.Pod))
 			}
 		}

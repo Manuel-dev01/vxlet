@@ -46,9 +46,7 @@ func runMove(ctx context.Context, c *call, args []string) error {
 		return fmt.Errorf("pod/%s is to be moved to %s already. Wait for that, or take it back with kubectl annotate pod -n %s %s %s-",
 			name, under, c.namespace, name, state.AnnotationMoveTo)
 	}
-	if err := c.notThere(ctx, pod, *to); err != nil {
-		return err
-	}
+	c.warnOfStatus(ctx, pod)
 	// The moves before this one are known by their Events and not by the time: the clock here may not be the
 	// controller's.
 	before, err := c.moves(ctx, pod)
@@ -69,7 +67,7 @@ func runMove(ctx context.Context, c *call, args []string) error {
 		fmt.Fprintf(c.stdout, "pod/%s is to be moved to %s\n", name, *to)
 		return nil
 	}
-	event, err := c.waitMove(ctx, pod, before, *limit)
+	event, err := c.waitMove(ctx, pod, *to, before, *limit)
 	if err != nil {
 		return err
 	}
@@ -80,29 +78,19 @@ func runMove(ctx context.Context, c *call, args []string) error {
 	return nil
 }
 
-// notThere refuses a move to the worker that the pod is on. A status that is old or cannot be read does not say
-// where the pod is, and that is told, since it may also mean that nobody will do the move.
-func (c *call) notThere(ctx context.Context, pod *corev1.Pod, to string) error {
+// warnOfStatus says when the controller's status is old or not there, since then nobody may do the move. Where the pod
+// is by that status is not looked at: it is some seconds old, and the controller answers a move to there at once.
+func (c *call) warnOfStatus(ctx context.Context, pod *corev1.Pod) {
 	status, err := report.Read(ctx, c.kube)
 	if err != nil {
 		c.note("warning: %v", noStatus(err))
-		return nil
+		return
 	}
 	for _, node := range status.Nodes {
-		if node.Node != pod.Spec.NodeName {
-			continue
-		}
-		if node.Stale(time.Now()) {
+		if node.Node == pod.Spec.NodeName && node.Stale(time.Now()) {
 			c.note("warning: %s", stale(node, time.Now()))
-			return nil
-		}
-		for _, one := range node.Pods {
-			if one.UID == string(pod.UID) && one.Worker == to {
-				return fmt.Errorf("pod/%s is on %s already", pod.Name, to)
-			}
 		}
 	}
-	return nil
 }
 
 // moves are the Events of a pod that say how a move of it ended, by name.
@@ -123,8 +111,8 @@ func (c *call) moves(ctx context.Context, pod *corev1.Pod) (map[string]corev1.Ev
 }
 
 // waitMove waits for an Event that was not there before, or that has been counted once more since: an Event that
-// says the same as an earlier one is the earlier one again.
-func (c *call) waitMove(ctx context.Context, pod *corev1.Pod, before map[string]corev1.Event, limit time.Duration) (*corev1.Event, error) {
+// says the same as an earlier one is the earlier one again. Those of other moves, as by a drain, are passed over.
+func (c *call) waitMove(ctx context.Context, pod *corev1.Pod, to string, before map[string]corev1.Event, limit time.Duration) (*corev1.Event, error) {
 	var found *corev1.Event
 	var taken time.Time // when the request was first seen to be off
 	trouble := "vxlet has not said how it went"
@@ -142,7 +130,7 @@ func (c *call) waitMove(ctx context.Context, pod *corev1.Pod, before map[string]
 			return false, nil
 		}
 		for name, event := range events {
-			if was, there := before[name]; there && was.ResourceVersion == event.ResourceVersion {
+			if was, there := before[name]; there && was.ResourceVersion == event.ResourceVersion || !state.SaysOfMoveTo(to, event.Reason, event.Message) {
 				continue
 			}
 			if found == nil || found.LastTimestamp.Before(&event.LastTimestamp) {

@@ -452,7 +452,7 @@ func (s *Scaler) prepare(ctx context.Context, c *candidate, machine *clusterpb.P
 	if c.counted {
 		return nil // the last one was refused, as while another worker still holds the disk
 	}
-	with := map[string]string{LabelCaptures: strconv.Itoa(captures(machine) + 1)}
+	with := counted(machine)
 	if c.warmed {
 		with[LabelWarmup] = warmupDone
 	}
@@ -463,15 +463,37 @@ func (s *Scaler) prepare(ctx context.Context, c *candidate, machine *clusterpb.P
 	return nil
 }
 
-// labelMachine adds to a machine's labels. virtax takes only the whole set.
+// ErrSpent is for a machine that was captured as often as it may be.
+var ErrSpent = fmt.Errorf("each capture adds a layer to its memory, and there were %d", mostCaptures)
+
+// CountCapture is to be called before somebody else captures a machine.
+func CountCapture(ctx context.Context, virtax *client.Client, machine *clusterpb.Placed) error {
+	if captures(machine) >= mostCaptures {
+		return ErrSpent
+	}
+	if err := labelMachine(ctx, virtax, machine, counted(machine)); err != nil {
+		return fmt.Errorf("count the captures of the machine %s: %w", machine.GetId(), err)
+	}
+	return nil
+}
+
+func counted(machine *clusterpb.Placed) map[string]string {
+	return map[string]string{LabelCaptures: strconv.Itoa(captures(machine) + 1)}
+}
+
 func (s *Scaler) labelMachine(ctx context.Context, machine *clusterpb.Placed, with map[string]string) error {
+	return labelMachine(ctx, s.Virtax, machine, with)
+}
+
+// labelMachine adds to a machine's labels. virtax takes only the whole set.
+func labelMachine(ctx context.Context, virtax *client.Client, machine *clusterpb.Placed, with map[string]string) error {
 	ctx, cancel := context.WithTimeout(ctx, callTime)
 	defer cancel()
 	labels := state.Labels(machine.GetLabels())
 	for key, value := range with {
 		labels = labels.With(key, value)
 	}
-	_, err := s.Virtax.Machine.Update(ctx, &machinepb.UpdateRequest{Machine: machine.GetId(), Described: &modelpb.Described{Labels: &modelpb.Labels{Labels: labels}}})
+	_, err := virtax.Machine.Update(ctx, &machinepb.UpdateRequest{Machine: machine.GetId(), Described: &modelpb.Described{Labels: &modelpb.Labels{Labels: labels}}})
 	return err
 }
 

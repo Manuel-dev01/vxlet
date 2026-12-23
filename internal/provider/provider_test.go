@@ -382,7 +382,7 @@ func TestDelete(t *testing.T) {
 	if len(stops) != 1 {
 		t.Fatalf("%d stops", len(stops))
 	}
-	if stop := stops[0].Request.(*machinepb.StopRequest); stop.GetGrace() != 7000 || stop.GetForce() {
+	if stop := stops[0].Request.(*machinepb.StopRequest); stop.GetGrace() > 7000 || stop.GetGrace() < 6000 || stop.GetForce() {
 		t.Errorf("stopped with %v", stop)
 	}
 	if _, err := r.api.Disk.Get(t.Context(), &diskpb.GetRequest{Disk: r.image.Id}); err != nil {

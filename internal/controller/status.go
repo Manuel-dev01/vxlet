@@ -50,12 +50,16 @@ func tell(cfg Config, pods corev1listers.PodLister, p *provider.Provider, forks 
 			status.Pods = append(status.Pods, one)
 		}
 		for _, move := range p.Moves() {
-			one := report.Move{Namespace: move.Pod.Namespace, Pod: move.Pod.Name, From: move.From, To: move.To, At: move.At, Error: move.Failed}
-			if move.HeldStill != nil {
-				one.HeldStillMS = new(move.HeldStill.Milliseconds())
-			}
-			status.Moves = append(status.Moves, one)
+			status.Moves = append(status.Moves, tellMove(move))
 		}
 		return status, nil
 	}
+}
+
+func tellMove(move provider.Move) report.Move {
+	one := report.Move{Namespace: move.Pod.Namespace, Pod: move.Pod.Name, From: move.From, To: move.To, At: move.At, Error: move.Failed}
+	if move.HeldStill != nil {
+		one.HeldStillMS = new(move.HeldStill.Milliseconds())
+	}
+	return one
 }

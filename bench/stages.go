@@ -42,6 +42,9 @@ func (e event) identified() time.Time {
 	return e.Running
 }
 
+// has says whether a replica goes through the stage. A cold one is itself from the start.
+func (s stage) has(e event) bool { return s.figure != "stage.identify" || e.Forked }
+
 var stages = []stage{
 	{"stage.arrive", "Until vxlet has the pod", func(e event) time.Time { return e.Began }, func(e event) time.Time { return e.Taken }},
 	{"stage.plan", "Until its disk is asked for", func(e event) time.Time { return e.Taken }, func(e event) time.Time { return e.Copying }},

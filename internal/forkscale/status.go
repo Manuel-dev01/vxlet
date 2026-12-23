@@ -31,6 +31,9 @@ func (s *Scaler) Points(ctx context.Context) ([]report.Point, error) {
 	var told []report.Point
 	for _, point := range s.current(points) {
 		has := point.GetLabels()
+		if has[state.LabelPodFork] != "" {
+			continue // it is a single pod's
+		}
 		uid, hash := types.UID(has[state.LabelRSUID]), has[state.LabelInputsHash]
 		if set := s.sets[uid]; set != nil && set.hash != "" {
 			hash = set.hash

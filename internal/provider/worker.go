@@ -76,6 +76,8 @@ type worker struct {
 	failed   *inside.Failed // what the prober says of a container that has to be killed
 	backsOff bool           // a step failed, and the next one waits
 	lent     atomic.Int32   // how many captures need the machine that other pods are to start from
+	// unaskedAt is when the pod was last seen without a request to move it.
+	unaskedAt time.Time
 
 	// The rest is for the worker's own goroutine.
 	last    *clusterpb.Placed // the machine as last seen
@@ -98,6 +100,8 @@ type worker struct {
 	mover      *mover    // the move that is under way
 	answered   string    // the last request for a move that was taken out of the annotations, and
 	answeredAt time.Time // when
+	askedAt    time.Time // when it was taken up
+	unasked    time.Time // unaskedAt, as it was before this step's look at the pod
 
 	// The run of the container, as far as this controller knows it.
 	boot      string         // the guest's boot, and
@@ -194,6 +198,9 @@ func (w *worker) seen(pod *corev1.Pod) {
 	news := !equality.Semantic.DeepEqual(conditions(pod.Status, false), conditions(w.latest.Status, false)) ||
 		pod.Annotations[state.AnnotationMoveTo] != w.latest.Annotations[state.AnnotationMoveTo]
 	differs := !sameStatus(pod.Status, w.latest.Status)
+	if pod.Annotations[state.AnnotationMoveTo] == "" {
+		w.unaskedAt = time.Now()
+	}
 	w.mu.Unlock()
 	if news {
 		w.wake()
@@ -333,6 +340,9 @@ func (w *worker) run(ctx context.Context) {
 
 // step does what is next for the pod, and says when to look again.
 func (w *worker) step(ctx context.Context) (time.Duration, error) {
+	w.mu.Lock()
+	w.unasked = w.unaskedAt // before the pod is read, so that the pod is no older than this
+	w.mu.Unlock()
 	w.refresh()
 	w.mu.Lock()
 	pod, removing, grace := w.latest.DeepCopy(), w.removing, w.grace
@@ -349,7 +359,7 @@ func (w *worker) step(ctx context.Context) (time.Duration, error) {
 	if machine != nil && !unformed {
 		w.last = machine
 	}
-	if removing || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+	if removing || ended(pod) {
 		w.part(pod)
 	}
 	if removing {
@@ -362,8 +372,9 @@ func (w *worker) step(ctx context.Context) (time.Duration, error) {
 	if removing {
 		return w.clear(ctx, pod, machine, grace)
 	}
-	if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+	if ended(pod) {
 		w.stopProber()
+		w.unmovable(ctx, pod)
 		if w.mu.Lock(); w.told {
 			w.mu.Unlock()
 			if w.drifted() {
@@ -383,7 +394,14 @@ func (w *worker) step(ctx context.Context) (time.Duration, error) {
 	if !until.IsZero() {
 		after = min(after, max(0, time.Until(until)))
 	}
+	if err == nil && pod.Annotations[state.AnnotationMoveTo] != "" && ended(w.pod()) {
+		after = 0 // the request is to be answered
+	}
 	return after, err
+}
+
+func ended(pod *corev1.Pod) bool {
+	return pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed
 }
 
 // deadline is when a pod with activeDeadlineSeconds has to have ended, and zero for one without.

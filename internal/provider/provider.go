@@ -131,7 +131,7 @@ func (p *Provider) Run(ctx context.Context) error {
 			}
 			p.Wake()
 			after = resyncEvery
-			if err := p.adopt(ctx); err != nil && ctx.Err() == nil {
+			if err := errors.Join(p.adopt(ctx), p.drained(ctx)); err != nil && ctx.Err() == nil {
 				p.Log.Warn("not all that is there could be looked at", "error", err, "again_in", resyncAgain)
 				after = resyncAgain
 			}
