@@ -81,11 +81,16 @@ leaks() {
   done
 }
 
+# A ready-point stays on purpose until its ReplicaSet has been missing for five minutes, and a sweep
+# comes once a minute. All else has to be gone in 90 s.
 case_nothing_left() {
   kubectl delete namespace "$NS" --timeout=180s >/dev/null || fail "the namespace does not go: $(k get pods -o name | xargs)"
-  local left end=$((SECONDS + 90))
+  local left soon=$((SECONDS + 90)) late=$((SECONDS + 450))
   while left=$(leaks) || fail "vx does not answer"; [ -n "$left" ]; do
-    [ $SECONDS -lt $end ] || fail "90 s after the namespace virtax still has: $(xargs <<<"$left")"
+    [ $SECONDS -lt $late ] || fail "450 s after the namespace virtax still has: $(xargs <<<"$left")"
+    if [ $SECONDS -ge $soon ] && grep -qv '^point rp-' <<<"$left"; then
+      fail "90 s after the namespace virtax still has: $(grep -v '^point rp-' <<<"$left" | xargs)"
+    fi
     sleep 2
   done
 }
