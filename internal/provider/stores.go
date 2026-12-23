@@ -194,32 +194,16 @@ func (p *Provider) renewTokens(ctx context.Context, pod *corev1.Pod, tokens []ma
 // have changed while none ran, or one for which that failed. A store whose object is gone is removed, once
 // nothing uses it.
 func (p *Provider) takeUp(ctx context.Context, there *modelpb.SecretStore) error {
-	namespace := there.GetLabels()[state.LabelNamespace]
-	kind, name, _ := strings.Cut(there.GetLabels()[state.LabelObject], ".")
-	var want mapping.Store
-	var err error
-	switch kind {
-	case "secret":
-		var secret *corev1.Secret
-		if secret, err = p.Secrets.Secrets(namespace).Get(name); err == nil {
-			want = mapping.SecretStore(p.Cluster.Name, secret)
-		}
-	case "configmap":
-		var configMap *corev1.ConfigMap
-		if configMap, err = p.ConfigMaps.ConfigMaps(namespace).Get(name); err == nil {
-			want = mapping.ConfigMapStore(p.Cluster.Name, configMap)
-		}
-	default:
+	want, gone, err := p.content(there)
+	switch {
+	case err != nil:
+		return err
+	case want != nil:
+		_, err = p.sharedStore(ctx, *want)
+		return err
+	case !gone:
 		return nil
 	}
-	switch {
-	case err == nil && want.Name == there.GetName():
-		_, err = p.sharedStore(ctx, want)
-		return err
-	case err != nil && !apierrors.IsNotFound(err):
-		return err
-	}
-	// The object is gone, or another one has its name now.
 	_, err = p.Virtax.Secret.RemoveStore(ctx, &secretpb.RemoveStoreRequest{Store: there.GetId()})
 	switch {
 	case client.Is(err, "store-in-use"), client.Is(err, "secret-in-use"):
@@ -229,6 +213,35 @@ func (p *Provider) takeUp(ctx context.Context, there *modelpb.SecretStore) error
 	}
 	p.stores.forget(there.GetName())
 	return nil
+}
+
+// content is what the store of a Secret or ConfigMap is to have. The object can be gone, and it is as well when
+// another one has its name now. A store that says it is of something else has no content here, and is let be.
+func (p *Provider) content(there *modelpb.SecretStore) (want *mapping.Store, gone bool, err error) {
+	namespace := there.GetLabels()[state.LabelNamespace]
+	kind, name, _ := strings.Cut(there.GetLabels()[state.LabelObject], ".")
+	var now mapping.Store
+	switch kind {
+	case "secret":
+		var secret *corev1.Secret
+		if secret, err = p.Secrets.Secrets(namespace).Get(name); err == nil {
+			now = mapping.SecretStore(p.Cluster.Name, secret)
+		}
+	case "configmap":
+		var configMap *corev1.ConfigMap
+		if configMap, err = p.ConfigMaps.ConfigMaps(namespace).Get(name); err == nil {
+			now = mapping.ConfigMapStore(p.Cluster.Name, configMap)
+		}
+	default:
+		return nil, false, nil
+	}
+	switch {
+	case err == nil && now.Name == there.GetName():
+		return &now, false, nil
+	case err != nil && !apierrors.IsNotFound(err):
+		return nil, false, err
+	}
+	return nil, true, nil
 }
 
 // owners are the pods that something in the cluster belongs to. shared are the stores that are not one pod's.
@@ -285,32 +298,45 @@ func (p *Provider) holds(ctx context.Context, uid types.UID) (bool, error) {
 
 // leftovers removes what a pod had besides its machine: its root disk and its own store.
 func (p *Provider) leftovers(ctx context.Context, uid types.UID) error {
-	labels := p.labels(uid)
-	labels[state.LabelRole] = string(state.RolePod) // never a volume
-	disks, err := p.Virtax.Disk.List(ctx, &diskpb.ListRequest{Matching: &modelpb.Matching{Labels: labels}, Frozen: proto.Bool(false)})
+	disks, err := p.rootDisks(ctx, uid)
 	if err != nil {
 		return err
 	}
-	for _, disk := range disks.GetDisks() {
+	for _, disk := range disks {
 		_, err := p.Virtax.Disk.Remove(ctx, &diskpb.RemoveRequest{Disk: disk.GetId()})
 		if err != nil && !client.Is(err, "no-such-disk") {
 			return fmt.Errorf("remove the disk %s: %w", disk.GetName(), err)
 		}
 	}
-	// The store that a point refers to is removed at a later look, once the point is gone.
-	if held, err := p.holds(ctx, uid); held || err != nil {
-		return err
-	}
-	labels[state.LabelRole] = string(state.RoleSecret)
-	list, err := p.Virtax.Secret.ListStores(ctx, &secretpb.ListStoresRequest{Matching: &modelpb.Matching{Labels: labels}})
+	stores, err := p.ownStores(ctx, uid)
 	if err != nil {
 		return err
 	}
-	for _, own := range list.GetStores() {
+	for _, own := range stores {
 		_, err := p.Virtax.Secret.RemoveStore(ctx, &secretpb.RemoveStoreRequest{Store: own.GetId()})
 		if err != nil && !client.Is(err, "no-such-store") {
 			return fmt.Errorf("remove the store %s: %w", own.GetName(), err)
 		}
 	}
 	return nil
+}
+
+// rootDisks are the disks that a pod's machine has started from.
+func (p *Provider) rootDisks(ctx context.Context, uid types.UID) ([]*modelpb.Disk, error) {
+	labels := p.labels(uid)
+	labels[state.LabelRole] = string(state.RolePod) // never a volume
+	list, err := p.Virtax.Disk.List(ctx, &diskpb.ListRequest{Matching: &modelpb.Matching{Labels: labels}, Frozen: proto.Bool(false)})
+	return list.GetDisks(), err
+}
+
+// ownStores are a pod's own stores that can go with it. One that a point refers to is not among them: it goes at a
+// later look, once the point is gone.
+func (p *Provider) ownStores(ctx context.Context, uid types.UID) ([]*modelpb.SecretStore, error) {
+	if held, err := p.holds(ctx, uid); held || err != nil {
+		return nil, err
+	}
+	labels := p.labels(uid)
+	labels[state.LabelRole] = string(state.RoleSecret)
+	list, err := p.Virtax.Secret.ListStores(ctx, &secretpb.ListStoresRequest{Matching: &modelpb.Matching{Labels: labels}})
+	return list.GetStores(), err
 }

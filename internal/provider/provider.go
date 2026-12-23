@@ -415,12 +415,16 @@ func (p *Provider) adopt(ctx context.Context) error {
 		if known {
 			continue
 		}
-		// From the API server itself: a cache that lags must not cost a pod its machine.
-		pod, err := p.Kube.CoreV1().Pods(of.Namespace).Get(ctx, of.Name, metav1.GetOptions{})
+		pod, err := p.owner(ctx, uid, of)
 		switch {
-		case err == nil && pod.UID == uid && pod.Spec.NodeName != "" && pod.Spec.NodeName != p.Cluster.NodeName:
+		case err != nil:
+			failed = append(failed, err)
+		case pod == nil:
+			p.Log.Info("removing what is left of a pod", "pod", of, "uid", uid)
+			p.discard(uid, of)
+		case pod.Spec.NodeName != "" && pod.Spec.NodeName != p.Cluster.NodeName:
 			// It is for the vxlet of the other architecture.
-		case err == nil && pod.UID == uid:
+		default:
 			p.mu.Lock()
 			// Another pod that came to have the name meanwhile is the newer one. This one is gone by the next look.
 			if p.names[of] == "" {
@@ -428,14 +432,22 @@ func (p *Provider) adopt(ctx context.Context) error {
 				p.takeLocked(pod, pod.DeletionTimestamp != nil)
 			}
 			p.mu.Unlock()
-		case err == nil, apierrors.IsNotFound(err):
-			p.Log.Info("removing what is left of a pod", "pod", of, "uid", uid)
-			p.discard(uid, of)
-		default:
-			failed = append(failed, err)
 		}
 	}
 	return errors.Join(failed...)
+}
+
+// owner gives a pod that something in the cluster belongs to, and nil when Kubernetes does not have it any more. It
+// asks the API server itself: a cache that lags must not cost a pod its machine.
+func (p *Provider) owner(ctx context.Context, uid types.UID, of types.NamespacedName) (*corev1.Pod, error) {
+	pod, err := p.Kube.CoreV1().Pods(of.Namespace).Get(ctx, of.Name, metav1.GetOptions{})
+	switch {
+	case err == nil && pod.UID == uid:
+		return pod, nil
+	case err == nil, apierrors.IsNotFound(err):
+		return nil, nil
+	}
+	return nil, err
 }
 
 // missed has the pods removed that are gone from Kubernetes without anybody saying so. virtual-kubelet drops a

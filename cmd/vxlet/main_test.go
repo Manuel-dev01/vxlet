@@ -42,6 +42,10 @@ func TestRun(t *testing.T) {
 		{"up with half a range", []string{"up", "--service-cidr=10.43.0.0"}, 2, "", "--service-cidr"},
 		{"up with a DNS elsewhere", []string{"up", "--cluster-dns=10.96.0.10"}, 2, "", "is not in --service-cidr"},
 		{"up without virtax", []string{"up"}, 1, "", "VIRTAX_API"},
+		{"gc without --dry-run", []string{"gc"}, 2, "", "give --dry-run"},
+		{"gc for other processors", []string{"gc", "--dry-run", "--arch=mips"}, 2, "", "neither amd64 nor arm64"},
+		{"gc with a name that fits no label", []string{"gc", "--dry-run", "--cluster=My_Cluster"}, 2, "", "small letters"},
+		{"gc without virtax", []string{"gc", "--dry-run"}, 1, "", "VIRTAX_API"},
 		// 192.0.2.1 is kept for examples and is no address of this computer, so
 		// this gets through every flag and stops at the listen.
 		{"relay as virtax starts it", []string{"relay", "--listen=192.0.2.1", "--config=" + config, "--worker=/run/w.sock"},

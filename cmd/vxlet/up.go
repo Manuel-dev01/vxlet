@@ -37,6 +37,10 @@ const kubeQPS, kubeBurst = 200, 400
 // clusterName is what fits in the names and labels made from it.
 var clusterName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?$`)
 
+var architectures = map[string]modelpb.Architecture{
+	"amd64": modelpb.Architecture_ARCHITECTURE_X86_64, "arm64": modelpb.Architecture_ARCHITECTURE_ARM64,
+}
+
 // readUp makes the controller's configuration of the command line, without its two clients.
 func readUp(args []string, stderr io.Writer) (cfg controller.Config, kubeconfig string, err error) {
 	flags := flag.NewFlagSet("up", flag.ContinueOnError)
@@ -61,12 +65,8 @@ func readUp(args []string, stderr io.Writer) (cfg controller.Config, kubeconfig 
 		return cfg, "", errUsage
 	}
 
-	switch *arch {
-	case "amd64":
-		cfg.Architecture = modelpb.Architecture_ARCHITECTURE_X86_64
-	case "arm64":
-		cfg.Architecture = modelpb.Architecture_ARCHITECTURE_ARM64
-	default:
+	var known bool
+	if cfg.Architecture, known = architectures[*arch]; !known {
 		return bad("--arch %s is neither amd64 nor arm64", *arch)
 	}
 	if !clusterName.MatchString(cfg.Cluster) {
@@ -118,22 +118,8 @@ func runUp(args []string, _, stderr io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	virtax := client.FromEnv()
-	if cfg.Virtax, err = client.Connect(virtax); err != nil {
-		return fmt.Errorf("virtax (VIRTAX_API, VIRTAX_API_KEY): %w", err)
-	}
-	rules := clientcmd.NewDefaultClientConfigLoadingRules()
-	rules.ExplicitPath = kubeconfig
-	kube, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, nil).ClientConfig()
+	kube, err := connect(&cfg, kubeconfig)
 	if err != nil {
-		return fmt.Errorf("the kubeconfig: %w", err)
-	}
-	if err := rest.LoadTLSFiles(kube); err != nil {
-		return fmt.Errorf("the kubeconfig: %w", err)
-	}
-	kube.QPS, kube.Burst, kube.UserAgent = kubeQPS, kubeBurst, "vxlet/"+version
-	cfg.KubeCA = kube.CAData
-	if cfg.Kube, err = kubernetes.NewForConfig(kube); err != nil {
 		return err
 	}
 	klog.SetSlogLogger(cfg.Log.With("part", "client-go"))
@@ -145,4 +131,23 @@ func runUp(args []string, _, stderr io.Writer) error {
 	}
 	cfg.Log.Info("stopped; the pods go on")
 	return nil
+}
+
+// connect gives the configuration its two clients. It returns how the Kubernetes API is reached.
+func connect(cfg *controller.Config, kubeconfig string) (kube *rest.Config, err error) {
+	if cfg.Virtax, err = client.Connect(client.FromEnv()); err != nil {
+		return nil, fmt.Errorf("virtax (VIRTAX_API, VIRTAX_API_KEY): %w", err)
+	}
+	rules := clientcmd.NewDefaultClientConfigLoadingRules()
+	rules.ExplicitPath = kubeconfig
+	if kube, err = clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, nil).ClientConfig(); err != nil {
+		return nil, fmt.Errorf("the kubeconfig: %w", err)
+	}
+	if err := rest.LoadTLSFiles(kube); err != nil {
+		return nil, fmt.Errorf("the kubeconfig: %w", err)
+	}
+	kube.QPS, kube.Burst, kube.UserAgent = kubeQPS, kubeBurst, "vxlet/"+version
+	cfg.KubeCA = kube.CAData
+	cfg.Kube, err = kubernetes.NewForConfig(kube)
+	return kube, err
 }

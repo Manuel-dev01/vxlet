@@ -1,7 +1,9 @@
 package chaos
 
 import (
+	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -185,21 +187,62 @@ func TestInvariantsAreChecked(t *testing.T) {
 	}
 }
 
-// What was made by hand with the labels of a pod that is not there is removed by the next vxlet, and nothing else.
+// What was made by hand with the labels of a pod that is not there is listed by vxlet gc --dry-run, and removed by
+// the next vxlet up. What has other labels is neither.
 func TestOrphansAreRemoved(t *testing.T) {
 	w := newWorld(t)
-	w.orphanMachine()
-	w.orphanDisk()
-	w.orphanStore()
-	foreign, err := w.virtax.Disk.Create(t.Context(), &diskpb.CreateRequest{Size: 1 << 20, Described: &modelpb.Described{
-		Name: proto.String(state.RootName(nobody)), Labels: &modelpb.Labels{Labels: state.ForPod("another", state.RolePod, state.Pod{UID: nobody, Namespace: "default", Name: "nobody"})},
-	}})
-	if err != nil {
-		t.Fatal(err)
+	other := func(cluster string, role state.Role) string {
+		disk, err := w.virtax.Disk.Create(t.Context(), &diskpb.CreateRequest{Size: 1 << 20, Described: &modelpb.Described{
+			Name: proto.String(state.RootName(nobody)), Labels: &modelpb.Labels{Labels: state.ForPod(cluster, role, state.Pod{UID: nobody, Namespace: "default", Name: "nobody"})},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return disk.GetId()
 	}
+	kept := []string{
+		other("another", state.RolePod), other(clusterName, state.RoleVolume), other(clusterName, state.RoleSnapshot),
+		other(clusterName, state.RoleK3s), other(clusterName, state.RoleImage),
+	}
+	gc := func() string {
+		cmd := exec.CommandContext(t.Context(), shared.vxlet, "gc", "--dry-run", "--cluster="+clusterName, "--kubeconfig="+shared.api.Kubeconfig)
+		cmd.Env = w.environment()
+		said, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("vxlet gc: %v: %s", err, said)
+		}
+		return string(said)
+	}
+	if said := gc(); said != "nothing is left over\n" {
+		t.Errorf("before there is an orphan vxlet gc says:\n%s", said)
+	}
+
+	orphans := []string{w.orphanMachine(), w.orphanDisk(), w.orphanStore()}
+	before := len(w.fake.Calls())
+	said := gc()
+	t.Logf("vxlet gc says:\n%s", said)
+	for _, id := range orphans {
+		if !strings.Contains(said, id) {
+			t.Errorf("vxlet gc does not list %s", id)
+		}
+	}
+	if lines := strings.Count(said, "\n"); lines != 1+len(orphans) {
+		t.Errorf("vxlet gc lists %d things, want %d", lines-1, len(orphans))
+	}
+	for _, call := range w.fake.Calls()[before:] {
+		if _, does, _ := strings.Cut(call.Method, "."); does != "List" && does != "ListStores" {
+			t.Errorf("a dry run called %s", call.Method)
+		}
+	}
+
 	w.start()
 	w.converges()
-	if _, err := w.virtax.Disk.Get(t.Context(), &diskpb.GetRequest{Disk: foreign.GetId()}); err != nil {
-		t.Errorf("the disk of another cluster is gone: %v", err)
+	if said := gc(); said != "nothing is left over\n" {
+		t.Errorf("after vxlet up vxlet gc says:\n%s", said)
+	}
+	for _, disk := range kept {
+		if _, err := w.virtax.Disk.Get(t.Context(), &diskpb.GetRequest{Disk: disk}); err != nil {
+			t.Errorf("a disk that is no pod's of this cluster is gone: %v", err)
+		}
 	}
 }

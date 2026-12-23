@@ -58,22 +58,10 @@ func (s *Scaler) sweep(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	sets := map[types.UID][]*modelpb.Point{}
-	for _, point := range points {
-		// The list was asked for by label. What is removed is worth a second look.
-		has := point.GetLabels()
-		if has[state.LabelCluster] == s.Cluster && has[state.LabelRole] == string(state.RoleReadyPoint) && has[state.LabelRSUID] != "" && s.owns(point) {
-			uid := types.UID(has[state.LabelRSUID])
-			sets[uid] = append(sets[uid], point)
-		}
-	}
-	found := map[types.UID]*appsv1.ReplicaSet{}
-	all, err := s.ReplicaSets.List(labels.Everything())
+	sets := s.bySet(points)
+	found, err := s.replicaSets()
 	if err != nil {
-		return fmt.Errorf("list the ReplicaSets: %w", err)
-	}
-	for _, rs := range all {
-		found[rs.UID] = rs
+		return err
 	}
 
 	var tell []types.UID
@@ -102,6 +90,42 @@ func (s *Scaler) sweep(ctx context.Context) error {
 		s.remove(ctx, point)
 	}
 	return nil
+}
+
+// bySet has the points of this node by the uid of their ReplicaSet.
+func (s *Scaler) bySet(points []*modelpb.Point) map[types.UID][]*modelpb.Point {
+	sets := map[types.UID][]*modelpb.Point{}
+	for _, point := range points {
+		// The list was asked for by label. What is removed is worth a second look.
+		has := point.GetLabels()
+		if has[state.LabelCluster] == s.Cluster && has[state.LabelRole] == string(state.RoleReadyPoint) && has[state.LabelRSUID] != "" && s.owns(point) {
+			uid := types.UID(has[state.LabelRSUID])
+			sets[uid] = append(sets[uid], point)
+		}
+	}
+	return sets
+}
+
+func (s *Scaler) replicaSets() (map[types.UID]*appsv1.ReplicaSet, error) {
+	all, err := s.ReplicaSets.List(labels.Everything())
+	if err != nil {
+		return nil, fmt.Errorf("list the ReplicaSets: %w", err)
+	}
+	found := map[types.UID]*appsv1.ReplicaSet{}
+	for _, rs := range all {
+		found[rs.UID] = rs
+	}
+	return found, nil
+}
+
+// surplus are the points that a ReplicaSet has no use for, and why.
+func surplus(points []*modelpb.Point, rs ReplicaSetView, hash string) (old []*modelpb.Point, why string) {
+	is, chosen, why := DeriveState(points, rs, hash)
+	old = Extras(points, rs, hash)
+	if is == StateInvalid {
+		return append(old, chosen), why
+	}
+	return old, "another is used in its place"
 }
 
 // review looks at one ReplicaSet and its points. It gives the points to remove, marked as such, and says
@@ -133,7 +157,7 @@ func (s *Scaler) review(uid types.UID, found *appsv1.ReplicaSet, points []*model
 	if set.hash == "" {
 		set.hash = newestHash(current, s.view(set.rs)) // no pod said since the start; the last capture is the best guess
 	}
-	is, chosen, why := DeriveState(current, s.view(set.rs), set.hash)
+	is, chosen, _ := DeriveState(current, s.view(set.rs), set.hash)
 	seen := ""
 	if is != StateNone && is != StateInvalid {
 		seen = chosen.GetId()
@@ -154,6 +178,7 @@ func (s *Scaler) review(uid types.UID, found *appsv1.ReplicaSet, points []*model
 		return nil, changed
 	}
 	var old []*modelpb.Point
+	var why string
 	switch {
 	case found != nil && found.DeletionTimestamp != nil, !set.missing.IsZero() && now.Sub(set.missing) >= missingTime:
 		old, why = current, "its ReplicaSet is gone"
@@ -162,12 +187,7 @@ func (s *Scaler) review(uid types.UID, found *appsv1.ReplicaSet, points []*model
 	case !set.empty.IsZero() && now.Sub(set.empty) >= emptyTime:
 		old, why = current, "its ReplicaSet has had no replicas for a while"
 	default:
-		old = Extras(current, s.view(set.rs), set.hash)
-		if is == StateInvalid {
-			old = append(old, chosen)
-		} else {
-			why = "another is used in its place"
-		}
+		old, why = surplus(current, s.view(set.rs), set.hash)
 	}
 	for _, point := range old {
 		if s.spared(set, point, now) {
