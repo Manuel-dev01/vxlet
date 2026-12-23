@@ -56,7 +56,7 @@ After a fix, measure again under a **new** run id: one file is one set of figure
 - **Ready** is from just before a replica's `Disk.Copy` until `curl /ready` works in it, asked every 20 ms. **All-ready** is from the first copy to the last replica.
 - **Memory** is the fall in the host's `MemAvailable` for each replica. The source and its point are a fixed cost, reported on a line of their own.
 - **A replica that fails** is in the table and the notes. The gate is then NOT DECIDED, not decided on the ones that worked.
-- **If the host runs low** (`--keep-free`, 4096 MiB), the run stops and says how many were ready.
+- **If the host runs low** (`--keep-free`, 4096 MiB), the run stops and says how many were ready. Leave it well above 1 GiB. At 600 MiB, ten cold machines on an 8 GiB server had Linux kill virtax's own services and this program, and nothing was cleaned up. To recover: ask for every machine to stop (`vx machine stop ID --force`), `sudo systemctl stop virtax-worker`, end the `virtax-vmm` processes that are left, start the worker, then `s2.ts clean`.
 - **Ctrl-C** cleans up; twice leaves at once. Only things with this run's label are ever removed.
 - **Old address:** the source is paused before its fork starts, as its own packets look the same. The peer counts packets with a raw socket (`netprobe.py`), so nothing has to be installed.
 - Raw lines are in `bench/results/s2-$RUN.jsonl` (`records.ts` says what each holds). `fake.ts` is for the tests: nothing from it is a measurement.
