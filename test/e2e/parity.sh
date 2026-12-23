@@ -64,7 +64,8 @@ case_port_forward() {
   ready web
   k port-forward pod/web :80 >"$WORK/forward" 2>&1 &
   local forward=$! port
-  trap 'kill $forward 2>/dev/null' EXIT
+  # shellcheck disable=SC2064 # now: the variable is gone when the trap runs
+  trap "kill $forward 2>/dev/null" EXIT
   eventually 10 grep -q 'Forwarding from 127' "$WORK/forward"
   port=$(sed -n 's/.*127.0.0.1:\([0-9]*\) .*/\1/p' "$WORK/forward")
   for _ in 1 2 3; do curl -sf -m 5 "http://127.0.0.1:$port/" | has nginx || fail "no answer through the port"; done
@@ -88,7 +89,7 @@ case_variables() {
 
 case_files() {
   k create secret generic key --from-literal=id=hunter2 >/dev/null
-  head -c 900000 /dev/urandom | base64 -w 0 | head -c 900000 >"$WORK/big"
+  head -c 675000 /dev/urandom | base64 -w 0 >"$WORK/big" # 900,000 characters
   k create configmap big --from-file=big="$WORK/big" >/dev/null
   k create configmap live --from-literal=value=one >/dev/null
   k apply -f - >/dev/null <<YAML
