@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 
@@ -89,6 +91,24 @@ func directory(t testing.TB) string {
 	return dir
 }
 
+// copyFiles fills a directory with what an agent has in its own. A real machine is held still meanwhile and this one
+// is not, so a file that the agent replaces just then can be gone, or closed to others on Windows: then it is done
+// again.
+func copyFiles(t testing.TB, to, from string) {
+	var err error
+	for range 20 {
+		if err = os.CopyFS(to, os.DirFS(from)); err == nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+		entries, _ := os.ReadDir(to)
+		for _, one := range entries {
+			_ = os.RemoveAll(filepath.Join(to, one.Name()))
+		}
+	}
+	t.Error(err)
+}
+
 // Boots gives what starts the agent in each machine, for a fakecontrol.NewGuest. The agent of a fork has its
 // source's files, and what its source was last told.
 func Boots(t testing.TB) func(host fakecontrol.Host, from any) *Machine {
@@ -101,9 +121,7 @@ func Boots(t testing.TB) func(host fakecontrol.Host, from any) *Machine {
 			return m
 		}
 		had := from.(memory)
-		if err := os.CopyFS(m.root, os.DirFS(had.root)); err != nil {
-			t.Error(err)
-		}
+		copyFiles(t, m.root, had.root)
 		m.kernel.Boot, m.kernel.was = had.boot, &had.address
 		m.Server = guest.New(guest.Options{Root: m.root, System: m.kernel})
 		if _, err := m.Configure(context.Background(), had.last); err != nil {
@@ -121,14 +139,27 @@ func (m *Machine) Configure(ctx context.Context, request *initpb.ConfigureReques
 	return m.Server.Configure(ctx, request)
 }
 
+// Again is the agent that init starts in the place of this one after it was killed: it has the same files, in
+// the same boot, and is told the same configuration. This one is not to be called any more.
+func (m *Machine) Again(ctx context.Context) (*Machine, error) {
+	m.mu.Lock()
+	last := m.last
+	m.mu.Unlock()
+	next := &Machine{t: m.t, kernel: m.kernel, root: m.root}
+	next.Server = guest.New(guest.Options{Root: next.root, System: next.kernel})
+	if last == nil {
+		return next, nil
+	}
+	_, err := next.Configure(ctx, last)
+	return next, err
+}
+
 // Memory is what a point keeps of the agent.
 func (m *Machine) Memory() any {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	had := memory{boot: m.kernel.Boot, address: m.kernel.Host.Address(), root: directory(m.t), last: m.last}
-	if err := os.CopyFS(had.root, os.DirFS(m.root)); err != nil {
-		m.t.Error(err)
-	}
+	copyFiles(m.t, had.root, m.root)
 	return had
 }
 
