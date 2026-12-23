@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"slices"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
@@ -42,6 +44,7 @@ const (
 	modeFork, modeCold = "fork", "cold"
 	mib                = 1 << 20
 	look               = 200 * time.Millisecond // between two looks at what is not timed
+	lookOften          = 20 * time.Millisecond  // and at what is
 )
 
 type bench struct {
@@ -59,6 +62,18 @@ type bench struct {
 	limit                          time.Duration
 	quiet, settle                  time.Duration // before the memory is read, and after a change
 	timeline                       string        // where vxlet says how its pods came to be ready; nobody is asked when empty
+
+	// These are for the scenarios with load, and for the snapshots.
+	stream    func(ctx context.Context, pod *corev1.Pod, stdin io.Reader, stdout io.Writer, command ...string) error
+	loadgen   func() ([]byte, error) // the load generator, for the pods' system
+	objects   dynamic.Interface
+	toolbox   string        // the image of the pod that sends requests; it has a shell and sleep
+	url, body string        // where the requests go, and what they post
+	rate      float64       // requests a second
+	around    time.Duration // for how long there are requests before a move and after it
+	pod       string        // whose volume is copied
+	check     string        // what has to say the same in a pod with the copy
+	image     string        // what virtax's own steps are measured with
 }
 
 // seen is when the watch of the pods brought each step of one. The conditions of a pod say it to the second only.
@@ -141,16 +156,20 @@ func (b *bench) watch(ctx context.Context, of *appsv1.Deployment) (*watched, err
 	return w, nil
 }
 
+func modeOf(of *appsv1.Deployment) string {
+	if of.Spec.Template.Annotations[forkscale.AnnotationScale] == "fork" {
+		return modeFork
+	}
+	return modeCold
+}
+
 // scale measures the Deployment's way from some replicas to more, and back, as often as asked.
 func (b *bench) scale(ctx context.Context) error {
 	of, err := b.kube.AppsV1().Deployments(b.namespace).Get(ctx, b.deployment, metav1.GetOptions{})
 	if err != nil {
 		return err
 	}
-	mode := modeCold
-	if of.Spec.Template.Annotations[forkscale.AnnotationScale] == "fork" {
-		mode = modeFork
-	}
+	mode := modeOf(of)
 	if b.timeline != "" { // rather now than after the first run
 		if _, err := b.starts(ctx); err != nil {
 			return fmt.Errorf("%w (without it: --timeline '')", err)
@@ -165,7 +184,9 @@ func (b *bench) scale(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := out.describe(ctx, b, of, mode); err != nil {
+	if err := out.describe(ctx, b, of.Spec.Template.Spec.Containers[0], map[string]any{
+		"scenario": "scale", "deployment": b.deployment, "mode": mode, "from": b.from, "to": b.to, "runs": b.runs, "work": b.work, "quiet": b.quiet.String(), "settle": b.settle.String(),
+	}); err != nil {
 		return err
 	}
 	// The Deployment is left as it was found, also when the measurement is broken off.
@@ -410,6 +431,15 @@ func each(pods []*corev1.Pod, do func(int, *corev1.Pod) error) error {
 }
 
 func (b *bench) until(ctx context.Context, what string, is func() (bool, error)) error {
+	return b.polls(ctx, what, look, is)
+}
+
+// often is until for what is timed.
+func (b *bench) often(ctx context.Context, what string, is func() (bool, error)) error {
+	return b.polls(ctx, what, lookOften, is)
+}
+
+func (b *bench) polls(ctx context.Context, what string, every time.Duration, is func() (bool, error)) error {
 	ctx, cancel := context.WithTimeoutCause(ctx, b.limit, fmt.Errorf("never: %s", what))
 	defer cancel()
 	for {
@@ -417,7 +447,7 @@ func (b *bench) until(ctx context.Context, what string, is func() (bool, error))
 		if err == nil && yes {
 			return nil
 		}
-		if wait(ctx, look) != nil {
+		if wait(ctx, every) != nil {
 			return errors.Join(context.Cause(ctx), err)
 		}
 	}

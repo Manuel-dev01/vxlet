@@ -125,19 +125,19 @@ func (b *bench) markerCheck(ctx context.Context, stdout io.Writer) error {
 	return verdict(marks, true)
 }
 
-// execIn runs commands as kubectl exec does.
-func execIn(config *rest.Config, kube kubernetes.Interface) func(context.Context, *corev1.Pod, ...string) ([]byte, error) {
-	return func(ctx context.Context, pod *corev1.Pod, command ...string) ([]byte, error) {
+// streamIn runs commands as kubectl exec does.
+func streamIn(config *rest.Config, kube kubernetes.Interface) func(context.Context, *corev1.Pod, io.Reader, io.Writer, ...string) error {
+	return func(ctx context.Context, pod *corev1.Pod, stdin io.Reader, stdout io.Writer, command ...string) error {
 		url := kube.CoreV1().RESTClient().Post().Resource("pods").Namespace(pod.Namespace).Name(pod.Name).SubResource("exec").
-			VersionedParams(&corev1.PodExecOptions{Container: pod.Spec.Containers[0].Name, Command: command, Stdout: true, Stderr: true}, scheme.ParameterCodec).URL()
+			VersionedParams(&corev1.PodExecOptions{Container: pod.Spec.Containers[0].Name, Command: command, Stdin: stdin != nil, Stdout: true, Stderr: true}, scheme.ParameterCodec).URL()
 		executor, err := remotecommand.NewSPDYExecutor(config, "POST", url)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		var output, errs bytes.Buffer
-		if err := executor.StreamWithContext(ctx, remotecommand.StreamOptions{Stdout: &output, Stderr: &errs}); err != nil {
-			return nil, fmt.Errorf("%w: %s", err, bytes.TrimSpace(errs.Bytes()))
+		var errs bytes.Buffer
+		if err := executor.StreamWithContext(ctx, remotecommand.StreamOptions{Stdin: stdin, Stdout: stdout, Stderr: &errs}); err != nil {
+			return fmt.Errorf("%w: %s", err, bytes.TrimSpace(errs.Bytes()))
 		}
-		return output.Bytes(), nil
+		return nil
 	}
 }

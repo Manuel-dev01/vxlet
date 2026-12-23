@@ -1,6 +1,10 @@
-# Measuring scale-out
+# Measuring vxlet
 
-`bench scale` measures how long a Deployment takes from some replicas to more, and what memory each new replica costs. It runs on the server, with `VIRTAX_API`, `VIRTAX_API_KEY` and `KUBECONFIG` set. **Nothing has been measured with it yet.**
+Each scenario runs on the server, with `VIRTAX_API`, `VIRTAX_API_KEY` and `KUBECONFIG` set, and writes to a directory that `bench figures` prints tables of. **Nothing has been measured with any of them yet.**
+
+## Scale-out
+
+`bench scale` measures how long a Deployment takes from some replicas to more, and what memory each new replica costs.
 
 **1. Two Deployments** of the model server that differ in the annotation alone. Changing it on one Deployment would start a rollout.
 
@@ -32,3 +36,43 @@ What a run does:
 The directory gets `samples.jsonl` with every sample, `events.jsonl` with those steps, `markers.jsonl`, and `meta.jsonl` with the hardware, the versions and the settings. The rules for medians, percentiles and outliers are in [figures/figures.go](figures/figures.go).
 
 `go run ./bench markercheck --deploy model-fork` does step 4 alone, at any time. For `model-cold` it has to fail: that shows that the check can.
+
+## Load
+
+`bench move` and `bench hpa` send requests from inside the cluster. They build [loadgen](loadgen/main.go), copy it into a busybox pod, and remove the pod at the end. It sends at a steady rate, whatever becomes of the requests before, and every second request on a connection of its own.
+
+**Moves** need two workers, and a Deployment with one replica behind a Service:
+
+```bash
+go run ./bench move --deploy model-cold --url http://model-cold/marker --runs 100 --out bench/results/$RUN
+```
+
+Each run asks for a move to another worker with the annotation `vxlet.dev/move-to`, while 200 requests a second go to the pod, from 2 s before until at least 2 s after. The pause is what the old worker says it held the machine still. When nobody heard that, the move counts but its pause does not, and the table says so. Failed requests are of the whole time. The end of the move is read from vxlet's status, which can be 5 s late, but carries the time at which it ended.
+
+**The autoscaler:**
+
+```bash
+go run ./bench hpa --deploy model-cold --url http://model-cold/embed --body '{"input":"What is a ready-point?"}' --rate 50 --runs 3 --out bench/results/$RUN
+go run ./bench hpa --deploy model-fork --url http://model-fork/embed --body '{"input":"What is a ready-point?"}' --rate 50 --runs 3 --out bench/results/$RUN
+```
+
+It makes a HorizontalPodAutoscaler for 50 % CPU and 1 to 30 replicas. *Detect* is from the first request until the autoscaler asks for more, and *actuate* from then until as many as it first asked for are ready. A fork changes only the second. The first depends on how often metrics-server and the autoscaler look: every 10 s ([metrics-server.yaml](../deploy/metrics-server.yaml)) and every 5 s ([k3s-up.sh](../deploy/k3s-up.sh)) here.
+
+## Volume snapshots
+
+With [Postgres](../demo/postgres/README.md) and its rows there:
+
+```bash
+go run ./bench snapshot --pod postgres-0 --runs 5 --out bench/results/$RUN \
+  --check "psql -U postgres -h 127.0.0.1 -Atc 'select count(*), sum(aid) from pgbench_accounts'"
+```
+
+It times a VolumeSnapshot until it can be used, and a claim of it until a copy of the pod is ready with that. The check has to write the same in both pods. Kubernetes' own sidecars are in both times. The bench looks every 20 ms.
+
+## virtax itself
+
+```bash
+go run ./bench primitives --runs 5 --out bench/results/$RUN
+```
+
+This is without vxlet and Kubernetes: a disk copy, a cold boot, a capture and a start from the point, of a machine with 1 CPU, 2 GiB and no network. It needs a disk of the image `docker.io/library/alpine`, which vxlet has once a pod of it has run. The table puts the times beside those of [virtax's docs](https://docs.virtax.dev/internals/performance), so that this server can be compared with theirs.
