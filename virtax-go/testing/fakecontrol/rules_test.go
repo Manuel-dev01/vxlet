@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -108,6 +109,18 @@ func TestADiskCopyWaitsForThePoint(t *testing.T) {
 	// The frozen disk itself is for copying alone.
 	_, err = c.create(func(r *machinepb.CreateRequest) { r.GetStart().GetOci().Disk = frozen })
 	refused(t, err, "disk-frozen")
+}
+
+func TestPointsReadyAfter(t *testing.T) {
+	c := start(t, PointsReadyAfter(50*time.Millisecond))
+	p, removed := c.capture(c.run().Id), c.capture(c.run().Id)
+	must(c.api.Point.Remove(c.ctx, &pointpb.RemoveRequest{Point: removed.Id}))(t)
+	if c.point(p.Id).Ready {
+		t.Error("the point is ready before its time")
+	}
+	if now := must(c.api.PointReady(c.ctx, p.Id))(t); !now.Ready {
+		t.Errorf("got %v, want a point that is ready", now)
+	}
 }
 
 func TestAPointFailsWithItsMachine(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -334,8 +335,28 @@ func (c *Control) takeMemory(m *machine) {
 	// All of a hibernated machine is in the pool already.
 	if p.Failed == nil && (c.readyAtOnce || phase == modelpb.Phase_PHASE_HIBERNATED) {
 		c.pointReady(p)
+	} else if c.readyAfter > 0 && !c.closed {
+		c.running.Add(1)
+		go c.readyLater(p)
 	}
 	c.kickAll()
+}
+
+// readyLater is AdvancePoint after a while.
+func (c *Control) readyLater(p *point) {
+	defer c.running.Done()
+	timer := time.NewTimer(c.readyAfter)
+	defer timer.Stop()
+	select {
+	case <-c.life.Done():
+		return
+	case <-timer.C:
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if there, ok := c.points.get(p.Id); ok && there == p && p.Failed == nil {
+		c.pointReady(p)
+	}
 }
 
 func sorted(guests map[string]*guest) []*guest { return (&machine{guests: guests}).sortedGuests() }

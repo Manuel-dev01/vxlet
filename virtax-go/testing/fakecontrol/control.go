@@ -64,6 +64,7 @@ type Control struct {
 	// Set by the options, and not changed after New.
 	services       map[string]NewGuest
 	readyAtOnce    bool
+	readyAfter     time.Duration
 	endedOnRestart bool
 	hookEach       time.Duration // how long init waits for one service
 	hookAll        time.Duration // how long the worker waits for all of them
@@ -113,6 +114,10 @@ func GuestService(name string, make NewGuest) Option {
 // PointsReadyAtOnce makes every point ready as soon as it is captured, for tests that are not about the
 // time between the two.
 func PointsReadyAtOnce() Option { return func(c *Control) { c.readyAtOnce = true } }
+
+// PointsReadyAfter makes every point ready by itself this long after its memory was taken, unless it failed or
+// was removed by then.
+func PointsReadyAfter(d time.Duration) Option { return func(c *Control) { c.readyAfter = d } }
 
 // EndedOnRestart makes EndCommand set Placed.ended also when init starts the command again. The docs say
 // that only the logs show those ends, so the fake leaves Placed as it is without this option.
