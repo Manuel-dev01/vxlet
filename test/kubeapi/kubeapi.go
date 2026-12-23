@@ -257,9 +257,6 @@ func (a *API) Stop() error {
 	return errors.Join(failed...)
 }
 
-// CA is the certificate of who signs for this cluster, in PEM.
-func (a *API) CA() []byte { return a.authority.pem }
-
 // Namespace makes a namespace with what the controller manager puts in each.
 func (a *API) Namespace(ctx context.Context, name string) error {
 	_, err := a.Client.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}, metav1.CreateOptions{})
