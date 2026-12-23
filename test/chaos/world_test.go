@@ -50,6 +50,8 @@ const (
 	clusterName = "chaos"
 	// convergeTime is what the design gives a controller to converge in after it was started again.
 	convergeTime = 60 * time.Second
+	// scanTime is how long a virus scanner may take to get to know the program.
+	scanTime = 6 * time.Minute
 	// pointTime is how long a captured point takes to be ready, so that there is a time in which it is not.
 	pointTime = 400 * time.Millisecond
 	// answerTime is how long an answer of virtax is on its way. A controller that is killed meanwhile has made a
@@ -98,11 +100,23 @@ func setUp() error {
 	if runtime.GOOS == "windows" {
 		built += ".exe"
 	}
-	build := exec.Command("go", "build", "-o", built, "../../cmd/vxlet")
+	build := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-o", built, "../../cmd/vxlet")
 	if said, err := build.CombinedOutput(); err != nil {
 		return fmt.Errorf("build vxlet: %w\n%s", err, said)
 	}
 	shared.vxlet = built
+	// On Windows a virus scanner may look into a program that it has not seen before by running it, several times and
+	// next to the start that was asked for. One of those would have the port of a test's vxlet, or be a second
+	// controller. It is let finish. The same source gives the same program, so it has to do that once.
+	for end := time.Now().Add(scanTime); ; {
+		began := time.Now()
+		if said, err := exec.Command(built, "version").CombinedOutput(); err != nil {
+			return fmt.Errorf("run vxlet: %w\n%s", err, said)
+		}
+		if time.Since(began) < 2*time.Second || time.Now().After(end) {
+			break
+		}
+	}
 
 	shared.images = httptest.NewServer(registry.New(registry.Logger(slog.NewLogLogger(slog.DiscardHandler, slog.LevelInfo))))
 	shared.image = strings.TrimPrefix(shared.images.URL, "http://") + "/app:v1"
