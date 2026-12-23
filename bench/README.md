@@ -56,7 +56,7 @@ go run ./bench hpa --deploy model-cold --url http://model-cold/embed --body '{"i
 go run ./bench hpa --deploy model-fork --url http://model-fork/embed --body '{"input":"What is a ready-point?"}' --rate 50 --runs 3 --out bench/results/$RUN
 ```
 
-It makes a HorizontalPodAutoscaler for 50 % CPU and 1 to 30 replicas. *Detect* is from the first request until the autoscaler asks for more, and *actuate* from then until as many as it first asked for are ready. A fork changes only the second. The first depends on how often metrics-server and the autoscaler look: [deploy/k3s-up.sh](../deploy/k3s-up.sh) sets both.
+It makes a HorizontalPodAutoscaler for 50 % CPU and 1 to 30 replicas. *Detect* is from the first request until the autoscaler asks for more, and *actuate* from then until as many as it first asked for are ready. A fork changes only the second. The first depends on how often metrics-server and the autoscaler look: every 10 s ([metrics-server.yaml](../deploy/metrics-server.yaml)) and every 5 s ([k3s-up.sh](../deploy/k3s-up.sh)) here.
 
 ## Volume snapshots
 

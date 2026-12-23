@@ -94,6 +94,8 @@ if [ -z "$machine" ]; then
     # That also turns this off. Without it the API server calls metrics-server at
     # its Service address, which nothing in this machine routes.
     --kube-apiserver-arg=enable-aggregator-routing=true
+    # The autoscaler looks every 15 s by default.
+    --kube-controller-manager-arg=horizontal-pod-autoscaler-sync-period=5s
     # kubectl checks the certificate against the address in the kubeconfig.
     --tls-san "$server_ip"
     --write-kubeconfig-mode 644
