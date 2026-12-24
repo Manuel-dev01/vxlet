@@ -4,10 +4,11 @@ package agentv1
 const ServiceName = "vxlet-agent"
 
 // ConfigVersion is the version of Config that this code writes and reads. A pod that needs what an agent of before
-// does not know has ConfigVersionBinds, so that such an agent refuses it and does not leave it out.
+// does not know has a later one, so that such an agent refuses it and does not leave it out.
 const (
-	ConfigVersion      = 1
-	ConfigVersionBinds = 2
+	ConfigVersion           = 1
+	ConfigVersionBinds      = 2
+	ConfigVersionContainers = 3 // Containers or Main
 )
 
 // VolumesDir has the volumes that a pod does not simply have whole and at one place. They are at their places by
@@ -28,6 +29,10 @@ type Config struct {
 	EmptyDirs []ConfigEmptyDir `json:"emptyDirs,omitempty"`
 	// Binds are the places where volumes in VolumesDir are mounted. They are made after the volumes.
 	Binds []ConfigBind `json:"binds,omitempty"`
+	// FSGroup is the group that emptyDirs and disks are given to, as the kubelet does it for fsGroup. With
+	// FSGroupOnRootMismatch, a volume whose top directory is right already is left as it is.
+	FSGroup               *int64 `json:"fsGroup,omitempty"`
+	FSGroupOnRootMismatch bool   `json:"fsGroupOnRootMismatch,omitempty"`
 	// TerminationLog is the file that the main command may leave a last word in. The agent makes it.
 	TerminationLog string `json:"terminationLog,omitempty"`
 	// Workdir is the main command's working directory. The agent makes it when neither the image nor a volume has
@@ -35,6 +40,12 @@ type Config struct {
 	Workdir string `json:"workdir,omitempty"`
 	// OnFork is the vxlet.dev/on-fork command.
 	OnFork string `json:"onFork,omitempty"`
+	// Containers are the pod's containers besides the main one, which is the machine's command. Those of kind init and
+	// sidecar come first, in the pod's order. The agent runs them.
+	Containers []ConfigContainer `json:"containers,omitempty"`
+	// Main has the agent's shim run the main command with what virtax's init cannot do. Its Command, Env, Binds,
+	// Restart and Root stay empty: they come from the machine. Without it, init has set the user already.
+	Main *ConfigContainer `json:"main,omitempty"`
 	// Generation counts the identities a machine's memory has had: 1 for a pod started cold, and
 	// one more for each fork.
 	Generation uint64 `json:"generation"`
@@ -96,6 +107,84 @@ type ConfigBind struct {
 	Disk     bool `json:"disk,omitempty"`
 	ReadOnly bool `json:"readOnly,omitempty"`
 }
+
+// ContainersDir has a directory for each container besides the main one, by its name. Its root file system is at
+// ContainerRoot: a disk made from its image, which init mounts there.
+const ContainersDir = "/var/lib/vxlet/containers"
+
+// ContainerRoot is where a container's root file system is mounted in the machine.
+func ContainerRoot(name string) string { return ContainersDir + "/" + name + "/root" }
+
+// The kinds of ConfigContainer. As in Kubernetes, each init container has to end well before the next one starts, a
+// sidecar only has to have started, and the main container and the others of kind app start together after them.
+const (
+	KindInit    = "init"
+	KindSidecar = "sidecar"
+	KindApp     = "app"
+)
+
+// When a container is started again. A sidecar always is, and an init container that failed is unless it says never.
+const (
+	RestartAlways    = "always"
+	RestartOnFailure = "onFailure"
+	RestartNever     = "never"
+)
+
+// ConfigContainer is a container that the agent runs, or how it runs the main one.
+type ConfigContainer struct {
+	Name string `json:"name"`
+	Kind string `json:"kind,omitempty"`
+	// Command is the command with its arguments, whole. PodIPHere in it, and in Env, is the pod's address.
+	Command []string          `json:"command,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
+	// SecretEnv are the variables whose values are secret, each with the file in the machine that has the value.
+	// The container starts only once they are there.
+	SecretEnv map[string]string `json:"secretEnv,omitempty"`
+	// Workdir is made when it is missing.
+	Workdir string `json:"workdir,omitempty"`
+	// User is "uid", "uid:gid" or names of the image's /etc/passwd and /etc/group; empty is root. Groups are what it
+	// has besides, and besides those that /etc/group gives it.
+	User   string  `json:"user,omitempty"`
+	Groups []int64 `json:"groups,omitempty"`
+	// StopSignal is a name such as SIGQUIT; empty is SIGTERM.
+	StopSignal string `json:"stopSignal,omitempty"`
+	// TerminationLog is the file, in the container, for its last word.
+	TerminationLog string `json:"terminationLog,omitempty"`
+	Restart        string `json:"restart,omitempty"`
+	// AwaitsStart has what comes after a sidecar wait for the controller's Started.
+	AwaitsStart bool `json:"awaitsStart,omitempty"`
+	// Binds are the volumes it has. Path is in the container, and From in the machine.
+	Binds []ConfigBind `json:"binds,omitempty"`
+	// ReadOnlyRoot leaves only the volumes, /dev, /proc and the termination log to write to.
+	ReadOnlyRoot bool `json:"readOnlyRoot,omitempty"`
+	// DropCapabilities are taken from it, such as NET_RAW; ALL is every one. A container has all to begin with, since
+	// the machine is its boundary, and KeepCapabilities are those that it keeps of the ones dropped.
+	DropCapabilities []string `json:"dropCapabilities,omitempty"`
+	KeepCapabilities []string `json:"keepCapabilities,omitempty"`
+	NoNewPrivileges  bool     `json:"noNewPrivileges,omitempty"`
+	// MemoryBytes and CPUMillis are its limits; 0 is none of its own.
+	MemoryBytes int64 `json:"memoryBytes,omitempty"`
+	CPUMillis   int64 `json:"cpuMillis,omitempty"`
+}
+
+// The agent's program also does what the controller asks for with virtax's Exec, as root:
+//
+//	agent enter --container=NAME [--cwd=DIR] -- COMMAND ARGS...
+//
+// runs a command in a container, as its user, in its directory unless another one is given, with its variables and
+// those that Exec gives. It exits with the command's code, or like a shell with 126 or 127. For the main container it
+// is needed only with Config.Main.
+//
+//	agent logs --container=NAME [--run=N] [--tail=N] [--follow]
+//
+// writes the log of a container that is not the main one, each line as "TIME STREAM TAG TEXT": the time in RFC 3339
+// with nanoseconds, stdout or stderr, and F, or P for a line that goes on in the next one. This is the kubelet's own
+// format. N is 0 for the newest run and -1 for the one before. With --follow it goes on until the container has
+// ended for good.
+const (
+	CommandEnter = "enter"
+	CommandLogs  = "logs"
+)
 
 // ConfigDebug makes the agent slow on purpose, to see what waits for it.
 type ConfigDebug struct {

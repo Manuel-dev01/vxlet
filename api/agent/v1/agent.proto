@@ -22,6 +22,16 @@ service Agent {
   // AwaitRun waits until the main command has started again or ended since the run that the caller knows
   // of. It answers after 30 s at the latest.
   rpc AwaitRun(AwaitRunRequest) returns (AwaitRunAnswer);
+  // Started tells the agent that a sidecar whose configuration has awaitsStart is up, so that what comes after it
+  // can start. It holds for the run that goes on now.
+  rpc Started(ContainerRequest) returns (ContainerAnswer);
+  // Kill ends the run of one container that is not the main one: its stop signal, and a KILL when the grace is over.
+  // It answers once the run has ended. Whether the container starts again is for its restart policy.
+  rpc Kill(KillRequest) returns (ContainerAnswer);
+  // End ends the pod's containers, the main one too, and none starts again: first the main one and the others of kind
+  // app at the same time, then the sidecars, the last one first. What still runs when the grace is over is killed.
+  // It answers once all have ended. The machine goes on.
+  rpc End(EndRequest) returns (EndAnswer);
   // Stats reads the pod's processor, memory, network and file system use.
   rpc Stats(StatsRequest) returns (PodStats);
 }
@@ -51,6 +61,46 @@ message PodStatus {
   repeated Run runs = 9;
   // The main command has ended for good. The machine goes on, with its log, until it is stopped.
   bool main_held = 10;
+  // The containers of the configuration that are not the main one, in its order.
+  repeated Container containers = 11;
+  // Another one after each start and each end of any container's run, the main one's too. For AwaitRun.
+  string runs_digest = 12;
+}
+
+// Container is what is known of a container that is not the main one.
+message Container {
+  string name = 1;
+  // How often it was started again since the machine booted.
+  uint32 restarts = 2;
+  // Its last runs, the newest at the end. None before it has started.
+  repeated Run runs = 3;
+  // It has ended, and is not started again.
+  bool held = 4;
+  // Why it could not be made ready to run, such as a disk that is not mounted. It is tried again.
+  string problem = 5;
+}
+
+message ContainerRequest {
+  string token = 1;
+  string name = 2;
+}
+
+message ContainerAnswer {}
+
+message KillRequest {
+  string token = 1;
+  string name = 2;
+  uint32 grace_ms = 3;
+}
+
+message EndRequest {
+  string token = 1;
+  uint32 grace_ms = 2;
+}
+
+message EndAnswer {
+  // The containers that had to be killed.
+  repeated string killed = 1;
 }
 
 // Run is one run of the main command.
@@ -69,6 +119,9 @@ message AwaitRunRequest {
   // The last run that the caller knows of, as Status gave it; 0 for none.
   int64 started_unix_ms = 1;
   int64 ended_unix_ms = 2;
+  // The runs_digest that the caller knows. When it is given, any run of any container is waited for, and the two
+  // above are not looked at.
+  string runs_digest = 3;
 }
 
 message AwaitRunAnswer {
@@ -232,4 +285,16 @@ message PodStats {
   // For telling an idle pod.
   uint64 conntrack_entries = 17;
   uint64 connections_accepted = 18;
+  // The containers that are not the main one. What the pod uses besides is the main one's.
+  repeated ContainerStats containers = 19;
+}
+
+// ContainerStats is what one container uses, by its cgroup.
+message ContainerStats {
+  string name = 1;
+  uint64 cpu_usage_core_nanoseconds = 2;
+  // Its use without the files' cache that can go (memory.current - inactive_file).
+  uint64 memory_working_set_bytes = 3;
+  uint64 memory_usage_bytes = 4;
+  uint64 memory_rss_bytes = 5;
 }

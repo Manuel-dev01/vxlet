@@ -29,6 +29,9 @@ const (
 	Agent_PrepareFork_FullMethodName   = "/vxlet.agent.v1.Agent/PrepareFork"
 	Agent_Reidentify_FullMethodName    = "/vxlet.agent.v1.Agent/Reidentify"
 	Agent_AwaitRun_FullMethodName      = "/vxlet.agent.v1.Agent/AwaitRun"
+	Agent_Started_FullMethodName       = "/vxlet.agent.v1.Agent/Started"
+	Agent_Kill_FullMethodName          = "/vxlet.agent.v1.Agent/Kill"
+	Agent_End_FullMethodName           = "/vxlet.agent.v1.Agent/End"
 	Agent_Stats_FullMethodName         = "/vxlet.agent.v1.Agent/Stats"
 )
 
@@ -50,6 +53,16 @@ type AgentClient interface {
 	// AwaitRun waits until the main command has started again or ended since the run that the caller knows
 	// of. It answers after 30 s at the latest.
 	AwaitRun(ctx context.Context, in *AwaitRunRequest, opts ...grpc.CallOption) (*AwaitRunAnswer, error)
+	// Started tells the agent that a sidecar whose configuration has awaitsStart is up, so that what comes after it
+	// can start. It holds for the run that goes on now.
+	Started(ctx context.Context, in *ContainerRequest, opts ...grpc.CallOption) (*ContainerAnswer, error)
+	// Kill ends the run of one container that is not the main one: its stop signal, and a KILL when the grace is over.
+	// It answers once the run has ended. Whether the container starts again is for its restart policy.
+	Kill(ctx context.Context, in *KillRequest, opts ...grpc.CallOption) (*ContainerAnswer, error)
+	// End ends the pod's containers, the main one too, and none starts again: first the main one and the others of kind
+	// app at the same time, then the sidecars, the last one first. What still runs when the grace is over is killed.
+	// It answers once all have ended. The machine goes on.
+	End(ctx context.Context, in *EndRequest, opts ...grpc.CallOption) (*EndAnswer, error)
 	// Stats reads the pod's processor, memory, network and file system use.
 	Stats(ctx context.Context, in *StatsRequest, opts ...grpc.CallOption) (*PodStats, error)
 }
@@ -122,6 +135,36 @@ func (c *agentClient) AwaitRun(ctx context.Context, in *AwaitRunRequest, opts ..
 	return out, nil
 }
 
+func (c *agentClient) Started(ctx context.Context, in *ContainerRequest, opts ...grpc.CallOption) (*ContainerAnswer, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ContainerAnswer)
+	err := c.cc.Invoke(ctx, Agent_Started_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *agentClient) Kill(ctx context.Context, in *KillRequest, opts ...grpc.CallOption) (*ContainerAnswer, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ContainerAnswer)
+	err := c.cc.Invoke(ctx, Agent_Kill_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *agentClient) End(ctx context.Context, in *EndRequest, opts ...grpc.CallOption) (*EndAnswer, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EndAnswer)
+	err := c.cc.Invoke(ctx, Agent_End_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *agentClient) Stats(ctx context.Context, in *StatsRequest, opts ...grpc.CallOption) (*PodStats, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(PodStats)
@@ -150,6 +193,16 @@ type AgentServer interface {
 	// AwaitRun waits until the main command has started again or ended since the run that the caller knows
 	// of. It answers after 30 s at the latest.
 	AwaitRun(context.Context, *AwaitRunRequest) (*AwaitRunAnswer, error)
+	// Started tells the agent that a sidecar whose configuration has awaitsStart is up, so that what comes after it
+	// can start. It holds for the run that goes on now.
+	Started(context.Context, *ContainerRequest) (*ContainerAnswer, error)
+	// Kill ends the run of one container that is not the main one: its stop signal, and a KILL when the grace is over.
+	// It answers once the run has ended. Whether the container starts again is for its restart policy.
+	Kill(context.Context, *KillRequest) (*ContainerAnswer, error)
+	// End ends the pod's containers, the main one too, and none starts again: first the main one and the others of kind
+	// app at the same time, then the sidecars, the last one first. What still runs when the grace is over is killed.
+	// It answers once all have ended. The machine goes on.
+	End(context.Context, *EndRequest) (*EndAnswer, error)
 	// Stats reads the pod's processor, memory, network and file system use.
 	Stats(context.Context, *StatsRequest) (*PodStats, error)
 	mustEmbedUnimplementedAgentServer()
@@ -179,6 +232,15 @@ func (UnimplementedAgentServer) Reidentify(context.Context, *Identity) (*Reident
 }
 func (UnimplementedAgentServer) AwaitRun(context.Context, *AwaitRunRequest) (*AwaitRunAnswer, error) {
 	return nil, status.Error(codes.Unimplemented, "method AwaitRun not implemented")
+}
+func (UnimplementedAgentServer) Started(context.Context, *ContainerRequest) (*ContainerAnswer, error) {
+	return nil, status.Error(codes.Unimplemented, "method Started not implemented")
+}
+func (UnimplementedAgentServer) Kill(context.Context, *KillRequest) (*ContainerAnswer, error) {
+	return nil, status.Error(codes.Unimplemented, "method Kill not implemented")
+}
+func (UnimplementedAgentServer) End(context.Context, *EndRequest) (*EndAnswer, error) {
+	return nil, status.Error(codes.Unimplemented, "method End not implemented")
 }
 func (UnimplementedAgentServer) Stats(context.Context, *StatsRequest) (*PodStats, error) {
 	return nil, status.Error(codes.Unimplemented, "method Stats not implemented")
@@ -312,6 +374,60 @@ func _Agent_AwaitRun_Handler(srv interface{}, ctx context.Context, dec func(inte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Agent_Started_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ContainerRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServer).Started(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Agent_Started_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServer).Started(ctx, req.(*ContainerRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Agent_Kill_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(KillRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServer).Kill(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Agent_Kill_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServer).Kill(ctx, req.(*KillRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Agent_End_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EndRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServer).End(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Agent_End_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServer).End(ctx, req.(*EndRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _Agent_Stats_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(StatsRequest)
 	if err := dec(in); err != nil {
@@ -360,6 +476,18 @@ var Agent_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "AwaitRun",
 			Handler:    _Agent_AwaitRun_Handler,
+		},
+		{
+			MethodName: "Started",
+			Handler:    _Agent_Started_Handler,
+		},
+		{
+			MethodName: "Kill",
+			Handler:    _Agent_Kill_Handler,
+		},
+		{
+			MethodName: "End",
+			Handler:    _Agent_End_Handler,
 		},
 		{
 			MethodName: "Stats",
