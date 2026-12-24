@@ -21,6 +21,9 @@ const (
 	keepRuns = 16
 	// maxRunsFile bounds what the agent reads of a file that is not its own.
 	maxRunsFile = 64 << 10
+	// firstWait and mostWait bound the wait before the command is started again, and longRun is a run after which
+	// the waits begin anew. They are the kubelet's.
+	firstWait, mostWait, longRun = 10 * time.Second, 5 * time.Minute, 10 * time.Minute
 	// lookEvery is how often AwaitRun looks at the file, and awaitTime how long it waits.
 	lookEvery, awaitTime = 250 * time.Millisecond, 30 * time.Second
 )
@@ -74,9 +77,32 @@ func (r *Runs) Keep(root string) error {
 	return put(filepath.Join(root, runsFile), text, 0o644)
 }
 
+// Wait is how long the next run has to wait: not at all after the first one, and longer after each that ends soon.
+func (r *Runs) Wait(now time.Time) time.Duration {
+	wait := time.Duration(0)
+	for i, run := range r.Last {
+		switch {
+		case run.Ended-run.Started >= longRun.Milliseconds():
+			wait = 0
+		case wait == 0 && i > 0:
+			wait = firstWait
+		default:
+			wait = min(2*wait, mostWait)
+		}
+	}
+	if len(r.Last) == 0 || wait == 0 {
+		return 0
+	}
+	// Within the wait, whatever the clock says: a wake or a move can set it.
+	return max(0, min(wait, time.UnixMilli(r.Last[len(r.Last)-1].Ended).Add(wait).Sub(now)))
+}
+
 // Begin adds a run.
 func (r *Runs) Begin(at time.Time) {
 	r.Total++
+	for i := range len(r.Last) - 1 {
+		r.Last[i].Message = "" // only that of the run before is asked for, and they can be long
+	}
 	r.Last = append(r.Last, Run{Started: at.UnixMilli()})
 	r.Last = r.Last[max(0, len(r.Last)-keepRuns):]
 }
@@ -96,6 +122,24 @@ func (s *Server) makeMainDir() {
 	}
 	if err != nil {
 		s.warn("how the main command ends cannot be kept", err)
+	}
+}
+
+// makeTerminationLog makes the file for the main command's last word, which the pod's user may write to.
+func (s *Server) makeTerminationLog(path string) {
+	if path == "" {
+		return
+	}
+	path = s.path(path)
+	err := os.MkdirAll(filepath.Dir(path), 0o755)
+	if err == nil {
+		var file *os.File
+		if file, err = os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o666); err == nil {
+			err = errors.Join(file.Chmod(0o666), file.Close()) // whatever the umask
+		}
+	}
+	if err != nil && !errors.Is(err, fs.ErrExist) {
+		s.warn("the termination log could not be made", err)
 	}
 }
 

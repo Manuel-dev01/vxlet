@@ -29,8 +29,7 @@ func inPod(t *testing.T) (runs func() guest.Runs) {
 }
 
 func TestShimKeepsHowTheCommandEnds(t *testing.T) {
-	runs := inPod(t)
-	for i, c := range []struct {
+	for _, c := range []struct {
 		args         []string
 		code, signal int32
 	}{
@@ -41,12 +40,13 @@ func TestShimKeepsHowTheCommandEnds(t *testing.T) {
 		{[]string{"--", "/no/such/command"}, 127, 0},
 		{[]string{"--", "/etc/passwd"}, 126, 0},
 	} {
+		runs := inPod(t)
 		if got := shim(c.args); got != int(c.code) {
 			t.Errorf("%q: exits with %d, want %d", c.args, got, c.code)
 		}
 		got := runs()
 		last := got.Last[len(got.Last)-1]
-		if int(got.Total) != i+1 || last.Code != c.code || last.Signal != c.signal || last.Started == 0 || last.Ended < last.Started || got.Held {
+		if got.Total != 1 || last.Code != c.code || last.Signal != c.signal || last.Started == 0 || last.Ended < last.Started || got.Held {
 			t.Errorf("%q: kept %+v", c.args, got)
 		}
 	}
@@ -102,5 +102,38 @@ func TestShimPassesSignalsOn(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the signal did not reach the command, or the shim goes on holding")
+	}
+}
+
+func TestShimKeepsTheLastWord(t *testing.T) {
+	runs := inPod(t)
+	path := filepath.Join(t.TempDir(), "termination-log")
+	if err := os.WriteFile(path, []byte("of the run before"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"out of cheese", ""} {
+		script := `printf "%s" "$1" >>"$0"; exit 1`
+		shim([]string{"--message=" + path, "--", "sh", "-c", script, path, want})
+		if got := runs().Last[i]; got.Message != want || got.Code != 1 {
+			t.Errorf("kept %+v, want %q", got, want)
+		}
+	}
+}
+
+func TestShimWaitsBeforeTheCommandStartsAgain(t *testing.T) {
+	runs := inPod(t)
+	had := runs()
+	for range 2 {
+		had.Begin(time.Now())
+		had.End(time.Now().Add(-8*time.Second), 1, 0, "") // 2 s of the 10 s are left
+	}
+	had.Last[1].Ended = time.Now().Add(-8 * time.Second).UnixMilli()
+	if err := had.Keep(root); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	shim([]string{"--", "true"})
+	if took := time.Since(began); took < 1500*time.Millisecond || took > 5*time.Second {
+		t.Errorf("it started after %v", took)
 	}
 }

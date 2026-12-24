@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -24,6 +25,8 @@ const (
 	shimWait = 5 * time.Second
 	// partingHold is how long the machine is held for a command that was told to end. Somebody waits for it.
 	partingHold = time.Second
+	// maxMessage is the most of a last word that is kept.
+	maxMessage = 4 << 10
 )
 
 // root is where the agent's files are, for the tests.
@@ -35,27 +38,40 @@ var root = ""
 // Init stops the machine when the shim ends, and what was known of the command goes with it. So the shim does
 // not end while the command is not to be started again: hold is "ended" for a pod that is never restarted, and
 // "succeeded" for one that is only restarted on a failure. The controller stops the machine.
+//
+// messages is the file that the command can leave a last word in, for the pod's status.
 func shim(args []string) int {
-	hold := ""
-	if len(args) > 0 && strings.HasPrefix(args[0], "--hold=") {
-		hold, args = strings.TrimPrefix(args[0], "--hold="), args[1:]
+	hold, messages := "", ""
+	for len(args) > 0 {
+		if value, is := strings.CutPrefix(args[0], "--hold="); is {
+			hold = value
+		} else if value, is := strings.CutPrefix(args[0], "--message="); is {
+			messages = value
+		} else {
+			break
+		}
+		args = args[1:]
 	}
 	if len(args) > 0 && args[0] == "--" {
 		args = args[1:]
 	}
 	if len(args) == 0 || hold != "" && hold != "ended" && hold != "succeeded" {
-		fmt.Fprintln(os.Stderr, "usage: agent exec [--hold=ended|succeeded] -- COMMAND ARGS...")
+		fmt.Fprintln(os.Stderr, "usage: agent exec [--hold=ended|succeeded] [--message=FILE] -- COMMAND ARGS...")
 		return 2
 	}
 	boot := guest.Linux{}.BootID()
 	awaitPod(boot)
+	runs := guest.ReadRuns(root, boot)
+	time.Sleep(runs.Wait(time.Now())) // a signal ends it, since none is caught yet
 
 	// The kernel ends the child with the thread that started it (Pdeathsig), so that thread has to stay.
 	runtime.LockOSThread()
 	signals := make(chan os.Signal, 16)
 	signal.Notify(signals)
 
-	runs := guest.ReadRuns(root, boot)
+	if messages != "" {
+		_ = os.Truncate(messages, 0) // that of the run before
+	}
 	runs.Held = false
 	runs.Begin(time.Now())
 	command, err := start(args)
@@ -84,6 +100,7 @@ func shim(args []string) int {
 			}
 		}
 		code, by = how(command.ProcessState)
+		message = lastWord(messages)
 	}
 	runs.End(time.Now(), code, by, message)
 	runs.Held = hold == "ended" || hold == "succeeded" && code == 0
@@ -104,6 +121,21 @@ func shim(args []string) int {
 			}
 		}
 	}
+}
+
+// lastWord is what the command left in its file, or its end when that is long, as in the kubelet.
+func lastWord(path string) string {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	text, _ := io.ReadAll(io.NewSectionReader(file, max(0, info.Size()-maxMessage), maxMessage))
+	return strings.ToValidUTF8(string(text), "?")
 }
 
 // awaitPod waits until the pod has its DNS, its Services and its volumes. Only volumes are waited for without end.

@@ -34,13 +34,16 @@ const agentPath = "/virtax/services/vxlet-agent/agent"
 //
 // It also has virtax not add the image's arguments, as it does to a command without any of its own. Kubernetes
 // drops them when a pod has a command.
-func throughShim(command, args []string, policy corev1.RestartPolicy) (_, _ []string) {
+func throughShim(command, args []string, policy corev1.RestartPolicy, messages string) (_, _ []string) {
 	shim := []string{"exec"}
 	switch policy {
 	case corev1.RestartPolicyNever:
 		shim = append(shim, "--hold=ended")
 	case corev1.RestartPolicyOnFailure:
 		shim = append(shim, "--hold=succeeded")
+	}
+	if messages != "" {
+		shim = append(shim, "--message="+messages)
 	}
 	return []string{agentPath}, slices.Concat(shim, []string{"--"}, command, args)
 }
@@ -117,7 +120,7 @@ func (b *builder) run() (*modelpb.Run, error) {
 		b.plan.Warnings = append(b.plan.Warnings, "the command names the secret variable "+name+
 			", so its value is part of the machine's command, which virtax shows")
 	}
-	command, args = throughShim(command, args, b.pod.Spec.RestartPolicy)
+	command, args = throughShim(command, args, b.pod.Spec.RestartPolicy, b.container.TerminationMessagePath)
 	run := &modelpb.Run{
 		Command:    command,
 		Args:       args,

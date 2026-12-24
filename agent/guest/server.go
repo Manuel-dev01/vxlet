@@ -181,6 +181,7 @@ func (s *Server) Configure(ctx context.Context, request *initpb.ConfigureRequest
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.served = s.served || served
+	s.makeTerminationLog(config.TerminationLog)
 	s.makeVolumes()
 	s.settle()
 	return &initpb.ConfigureAnswer{Configured: true}, nil

@@ -81,3 +81,46 @@ func TestAwaitRun(t *testing.T) {
 		t.Errorf("told %v", status)
 	}
 }
+
+func TestWaitBeforeTheNextRun(t *testing.T) {
+	at := time.UnixMilli(1_700_000_000_000)
+	runs := Runs{Boot: "a"}
+	if got := runs.Wait(at); got != 0 {
+		t.Errorf("the first run waits %v", got)
+	}
+	for i, want := range []time.Duration{0, 10 * time.Second, 20 * time.Second, 40 * time.Second, 80 * time.Second, 160 * time.Second, 5 * time.Minute, 5 * time.Minute} {
+		runs.Begin(at)
+		at = at.Add(3 * time.Second)
+		runs.End(at, 1, 0, "")
+		if got := runs.Wait(at); got != want {
+			t.Errorf("after run %d it waits %v, want %v", i, got, want)
+		}
+	}
+	if got := runs.Wait(at.Add(time.Minute)); got != 4*time.Minute {
+		t.Errorf("a minute later it waits %v", got)
+	}
+	if got := runs.Wait(at.Add(-time.Hour)); got != 5*time.Minute {
+		t.Errorf("with the clock set back it waits %v", got)
+	}
+	runs.Begin(at)
+	runs.End(at.Add(longRun), 1, 0, "")
+	if got := runs.Wait(at.Add(longRun)); got != 0 {
+		t.Errorf("after a long run it waits %v", got)
+	}
+}
+
+func TestTerminationLog(t *testing.T) {
+	s := New(Options{Root: t.TempDir(), System: &fake{boot: "a"}})
+	path := s.path("/dev/termination-log")
+	s.makeTerminationLog("/dev/termination-log")
+	if err := os.WriteFile(path, []byte("bye"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.makeTerminationLog("/dev/termination-log") // what is there stays
+	if text, err := os.ReadFile(path); err != nil || string(text) != "bye" {
+		t.Errorf("%q, %v", text, err)
+	}
+	if len(s.warnings) > 0 {
+		t.Errorf("warned of %q", s.warnings)
+	}
+}

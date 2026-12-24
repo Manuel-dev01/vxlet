@@ -46,7 +46,7 @@ func main() {
 	case len(args) > 0 && strings.HasPrefix(args[len(args)-1], "/"):
 		err = serve(args[len(args)-1]) // init adds the socket as the last argument
 	default:
-		err = errors.New("usage: agent SOCKET, agent exec [--hold=ended|succeeded] -- COMMAND ARGS..., or agent version")
+		err = errors.New("usage: agent SOCKET, agent exec [--hold=ended|succeeded] [--message=FILE] -- COMMAND ARGS..., or agent version")
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "vxlet-agent:", err)

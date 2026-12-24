@@ -351,10 +351,12 @@ func (b *builder) agentConfig(dirs []agentv1.ConfigEmptyDir) agentv1.Config {
 		Cluster: agentv1.ConfigCluster{
 			Domain: b.in.Cluster.Domain, DNS: b.in.Cluster.DNS, ServiceCIDR: b.in.Cluster.ServiceCIDR,
 		},
-		DNS:        DNS(b.pod, b.in.Cluster),
-		EmptyDirs:  dirs,
-		OnFork:     b.pod.Annotations[AnnotationOnFork],
-		Generation: 1,
+		DNS:       DNS(b.pod, b.in.Cluster),
+		EmptyDirs: dirs,
+		OnFork:    b.pod.Annotations[AnnotationOnFork],
+
+		TerminationLog: b.container.TerminationMessagePath,
+		Generation:     1,
 	}
 	for _, alias := range b.pod.Spec.HostAliases {
 		config.HostAliases = append(config.HostAliases, agentv1.ConfigHostAlias{IP: alias.IP, Hostnames: alias.Hostnames})

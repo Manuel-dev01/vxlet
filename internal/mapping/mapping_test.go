@@ -394,15 +394,17 @@ func TestTheCommandRunsThroughTheAgent(t *testing.T) {
 	for _, c := range []struct {
 		command, args []string
 		policy        corev1.RestartPolicy
+		messages      string
 		want          []string
 	}{
-		{[]string{"sleep", "300"}, nil, "", []string{"exec", "--", "sleep", "300"}},
-		{[]string{"/app"}, nil, corev1.RestartPolicyAlways, []string{"exec", "--", "/app"}}, // without the image's arguments
-		{[]string{"/app", "-v"}, []string{"x"}, corev1.RestartPolicyNever, []string{"exec", "--hold=ended", "--", "/app", "-v", "x"}},
-		{nil, nil, corev1.RestartPolicyOnFailure, []string{"exec", "--hold=succeeded", "--", "/entry", "serve"}},
+		{[]string{"sleep", "300"}, nil, "", "", []string{"exec", "--", "sleep", "300"}},
+		{[]string{"/app"}, nil, corev1.RestartPolicyAlways, "", []string{"exec", "--", "/app"}}, // without the image's arguments
+		{[]string{"/app", "-v"}, []string{"x"}, corev1.RestartPolicyNever, "/dev/termination-log", []string{"exec", "--hold=ended", "--message=/dev/termination-log", "--", "/app", "-v", "x"}},
+		{nil, nil, corev1.RestartPolicyOnFailure, "", []string{"exec", "--hold=succeeded", "--", "/entry", "serve"}},
 	} {
 		in := input(func(pod *corev1.Pod, container *corev1.Container) {
 			pod.Spec.RestartPolicy, container.Command, container.Args = c.policy, c.command, c.args
+			container.TerminationMessagePath = c.messages
 		})
 		in.Image = &modelpb.ImageSays{Command: []string{"/entry"}, Args: image}
 		run := inside(mustPlan(t, in)).GetRun()

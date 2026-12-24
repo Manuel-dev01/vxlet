@@ -18,6 +18,8 @@ type Config struct {
 	HostAliases []ConfigHostAlias `json:"hostAliases,omitempty"`
 	// EmptyDirs are the directories the agent makes before the main command starts.
 	EmptyDirs []ConfigEmptyDir `json:"emptyDirs,omitempty"`
+	// TerminationLog is the file that the main command may leave a last word in. The agent makes it.
+	TerminationLog string `json:"terminationLog,omitempty"`
 	// OnFork is the vxlet.dev/on-fork command.
 	OnFork string `json:"onFork,omitempty"`
 	// Generation counts the identities a machine's memory has had: 1 for a pod started cold, and
