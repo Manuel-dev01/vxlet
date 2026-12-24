@@ -110,7 +110,7 @@ spec:
         env: [{name: POSTGRES_PASSWORD, value: test}, {name: PGDATA, value: /data/pg}]
         readinessProbe: {exec: {command: [pg_isready, -U, postgres, -h, 127.0.0.1]}, periodSeconds: 1}
         volumeMounts: [{name: data, mountPath: /data}]
-        resources: {limits: {cpu: '2', memory: 1Gi}}
+        resources: {requests: {cpu: 100m}, limits: {cpu: '2', memory: 1Gi}}
   volumeClaimTemplates:
   - metadata: {name: data}
     spec:
