@@ -101,7 +101,7 @@ func readUp(args []string, stderr io.Writer) (cfg controller.Config, kubeconfig 
 	if cfg.WakePorts, err = relay.ParsePortRange(*wake); err != nil {
 		return bad("--wake-ports: %v", err)
 	}
-	if cfg.WakePorts.Has(uint16(*port)) {
+	if cfg.WakeListen != "" && cfg.WakePorts.Has(uint16(*port)) {
 		return bad("--wake-ports %s has the kubelet's port in it", cfg.WakePorts)
 	}
 	if cfg.Debug != "" {

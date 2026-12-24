@@ -113,6 +113,7 @@ func TestReadUpWake(t *testing.T) {
 	}{
 		{[]string{"--wake-listen="}, true}, {[]string{"--wake-ports="}, true}, {[]string{"--wake-listen=[::1]:9"}, true},
 		{[]string{"--wake-listen=0.0.0.0:10251"}, false}, {[]string{"--wake-listen=:10251"}, false},
+		{[]string{"--wake-ports=10000-11000", "--wake-listen="}, true},
 		{[]string{"--wake-ports=20000"}, false}, {[]string{"--wake-ports=10000-11000"}, false},
 	} {
 		if _, _, err := readUp(c.args, io.Discard); (err == nil) != c.good {
