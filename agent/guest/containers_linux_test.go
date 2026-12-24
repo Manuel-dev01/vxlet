@@ -267,7 +267,7 @@ func (m *machine) held(name string) func() bool {
 func (m *machine) inPod(args ...string) *exec.Cmd {
 	program := []string{"--mount=/proc/" + strconv.Itoa(m.pod.Process.Pid) + "/ns/mnt", "--wdns=/"}
 	if args[0] == agentv1.CommandEnter && args[1] != "--container=main" {
-		program = append(program, "unshare", "--pid", "--fork", "--mount-proc")
+		program = append(program, "unshare", "--pid", "--fork", "--kill-child", "--mount-proc")
 	}
 	return exec.Command("nsenter", append(append(program, m.agent), args...)...)
 }
