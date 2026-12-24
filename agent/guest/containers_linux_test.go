@@ -944,6 +944,12 @@ func TestKernelLogsAtTheEnd(t *testing.T) {
 	}
 	over := make(chan string, 1)
 	go func() { rest, _ := io.ReadAll(read); over <- string(rest) }()
+	_ = follower.Process.Signal(unix.SIGSTOP) // it is slow
+	go func() {
+		m.until("ended", func() bool { run := m.container("web").GetRuns(); return len(run) == 1 && run[0].GetEndedUnixMs() > 0 })
+		time.Sleep(200 * time.Millisecond)
+		_ = follower.Process.Signal(unix.SIGCONT)
+	}()
 	if _, err := m.End(t.Context(), &agentv1.EndRequest{Token: m.config.Token, GraceMs: 5000}); err != nil {
 		t.Fatal(err)
 	}
