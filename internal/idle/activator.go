@@ -57,9 +57,11 @@ func (m *Manager) Serve(ctx context.Context) error {
 		held.Go(func() {
 			defer func() { <-m.slots }()
 			defer conn.Close()
-			if err := m.serve(ctx, conn); err != nil && ctx.Err() == nil {
-				m.Log.Warn("a connection to a sleeping Service is given up", "error", err)
-				refuse(conn)
+			if err := m.serve(ctx, conn); err != nil {
+				refuse(conn) // before the Close above, also when ctx has ended
+				if ctx.Err() == nil {
+					m.Log.Warn("a connection to a sleeping Service is given up", "error", err)
+				}
 			}
 		})
 	}

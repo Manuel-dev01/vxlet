@@ -1,8 +1,11 @@
 package idle
 
 import (
+	"context"
+	"io"
 	"net"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -235,4 +238,50 @@ func newListener(t *testing.T) net.Listener {
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 	return ln
+}
+
+// When vxlet stops, those that wait see that their connection broke, and not an empty answer.
+func TestStopWhileTheyWait(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const visitors = 100
+	var waiting atomic.Int64
+	m := New(Config{Virtax: fakecontrol.New(t).Dial(), Listener: ln, Ports: relay.PortRange{First: 20000, Last: 20010}, Allowed: func(ctx context.Context, _ netip.Addr) (bool, error) {
+		waiting.Add(1)
+		<-ctx.Done()
+		return false, ctx.Err()
+	}})
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	ended := make(chan error, 1)
+	go func() { ended <- m.Serve(ctx) }()
+	client, to := net.TCPAddrFromAddrPort(netip.MustParseAddrPort("10.0.0.2:4000")), net.TCPAddrFromAddrPort(netip.MustParseAddrPort("10.0.0.1:20001"))
+	answers := make(chan error, visitors)
+	for range visitors {
+		conn, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if _, err := io.WriteString(conn, relay.Header(client, to)); err != nil {
+			t.Fatal(err)
+		}
+		go func() { _, err := io.ReadAll(conn); answers <- err }()
+	}
+	for end := time.Now().Add(10 * time.Second); waiting.Load() < visitors; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("%d of them wait", waiting.Load())
+		}
+	}
+	stop()
+	for range visitors {
+		if err := <-answers; err == nil {
+			t.Error("one took it for an empty answer")
+		}
+	}
+	if err := <-ended; err != nil {
+		t.Error(err)
+	}
 }
