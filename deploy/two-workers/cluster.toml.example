@@ -1,18 +1,11 @@
 # A virtax cluster with two workers, for live moves: README.md beside this file has the steps.
-# Replace the words in capitals. The *_AT addresses are the servers' on their private network.
+# Replace the words in capitals. The *_AT addresses are on the private network of the two servers.
 
 [release]
 version = "0.1.18"
 
 [cluster]
 name_servers = ["1.1.1.1", "8.8.8.8"]
-
-# Public ports, on the ingress server. The k3s API takes 30643 of them.
-[[cluster.ranges]]
-name = "ports"
-use = "ports"
-blocks = ["INGRESS_PUBLIC/32"]
-only = [{ from = 30000, to = 32767 }]
 
 # The relay runs on every worker, and vxlet on worker-0. So the target is worker-0's private address and not a
 # loopback, and `vxlet up` needs --listen WORKER_0_AT:10250. vxlet takes connections for sleeping pods only from its own
@@ -33,18 +26,12 @@ hooks = ["before-capture", "after-start-from-point", "after-wake"]
 outside = "OUTSIDE_CARD"
 overcommit = 8.0
 
+# The control node shares worker-0's server, at an address of its own: every node takes port 7402 at its address.
+# There is no ingress node: it cannot share a server with a worker in a cluster of several.
 [[control]]
 name = "ctl-0"
-ssh = "SSH_USER@CONTROL_AT"
+ssh = "SSH_USER@WORKER_0_AT"
 at = "CONTROL_AT"
-
-# On a server of its own, since every node takes ports 7401 and 7402 at its address.
-[[ingress]]
-name = "ingress-0"
-ssh = "SSH_USER@INGRESS_AT"
-at = "INGRESS_AT"
-addresses = ["INGRESS_PUBLIC"]
-edge = ["OUTSIDE_CARD"]
 
 # Both workers have the volume that nvme-target.sh shares as their pool. NGUID is what it printed.
 [[worker]]
