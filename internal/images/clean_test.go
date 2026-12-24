@@ -101,6 +101,11 @@ func TestCleanWhatIsUsed(t *testing.T) {
 			b.known = map[question]source{}
 			_ = pods.Add(podWith("app@"+digest, ""))
 		}},
+		{"a pod waits that has it for an init container", true, func(_ *bench, pods cache.Indexer, _ *modelpb.Disk, _ string) {
+			pod := podWith("app:2", "")
+			pod.Spec.InitContainers = []corev1.Container{{Name: "first", Image: "app:1"}}
+			_ = pods.Add(pod)
+		}},
 		{"a pod of another image", false, func(_ *bench, pods cache.Indexer, _ *modelpb.Disk, _ string) {
 			_ = pods.Add(podWith("app:2", image+"sha256:"+strings.Repeat("a", 64)))
 		}},
@@ -222,6 +227,22 @@ func TestCleanWhileItIsMade(t *testing.T) {
 	b.looks(unused)
 	if n := len(b.control.Calls("Disk.Remove")); n != 1 {
 		t.Errorf("%d removals of the disk that failed, want 1", n)
+	}
+}
+
+// A pod is given a disk that took longer to be made than one may be unused.
+func TestCleanOnceItIsMade(t *testing.T) {
+	b, _ := cleans(t)
+	b.push("app:1", b.image())
+	disk := b.ensure(Request{Reference: "app:1", Architecture: amd64})
+	b.control.Override("Disk.Ready", func(context.Context, proto.Message) (proto.Message, error) {
+		b.clock = b.clock.Add(2 * unused)
+		return disk, nil
+	})
+	b.ensure(Request{Reference: "app:1", Architecture: amd64})
+	b.removeUnused(t.Context(), disk)
+	if !b.there(disk) {
+		t.Error("the disk that the pod was given is gone")
 	}
 }
 

@@ -74,3 +74,20 @@ func TestLogsOfARun(t *testing.T) {
 		})
 	}
 }
+
+// Of a run that wrote more than is kept of a log, only the end is held in memory.
+func TestLogOfARunThatWroteMuch(t *testing.T) {
+	at := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	var all kept
+	for _, letter := range []string{"a", "b", "c"} {
+		all = append(all, &insidepb.Line{At: timestamppb.New(at), Line: strings.Repeat(letter, maxKept*2/5)})
+	}
+	logs, err := logOf(&all, Span{at, at}, api.ContainerLogOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := io.ReadAll(logs)
+	if err != nil || len(text) != 2*(maxKept*2/5+1) || text[0] != 'b' {
+		t.Errorf("got %d bytes that begin with %q, and %v", len(text), text[:min(1, len(text))], err)
+	}
+}

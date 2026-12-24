@@ -298,6 +298,48 @@ func TestResizeOverARestart(t *testing.T) {
 	}
 }
 
+// The machine grows again before the guest has seen the first part of it. It is over once the guest has both.
+func TestResizeWhileItGrows(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.guestMemory.Store(1<<30 - kernelTakes)
+	pod := podOf("web", limited("1", "1Gi"))
+	r.create(pod)
+	r.ready(pod)
+	r.change(pod, limited("1", "1536Mi"))
+	r.until("it is under way", func() bool { return is(r.status(pod), corev1.PodResizeInProgress) })
+	r.change(pod, limited("1", "2Gi"))
+	r.until("it grows again", func() bool { return r.resizes() == 2 })
+	r.guestMemory.Store(1536<<20 - kernelTakes)
+	time.Sleep(3 * growPoll)
+	if !is(r.status(pod), corev1.PodResizeInProgress) {
+		t.Error("the resize is over, and the guest has only the first part")
+	}
+	r.guestMemory.Store(2<<30 - kernelTakes)
+	r.noResize(pod, "2Gi")
+	r.has(pod, 1, 2048, "1", "2Gi")
+}
+
+// A machine that is being moved is left alone until it is there.
+func TestResizeWhileMoved(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, fakecontrol.Workers("worker-1", "worker-2"))
+	pod := podOf("web", limited("1", "1Gi"))
+	r.create(pod)
+	r.ready(pod)
+	r.cluster.HoldMoves(fakecontrol.MoveCopies)
+	r.asks("web", "worker-2")
+	r.until("it moves", func() bool { return r.machines()[0].GetMoving() == "worker-2" })
+	r.change(pod, limited("1", "2Gi"))
+	r.pending(pod, corev1.PodReasonDeferred, "is being moved")
+	if n := r.resizes(); n != 0 {
+		t.Errorf("the cluster was asked %d times", n)
+	}
+	r.cluster.HoldMoves(fakecontrol.MoveGoes)
+	r.noResize(pod, "2Gi")
+	r.has(pod, 1, 2048, "1", "2Gi")
+}
+
 func TestResizeWhileStopped(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
