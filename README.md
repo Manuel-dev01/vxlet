@@ -15,21 +15,21 @@ Writing rules for this file:
 
 vxlet is a [virtual-kubelet](https://github.com/virtual-kubelet/virtual-kubelet) provider and an in-guest agent that run every Kubernetes pod as a [virtax](https://virtax.dev) machine. Standard Kubernetes objects work unchanged: Deployments, Services, ConfigMaps, Secrets, PVCs and VolumeSnapshots. So do `kubectl logs`, `exec`, `port-forward` and `top`.
 
-On top of that, vxlet uses virtax's copy-on-write memory and points to do things Kubernetes can't do elsewhere:
+On top of that, vxlet uses virtax's copy-on-write memory and points for what a normal node does not do:
 
 - **Scale-out by fork.** With `vxlet.dev/scale: "fork"` on a Deployment, new replicas start from a point of the ReplicaSet's first Ready replica. They are warm at once and share its memory until they write to it. <!-- TODO(M2): headline figure with link to Figures -->
-- **Live pod migration.** `kubectl vxlet move pod/x --to <worker>` moves a running pod to another worker. It keeps its IP and open connections. <!-- TODO(Day 9): measured pause -->
+- **Live pod migration.** `kubectl vxlet move pod/x --to <worker>` moves a running pod to another worker. It is meant to keep its IP and open connections; this has been tested only against a fake virtax so far. <!-- TODO(Day 9): measured pause, on two real workers -->
 - **Pod fork.** `kubectl vxlet fork pod/x` makes a copy of a running pod with the same memory, for debugging. No Service selects it.
 - **Fast volume snapshots.** CSI snapshots and clones are copy-on-write disk copies. <!-- TODO(Day 7): measured time -->
-- **Scale-to-zero that keeps memory.** <!-- TODO(Day 8): if shipped -->
+<!-- TODO(Day 8): scale-to-zero that keeps memory, when it is merged and measured -->
 - **Per-pod metrics.** The agent serves CPU and memory, so `kubectl top` and the HorizontalPodAutoscaler work.
 
 ## What is new
 <!-- TODO(Day 10): tighten. Each claim gets a link to its evidence (figures, tests, docs). -->
-- Scale-out of ordinary Deployments by starting VMs from a memory point of a ready replica, with re-identity inside the guest. Each fork gets its own IP, hostname and machine-id, and sockets still bound to the old address are closed.
-- Live migration of ordinary pods (not VM custom resources) between workers, invisible to Kubernetes.
+- Scale-out of ordinary Deployments by starting VMs from a memory point of a ready replica, so that the replicas share its memory, with re-identity inside the guest. Each fork gets its own IP, hostname and machine-id, and sockets still bound to the old address are closed.
+- Live migration of the VM under an ordinary pod: the pod object stays the same one, with its name and IP. <!-- main session: link the evidence of a move between two real workers, or take this out -->
 - Kubernetes Service networking (ClusterIP and DNS) done inside each pod VM by the agent, with nftables.
-- `virtax-go`: a Go SDK for the virtax API, with typed errors, leader following and waits. No Go SDK existed.
+- `virtax-go`: a Go SDK for the virtax API, with typed errors, leader following and waits. We found no other Go SDK for it.
 - A CSI driver on virtax copy-on-write disks.
 
 ## Built during the hackathon
