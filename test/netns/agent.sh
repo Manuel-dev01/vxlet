@@ -58,7 +58,12 @@ for n in 0:stdin 1:stdout 2:stderr; do ln -s "/proc/self/fd/${n%%:*}" "$top/root
 mount -t tmpfs tmpfs "$top/root/run"
 mount -t tmpfs tmpfs "$top/root/tmp"
 ip link set lo up
-exec chroot "$top/root" /bin/sh -c '
+# The root of the mount namespace itself, as in a machine: who joins the namespace from another one gets there.
+cd "$top/root"
+pivot_root . .
+umount -l .
+cd /
+exec /bin/sh -c '
   failed=0
   VXLET_AGENT=/vxlet/agent /vxlet/guest.test -test.v -test.run "$1" -test.timeout 180s || failed=1
   if [ -x /vxlet/agent.test ] && [ "$1" = Kernel ]; then /vxlet/agent.test -test.v -test.timeout 120s || failed=1; fi

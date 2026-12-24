@@ -234,9 +234,9 @@ func commandOf(name string) (command int, all []process, err error) {
 	return 0, all, errors.New("its command does not run")
 }
 
-// MainCommand is the main command's process.
-func MainCommand() (int, error) {
-	command, _, err := commandOf("")
+// Command is the process of a container's command, the main one's for an empty name.
+func Command(name string) (int, error) {
+	command, _, err := commandOf(name)
 	return command, err
 }
 

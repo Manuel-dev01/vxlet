@@ -20,16 +20,22 @@ import (
 // mounts is what the agent has mounted in a container's root in this boot. A mount that could not be written down any
 // more is made once more, on top of itself, which changes nothing.
 type mounts struct {
-	Boot string   `json:"boot"`
+	Boot string `json:"boot"`
+	// Seen is the mount namespace that they were made in. Init can give each agent another one.
+	Seen string   `json:"seen"`
 	Made []string `json:"made"`
 	path string
 }
 
-func readMounts(name, boot string) *mounts {
+func readMounts(name, boot string, root *tree) *mounts {
 	m := &mounts{path: ContainerDir(name) + "/mounts.json"}
+	seen, _ := os.Readlink("/proc/self/ns/mnt")
 	if text, err := os.ReadFile(m.path); err != nil || json.Unmarshal(text, m) != nil || m.Boot != boot {
-		m.Boot, m.Made = boot, nil
+		m.Made = nil
+	} else if m.Seen != seen && !root.hasMount("/proc") {
+		m.Made = nil // the first of them did not come along, so none did
 	}
+	m.Boot, m.Seen = boot, seen
 	return m
 }
 
@@ -60,7 +66,7 @@ func (l Linux) PrepareContainer(container agentv1.ConfigContainer) error {
 		return err
 	}
 	defer root.close()
-	made := readMounts(container.Name, l.BootID())
+	made := readMounts(container.Name, l.BootID(), root)
 
 	for _, dir := range []string{"/proc", "/sys", "/dev"} {
 		// What is mounted in it here must not appear in the machine, so it only follows.
@@ -109,7 +115,8 @@ func (l Linux) PrepareContainer(container agentv1.ConfigContainer) error {
 		unix.Close(dir)
 	}
 	if container.ReadOnlyRoot {
-		// This mount alone: what is mounted in it is another one.
+		// This mount alone: what is mounted in it is another one. It is there already, so this is for the agent's own
+		// view of the mounts, which the container has too. It is done for each run, since the next agent can have another.
 		if err := unix.MountSetattr(root.fd, "", unix.AT_EMPTY_PATH, &unix.MountAttr{Attr_set: unix.MOUNT_ATTR_RDONLY}); err != nil {
 			return fmt.Errorf("its root file system could not be made read-only: %w", err)
 		}
@@ -170,6 +177,17 @@ func (t *tree) open(name string, flags uint64) (int, error) {
 		}
 		return fd, nil
 	}
+}
+
+// hasMount says whether something is mounted at a place in the tree.
+func (t *tree) hasMount(name string) bool {
+	fd, err := t.open(name, unix.O_PATH)
+	if err != nil {
+		return false
+	}
+	defer unix.Close(fd)
+	var what unix.Statx_t
+	return unix.Statx(fd, "", unix.AT_EMPTY_PATH, unix.STATX_TYPE, &what) == nil && what.Attributes&unix.STATX_ATTR_MOUNT_ROOT != 0
 }
 
 // reach opens the file or directory with a name, whichever it is. When nothing is there it makes a directory, or an

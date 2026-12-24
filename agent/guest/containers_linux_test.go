@@ -34,6 +34,11 @@ type machine struct {
 	process *exec.Cmd
 	conn    *grpc.ClientConn
 	config  agentv1.Config
+	// pod is a process with the mounts that the main container has. As in a real machine, what the agent attaches goes
+	// there, and what it changes at a mount that is there already does not.
+	pod *exec.Cmd
+	// apart has each agent start in a mount namespace of its own, with this propagation.
+	apart string
 }
 
 const podAddress = "10.64.0.60"
@@ -94,6 +99,20 @@ func newMachine(t *testing.T, change func(m *machine), containers ...agentv1.Con
 	m.config.Containers = containers
 	if change != nil {
 		change(m)
+	}
+	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_SHARED, ""); err != nil {
+		t.Fatal(err)
+	}
+	m.pod = exec.Command("unshare", "--mount", "--propagation", "slave", "sleep", "1000")
+	if err := m.pod.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.pod.Process.Kill(); _ = m.pod.Wait() })
+	for ours, _ := os.Readlink("/proc/self/ns/mnt"); ; time.Sleep(time.Millisecond) {
+		text, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", m.pod.Process.Pid))
+		if theirs, _ := os.Readlink(fmt.Sprintf("/proc/%d/ns/mnt", m.pod.Process.Pid)); theirs != ours && strings.HasPrefix(string(text), "sleep") {
+			break
+		}
 	}
 	m.start()
 	t.Cleanup(func() { m.stop(); m.conn.Close() })
@@ -160,6 +179,9 @@ func (m *machine) disk(name, busybox string) {
 func (m *machine) start() {
 	m.t.Helper()
 	m.process = exec.Command(m.agent, m.socket)
+	if m.apart != "" {
+		m.process = exec.Command("unshare", "--mount", "--propagation", m.apart, m.agent, m.socket)
+	}
 	m.process.Env, m.process.Stderr = []string{"PATH=/usr/bin:/bin", "SECRET_OF_THE_AGENT=x"}, io.Discard
 	if testing.Verbose() && os.Getenv("VXLET_AGENT_LOG") != "" {
 		m.process.Stderr = os.Stderr
@@ -239,8 +261,13 @@ func (m *machine) held(name string) func() bool {
 	return func() bool { return m.container(name).GetHeld() }
 }
 
+// inPod is the agent's program as init starts it: for the main command, and for the controller's Exec.
+func (m *machine) inPod(args ...string) *exec.Cmd {
+	return exec.Command("nsenter", append([]string{"--mount=/proc/" + strconv.Itoa(m.pod.Process.Pid) + "/ns/mnt", "--wdns=/", m.agent}, args...)...)
+}
+
 func (m *machine) run(args ...string) (string, int) {
-	command := exec.Command(m.agent, args...)
+	command := m.inPod(args...)
 	command.Env = []string{"PATH=/usr/bin:/bin", "TERM=vt100"}
 	out, err := command.CombinedOutput()
 	if command.ProcessState == nil {
@@ -299,7 +326,7 @@ func TestKernelContainers(t *testing.T) {
 		agentv1.ConfigContainer{Name: "last", Kind: agentv1.KindInit, Command: []string{`echo last >>/work/order`}},
 		agentv1.ConfigContainer{Name: "web", Kind: agentv1.KindApp, StopSignal: "SIGQUIT", Command: []string{`echo web >>/work/order; trap 'echo web ends >>/work/order; exit 4' QUIT` + wait}},
 	)
-	shim := exec.Command(m.agent, "exec", "--", "sh", "-c", `echo main >>`+agentv1.VolumesDir+`/work/order; trap "echo main ends >>`+agentv1.VolumesDir+`/work/order; exit 5" TERM`+wait)
+	shim := m.inPod("exec", "--", "sh", "-c", `echo main >>`+agentv1.VolumesDir+`/work/order; trap "echo main ends >>`+agentv1.VolumesDir+`/work/order; exit 5" TERM`+wait)
 	shim.Env = []string{"PATH=/usr/bin:/bin", "MAINS_SECRET=x"}
 	if err := shim.Start(); err != nil {
 		t.Fatal(err)
@@ -372,8 +399,8 @@ func TestKernelContainers(t *testing.T) {
 		}
 	}
 	// A command that is run for the controller has the container's variables, and not the machine's.
-	command := exec.Command(m.agent, "enter", "--container=web", "--", "env")
-	command.Env = []string{"PATH=/of/the/machine", "MAINS_SECRET=x", "TERM=vt100", "GIVEN=1"}
+	command := m.inPod("enter", "--container=web", "--", "env")
+	command.Env = []string{"PATH=/usr/bin:/bin", "MAINS_SECRET=x", "TERM=vt100", "GIVEN=1"}
 	if out, err := command.CombinedOutput(); err != nil || strings.Contains(string(out), "MAINS") || !strings.Contains(string(out), "GIVEN=1\n") || !strings.Contains(string(out), "PATH="+Path+"\n") {
 		t.Errorf("%v: %s", err, out)
 	}
@@ -503,6 +530,40 @@ func TestKernelContainerRoot(t *testing.T) {
 	}
 	if got := m.enter("closed", "grep many /etc/hosts"); got != "10.64.0.61\tmany\n" {
 		t.Errorf("after a wake with another address: %q", got)
+	}
+}
+
+// Init can start each agent in another mount namespace. What was read-only stays so for the next run, also for a command
+// that the controller has run from the pod's namespace, and mounts that did not come along are made again.
+func TestKernelAgentsInNamespacesOfTheirOwn(t *testing.T) {
+	for _, propagation := range []string{"shared", "slave"} {
+		t.Run(propagation, func(t *testing.T) {
+			m := newMachine(t, func(m *machine) { m.apart = propagation }, agentv1.ConfigContainer{Name: "closed", Kind: agentv1.KindApp, ReadOnlyRoot: true,
+				Command: []string{"touch /new 2>/dev/null && echo open || echo closed; [ -e /proc/self ] && [ -s /etc/hosts ] && touch /work/x && echo ready; while :; do sleep 1; done"}})
+			for run := range 2 {
+				m.until("written", func() bool {
+					return m.container("closed").GetRestarts() == uint32(run) && strings.Contains(m.log("closed"), "ready")
+				})
+				if got := m.log("closed"); got != "closed\nready\n" {
+					t.Errorf("run %d: %q", run, got)
+				}
+				if got := m.enter("closed", "touch /new 2>/dev/null && echo open || echo closed"); got != "closed\n" {
+					t.Errorf("run %d: entered, it is %q", run, got)
+				}
+				if run > 0 {
+					break
+				}
+				// So that the check above can fail: in the pod's namespace itself the disk is not read-only.
+				at := agentv1.ContainerRoot("closed") + "/from-the-pod"
+				if err := exec.Command("nsenter", "--mount=/proc/"+strconv.Itoa(m.pod.Process.Pid)+"/ns/mnt", "touch", at).Run(); err != nil {
+					t.Errorf("the pod's namespace has the change of a mount: %v", err)
+				}
+				m.restart()
+				if _, err := m.Kill(t.Context(), &agentv1.KillRequest{Token: "a", Name: "closed"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
 	}
 }
 
@@ -708,7 +769,7 @@ func TestKernelShimIsKilled(t *testing.T) {
 func TestKernelContainerLogs(t *testing.T) {
 	const lines = 200_000
 	m := newMachine(t, nil, agentv1.ConfigContainer{Name: "loud", Kind: agentv1.KindApp, Restart: agentv1.RestartNever, Command: []string{fmt.Sprintf("seq %d; printf 'no end'", lines)}})
-	follower := exec.Command(m.agent, "logs", "--container=loud", "--follow")
+	follower := m.inPod("logs", "--container=loud", "--follow")
 	var out bytes.Buffer
 	follower.Stdout = &out
 	if err := follower.Run(); err != nil { // it ends by itself, with the container
@@ -772,7 +833,7 @@ func TestKernelManagedMain(t *testing.T) {
 			_ = os.Chmod("/run", 0o777)
 			script := `trap 'echo bye >"/last word"; exit 8' USR1; (id -u; id -g; id -G; pwd; echo $HOME $A $1; grep -E "^(Cap|NoNew)" /proc/self/status
 				for at in "` + plain + `" ` + memory + ` /dev/shm /open /tmp /run; do touch "$at/new" 2>/dev/null && echo "$at open" || echo "$at closed"; done) >` + memory + `/report; : >` + memory + `/done; while :; do sleep 0.05; done`
-			shim := exec.Command(m.agent, "exec", "--managed", "--message=/last word", "--cwd=/usr", "--", "sh", "-c", script, "sh", "at "+agentv1.PodIPHere)
+			shim := m.inPod("exec", "--managed", "--message=/last word", "--cwd=/usr", "--", "sh", "-c", script, "sh", "at "+agentv1.PodIPHere)
 			shim.Env = []string{"PATH=/usr/bin:/bin", "A=" + agentv1.PodIPHere, "HOME=/root"}
 			shim.Stderr = os.Stderr
 			if err := shim.Start(); err != nil {

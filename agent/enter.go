@@ -55,7 +55,18 @@ func enter(args []string) int {
 		if dir == "" {
 			dir = config.Workdir
 		}
-		return become(person{config: config, root: agentv1.ContainerRoot(name), given: givenByExec()}, args, dir)
+		given := givenByExec()
+		// Exec runs this among the mounts of the main container. The container's are the agent's, where its root can be
+		// read-only while it is not here.
+		command, err := guest.Command(name)
+		if err != nil {
+			return errors.New("the container " + name + " does not run")
+		}
+		runtime.LockOSThread()
+		if err := guest.JoinMounts(command); err != nil {
+			return fmt.Errorf("the container's mounts: %w", err)
+		}
+		return become(person{config: config, root: agentv1.ContainerRoot(name), given: given}, args, dir)
 	}()
 	fmt.Fprintln(os.Stderr, "vxlet-agent:", err)
 	return int(refused(err))
@@ -63,7 +74,7 @@ func enter(args []string) int {
 
 // enterMain runs a command as one of the main container's. Init has given it that one's variables.
 func enterMain(main agentv1.ConfigContainer, args []string, dir string) error {
-	command, err := guest.MainCommand()
+	command, err := guest.Command("")
 	if err != nil {
 		return errors.New("the main container does not run")
 	}
