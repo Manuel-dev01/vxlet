@@ -23,8 +23,10 @@ phases() { machines | jq --arg phase "$1" '[.machines[] | select((.labels["vxlet
 
 all_off() { [ "$(phases hibernated)" = 2 ]; }
 
-# in_use: what the workers use of their memory, in MiB.
-in_use() { vx node list --json | jq '[(.members // .nodes)[] | .memoryInUse // .node.worker.memoryInUse // 0 | tonumber] | add / 1048576 | floor'; }
+# in_use: the memory of the processes that machines run in, in MiB. What virtax says of a worker is of its whole host,
+# with all else that runs there, so this needs a cluster on this host.
+in_use() { pgrep -x virtax-vmm | while read -r pid; do sudo -n cat "/proc/$pid/smaps_rollup" 2>/dev/null; done | awk '/^Pss:/ {kb += $2} END {printf "%d", kb / 1024}'; }
+here() { [ "$(in_use)" -gt 0 ]; }
 
 freed() { [ $(($1 - $(in_use))) -ge "$2" ]; }
 
@@ -111,14 +113,14 @@ YAML
   uids >"$WORK/uids"
   for pod in $(web); do k exec "$pod" -- cat /dev/shm/mark; done | sort >"$WORK/marks"
   local before=
-  if command -v vx >/dev/null; then before=$(in_use); fi
+  if here; then before=$(in_use); fi
   asleep
   same 0 "$(with Ready)" "how many sleeping pods are ready"
   same 0 "$(restarts)" "how often containers were restarted"
   if [ -n "$before" ]; then
     # Half is enough for a pass: other machines of the cluster use more or less memory meanwhile.
     eventually 60 freed "$before" "$BALLAST"
-    result "measured memory: $before MiB in use with 2 pods awake, $(in_use) MiB with both asleep"
+    result "measured memory: all machines use $before MiB with 2 pods awake, and $(in_use) MiB with both asleep"
   fi
 }
 
