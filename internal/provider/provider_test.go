@@ -569,6 +569,28 @@ func TestImageThatFails(t *testing.T) {
 	r.ready(pod)
 }
 
+// The disk of an image can be removed as unused just before a pod copies it. The pod then asks for the image again.
+func TestImageRemovedBeforeItIsCopied(t *testing.T) {
+	r := newRig(t)
+	var asked atomic.Int32
+	r.Image = func(ctx context.Context, _ *corev1.Pod, _ *corev1.Container) (*modelpb.Disk, error) {
+		if asked.Add(1) > 1 {
+			return r.image, nil
+		}
+		disk, err := r.api.Disk.Copy(ctx, &diskpb.CopyRequest{Disk: r.image.GetId()})
+		if err == nil {
+			_, err = r.api.Disk.Remove(ctx, &diskpb.RemoveRequest{Disk: disk.GetId()})
+		}
+		return disk, err
+	}
+	pod := podOf("web")
+	r.create(pod)
+	r.ready(pod)
+	if n := asked.Load(); n != 2 {
+		t.Errorf("it asked for the image %d times, want 2", n)
+	}
+}
+
 func TestNoRoom(t *testing.T) {
 	r := newRig(t)
 	r.cluster.FailNext("Machine.Create", fakecontrol.NoRoom("no worker has 1 GiB"), 2)

@@ -92,6 +92,9 @@ type Config struct {
 	// nil, the controller makes one of its own.
 	Metrics *metrics.Metrics
 
+	// UnusedImages is how long the disk of an image stays that nothing uses. It stays for ever when 0.
+	UnusedImages time.Duration
+
 	// CSISocket is where the CSI driver listens for its sidecars. There is none when it is empty: of the nodes of
 	// a cluster only one serves it.
 	CSISocket string
@@ -145,7 +148,10 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	disks := images.New(images.Config{Virtax: cfg.Virtax, Cluster: cfg.Cluster, Log: cfg.Log})
+	disks := images.New(images.Config{
+		Virtax: cfg.Virtax, Cluster: cfg.Cluster, Log: cfg.Log,
+		Unused: cfg.UnusedImages, Architecture: cfg.Architecture, Pods: pods.Lister(), Metrics: cfg.Metrics,
+	})
 	forks := forkscale.New(ctx, forkscale.Config{
 		Virtax: cfg.Virtax, Cluster: cfg.Cluster, Node: name, Pods: pods.Lister(), ReplicaSets: all.Apps().V1().ReplicaSets().Lister(),
 		Events: events, Changed: func(rs types.UID) { p.ForksChanged(rs) }, Metrics: cfg.Metrics, Log: cfg.Log.With("part", "ready-points"),
@@ -253,6 +259,7 @@ func Run(ctx context.Context, cfg Config) error {
 	start("the Services", services.Run)
 	start("the pods", p.Run)
 	start("the ready-points", forks.Run)
+	start("the image disks", disks.Run)
 	start("the status", report.NewWriter(cfg.Kube, name, tell(cfg, pods.Lister(), p, forks), cfg.Log.With("part", "status")).Run)
 	if cfg.CSISocket != "" {
 		driver := csi.New(csi.Config{Virtax: cfg.Virtax, Cluster: cfg.Cluster, Version: cfg.Version, Log: cfg.Log.With("part", "csi")})

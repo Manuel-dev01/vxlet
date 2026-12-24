@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 )
@@ -84,6 +85,19 @@ func TestReadUpDebugListen(t *testing.T) {
 		cfg, _, err := readUp([]string{"--debug-listen=" + at}, io.Discard)
 		if (err == nil) != good || good && cfg.Debug != at {
 			t.Errorf("--debug-listen=%s: %q, %v", at, cfg.Debug, err)
+		}
+	}
+}
+
+func TestReadUpUnusedImages(t *testing.T) {
+	for given, want := range map[string]time.Duration{"": time.Hour, "--unused-images=0": 0, "--unused-images=20m": 20 * time.Minute, "--unused-images=-1h": -1, "--unused-images=soon": -1} {
+		var args []string
+		if given != "" {
+			args = append(args, given)
+		}
+		cfg, _, err := readUp(args, io.Discard)
+		if (err == nil) != (want >= 0) || err == nil && cfg.UnusedImages != want {
+			t.Errorf("%q: %v, %v", given, cfg.UnusedImages, err)
 		}
 	}
 }
