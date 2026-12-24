@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"syscall"
+	"time"
 
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -59,6 +60,7 @@ func readUp(args []string, stderr io.Writer) (cfg controller.Config, kubeconfig 
 	flags.StringVar(&cfg.Dir, "dir", "", "the `directory` for the node's certificate (~/.local/state/vxlet/<cluster>)")
 	flags.StringVar(&cfg.CSISocket, "csi-socket", "", "the `file` where the CSI driver listens, for PersistentVolumeClaims (none when empty)")
 	flags.StringVar(&cfg.Debug, "debug-listen", "127.0.0.1:9464", "where to serve /metrics for Prometheus and the timeline of the pods' starts, on this host alone (nowhere when empty)")
+	flags.DurationVar(&cfg.UnusedImages, "unused-images", time.Hour, "how long to keep the disk of an image that no pod and no ready-point needs: a `time` such as 1h or 30m (for ever when 0)")
 	flags.StringVar(&cfg.WakeListen, "wake-listen", "127.0.0.1:10251", "where to take connections to pods that sleep: the relay's wake_target (no pod sleeps when empty)")
 	wake := flags.String("wake-ports", "20000-20511", "the `ports` that the relay takes them on: its wake_ports")
 	debug := flags.Bool("debug", false, "log every step")
@@ -86,6 +88,9 @@ func readUp(args []string, stderr io.Writer) (cfg controller.Config, kubeconfig 
 	cfg.Port = int32(*port)
 	if _, _, err := net.SplitHostPort(cfg.Listen); err != nil {
 		return bad("--listen: %v", err)
+	}
+	if cfg.UnusedImages < 0 {
+		return bad("--unused-images %s is less than nothing", cfg.UnusedImages)
 	}
 	if cfg.WakeListen != "" {
 		// What comes there is believed when it says who it is.

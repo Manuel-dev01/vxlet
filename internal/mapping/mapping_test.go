@@ -190,6 +190,9 @@ func TestResources(t *testing.T) {
 		{"the pod's own limit", list("1", "300Mi"), nil, &corev1.ResourceRequirements{Limits: list("4", "1Gi")}, nil, 4, 1024 * mib, 4, 1024 * mib},
 		{"resize policy leaves room", nil, list("2", "512Mi"), nil, []corev1.ContainerResizePolicy{
 			{ResourceName: corev1.ResourceMemory, RestartPolicy: corev1.NotRequired}}, 2, 512 * mib, 2, 1024 * mib},
+		{"room in whole steps", nil, list("2", "300Mi"), nil, []corev1.ContainerResizePolicy{
+			{ResourceName: corev1.ResourceCPU, RestartPolicy: corev1.NotRequired}, {ResourceName: corev1.ResourceMemory, RestartPolicy: corev1.NotRequired}},
+			2, 300 * mib, 4, (300 + 3*128) * mib},
 		{"a limit larger than any worker", list("100m", "2Gi"), list("32", "32Gi"), nil, nil, 4, 2048 * mib, 4, 2048 * mib},
 		{"the same with the request that Kubernetes adds", list("32", "32Gi"), list("32", "32Gi"), nil, nil, 4, 1024 * mib, 4, 1024 * mib},
 		{"a request larger than any worker", list("8", "16Gi"), nil, nil, nil, 8, 16384 * mib, 8, 16384 * mib},

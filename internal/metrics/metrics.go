@@ -60,6 +60,7 @@ const (
 	KindPod   = "pod"   // all that was left of a pod: its machine, disk, store and point
 	KindPoint = "point" // the ready-point of a ReplicaSet
 	KindStore = "store" // of a Secret or ConfigMap
+	KindImage = "image" // the disk of an image that nothing has used for a while
 )
 
 // pointStates and podPhases are told of also when there is none, so that a graph has a zero and not a gap.
@@ -130,7 +131,7 @@ func New(version string) *Metrics {
 	for _, outcome := range []ForkOutcome{ForkOK, ForkFailed, ForkNoPoint, ForkUnavailable} {
 		m.forks.WithLabelValues(string(outcome))
 	}
-	for _, kind := range []string{KindPod, KindPoint, KindStore} {
+	for _, kind := range []string{KindPod, KindPoint, KindStore, KindImage} {
 		m.removed.WithLabelValues(kind)
 	}
 	return m

@@ -39,7 +39,8 @@ const timestampFormat = "2006-01-02T15:04:05.000000000Z07:00"
 // ErrAttach is what Attach answers.
 var ErrAttach = errors.New("attach is not supported by vxlet; use exec")
 
-var errPrevious = errdefs.InvalidInput("vxlet keeps no logs of a container's previous run")
+// errPrevious is for who asks for the previous run of a container without saying when that was: see LogsOf.
+var errPrevious = errdefs.InvalidInput("the log of the container's previous run was not kept")
 
 // errSending says that a message could not be sent. Recv gives the reason.
 var errSending = errors.New("the stream has ended")

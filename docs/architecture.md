@@ -84,6 +84,10 @@ The status is written as a patch of the pod's `status` that also tests the pod's
 
 **When the command ends**, the shim records its exit code and starts it again as the restart policy says, with the kubelet's waits. The machine stays. If the command is not to run again, the shim holds the machine until vxlet has read the result. The log of a pod that has ended is kept on the host, at most 10 MiB, until the pod is deleted ([logs.go](../internal/provider/logs.go)), since virtax has none for a stopped machine.
 
+virtax has one log for the machine, and not one for each run of the command. `kubectl logs --previous` cuts the last run out of it by the times that the agent tells ([previous.go](../internal/provider/previous.go)). When the machine itself was stopped and started again, as after a failed liveness probe, the log of the run before was kept on the host. A run whose lines virtax no longer has gives a shorter log or an empty one. A machine that something other than vxlet stopped leaves no log, and the command then says so.
+
+**When the pod's resources change**, vxlet works out the size of the machine anew and has virtax grow it ([resize.go](../internal/provider/resize.go)). The condition `PodResizeInProgress` stays until the agent says that the guest has the memory. The agent does not say how many CPUs the guest sees, so for those virtax's answer has to do. The status of the containers has the resources that they were given last, and a controller that starts anew goes on from there. A replica that was resized is no longer a source for the ready-point of its ReplicaSet.
+
 **When the pod is deleted**, vxlet runs `preStop`, stops the machine with the pod's grace period, forces it when that is over, and removes the machine, its root disk and its secret store. The pod stays in the Kubernetes API until the machine is gone. So a StatefulSet's next pod cannot start on a disk that the last one still writes to.
 
 ## Networking
@@ -199,7 +203,8 @@ vxlet keeps no database. What belongs to it in virtax carries labels ([state.go]
 - Every step can be done twice. Before a machine is made, vxlet looks for one with the pod's UID. When there are two, because an answer was lost, one is removed.
 - A fork whose identity was not finished is known by the pod's status, which names no machine yet, and is taken up again.
 - Machines, disks, stores and points of pods that no longer exist are removed at the start and every 5 minutes. For points there is a wait of 2 minutes after the start.
-- `vxlet gc --dry-run` lists what would be removed, and changes nothing.
+- The disk of an image is removed when nothing has needed it for an hour ([clean.go](../internal/images/clean.go)): no pod of the node, no root disk and no ready-point. `--unused-images` changes the time. A controller that starts anew counts from its first look. A pod that finds the disk gone fetches the image again.
+- `vxlet gc --dry-run` lists what would be removed, and changes nothing. It does not list the disks of images, as it does not know when they were last needed.
 
 **Crash points.** The controller can be told to kill itself at 13 named places, each right after or before a call that changes something ([chaos.go](../internal/chaos/chaos.go)). The crash suite does that at every one of them, starts a new controller, and checks that the result is as if nothing had happened. See [testing.md](testing.md#crashes).
 
@@ -211,6 +216,5 @@ While the controller is away, pods run on, restarts included, and Services keep 
 - The agent and the controller have to be the same version.
 - An on-fork command can run twice when the controller is killed at the wrong moment.
 - A Secret that is deleted and made again under the same name does not reach the files of pods that already run.
-- Disks made from images are never cleaned up.
 - Only one controller may run. There is no leader election.
 - vxlet has no metrics endpoint of its own; the times of each pod's start are at `127.0.0.1:9464/debug/timeline`.

@@ -104,8 +104,10 @@ type rig struct {
 	stopNow    context.CancelFunc
 	// hangs has every agent answer nothing, and probeHangs only no probe.
 	hangs, probeHangs atomic.Bool
-	agents            sync.Map // inGuest by machine
-	logs              string
+	// guestMemory is what every guest says it has, when that is not 0.
+	guestMemory atomic.Uint64
+	agents      sync.Map // inGuest by machine
+	logs        string
 	// script is what the agents say of the containers of a pod with several.
 	script *script
 	// reidentify answers in the place of the agents, when it is set and gives something.
@@ -576,6 +578,28 @@ func TestImageThatFails(t *testing.T) {
 	r.until("it waits", func() bool { return waits(r.status(pod)) == "ImagePullBackOff" })
 	fetched.Store(true)
 	r.ready(pod)
+}
+
+// The disk of an image can be removed as unused just before a pod copies it. The pod then asks for the image again.
+func TestImageRemovedBeforeItIsCopied(t *testing.T) {
+	r := newRig(t)
+	var asked atomic.Int32
+	r.Image = func(ctx context.Context, _ *corev1.Pod, _ *corev1.Container) (*modelpb.Disk, error) {
+		if asked.Add(1) > 1 {
+			return r.image, nil
+		}
+		disk, err := r.api.Disk.Copy(ctx, &diskpb.CopyRequest{Disk: r.image.GetId()})
+		if err == nil {
+			_, err = r.api.Disk.Remove(ctx, &diskpb.RemoveRequest{Disk: disk.GetId()})
+		}
+		return disk, err
+	}
+	pod := podOf("web")
+	r.create(pod)
+	r.ready(pod)
+	if n := asked.Load(); n != 2 {
+		t.Errorf("it asked for the image %d times, want 2", n)
+	}
 }
 
 func TestNoRoom(t *testing.T) {

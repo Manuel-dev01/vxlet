@@ -144,7 +144,8 @@ These parts of a pod are not applied. The pod runs, and vxlet's log says so:
 
 These do not work:
 
-- `kubectl attach`, and `kubectl logs --previous`;
+- `kubectl attach`;
+- making a running pod smaller, or more than twice as large as it started. Growing it works, without a restart; the pod's status says why a change was not made;
 - reaching a Service from outside the cluster: node ports, external IPs and load balancers. `kubectl port-forward` works;
 - `internalTrafficPolicy: Local` on a Service, and Services over SCTP or IPv6;
 - NetworkPolicies, which are not enforced;

@@ -80,6 +80,8 @@ kubectl apply -f deploy/metrics-server.yaml   # kubectl top works some 30 s late
 
 `journalctl -u vxlet -f` shows its log. For a new build: `make build`, install it again, `sudo systemctl restart vxlet`. The pods go on meanwhile.
 
+vxlet makes one virtax disk of each image. It removes such a disk when no pod and no ready-point has needed the image for an hour. `--unused-images 24h` keeps them longer, and `0` keeps them for ever. After a restart of vxlet the hour begins anew.
+
 For PersistentVolumeClaims and snapshots, go on with [csi/README.md](csi/README.md).
 
 To have a Deployment scale by fork, put the annotation `vxlet.dev/scale: fork` on its pod template (`spec.template.metadata.annotations`). The first replica starts from the image, and the others from its memory. `kubectl describe pod` says which pod a replica was forked from, and the ReplicaSet's events say why when its pods cannot be forked.
@@ -122,7 +124,7 @@ curl -s http://127.0.0.1:9464/metrics | grep ^vxlet_
 | `vxlet_agent_call_errors_total` | counter | `rpc` | Calls of the agent in a pod's machine that failed, such as `Status` or `ApplyServices`. Some are usual: a machine that starts is asked before its agent is there. Those that vxlet cancelled are not in it |
 | `vxlet_service_table_version` | gauge | | The version of the newest table of Services. It is the time that the table was made, in milliseconds since 1970 |
 | `vxlet_service_table_push_seconds` | histogram | | How long it took to give one pod that table |
-| `vxlet_gc_removed_total` | counter | `kind` | What was removed because it belonged to nothing any more: `pod` (all that was left of a pod that Kubernetes no longer has), `store` (of a Secret or ConfigMap that is gone) or `point` (a ready-point of no more use). What goes with a pod that is deleted in the usual way is not in it |
+| `vxlet_gc_removed_total` | counter | `kind` | What was removed because it belonged to nothing any more: `pod` (all that was left of a pod that Kubernetes no longer has), `store` (of a Secret or ConfigMap that is gone), `point` (a ready-point of no more use) or `image` (the disk of an image that nothing has needed for an hour, or for as long as `--unused-images` says). What goes with a pod that is deleted in the usual way is not in it |
 | `vxlet_build_info` | gauge | `version` | Always 1, with the version of vxlet that runs |
 
 No label has the name of a pod, an object or an image, or the text of an error. The kubelet API is another listener and does not have these metrics; the CPU and memory of the pods are there, for metrics-server.

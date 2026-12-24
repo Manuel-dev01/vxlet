@@ -136,7 +136,7 @@ func (g inGuest) probesNap(ctx context.Context, r *agentv1.ProbeRequest) *agentv
 func (g inGuest) Stats(ctx context.Context, r *agentv1.StatsRequest) (*agentv1.PodStats, error) {
 	n := g.r.nap.Load()
 	if n == nil {
-		return g.Machine.Stats(ctx, r)
+		return g.sized(ctx, r) // resize_test.go
 	}
 	open := uint32(0)
 	if n.visitors.Load() {

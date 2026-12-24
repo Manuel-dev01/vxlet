@@ -21,7 +21,9 @@ import (
 	"golang.org/x/sync/singleflight"
 	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
+	corev1listers "k8s.io/client-go/listers/core/v1"
 
+	"github.com/Manuel-dev01/vxlet/internal/metrics"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	diskpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/disk"
@@ -59,6 +61,13 @@ type Config struct {
 	// Transport reaches the registries. go-containerregistry's default when nil.
 	Transport http.RoundTripper
 	Log       *slog.Logger
+
+	// The rest is for Run, which removes the disks of one node's architecture that nothing has used for as long as
+	// Unused says, and none when that is 0. Pods are those of the node. Metrics may be nil.
+	Unused       time.Duration
+	Architecture modelpb.Architecture
+	Pods         corev1listers.PodLister
+	Metrics      *metrics.Metrics
 }
 
 // Cache finds and makes image disks. It is safe for use by several goroutines.
@@ -72,12 +81,19 @@ type Cache struct {
 	pause       time.Duration // between looks for a disk that may have been made
 	makeTimeout time.Duration
 
+	unused       time.Duration
+	architecture modelpb.Architecture
+	pods         corev1listers.PodLister
+	metrics      *metrics.Metrics
+	removing     sync.RWMutex // held while a disk that nobody uses goes, and for reading while one is looked for
+
 	flights   singleflight.Group
 	platforms sync.Map // index and architecture → digest; true for ever, and small
 
 	mu    sync.Mutex
 	known map[question]source
 	waits map[question]*wait
+	used  map[string]time.Time // by disk: when it was last seen to be used, or first seen
 }
 
 // wait is the backoff of a question that failed.
@@ -96,7 +112,8 @@ func New(cfg Config) *Cache {
 	return &Cache{
 		virtax: cfg.Virtax, cluster: cfg.Cluster, transport: cfg.Transport, log: log,
 		now: time.Now, pause: time.Second, makeTimeout: defaultMakeTimeout,
-		known: map[question]source{}, waits: map[question]*wait{},
+		unused: cfg.Unused, architecture: cfg.Architecture, pods: cfg.Pods, metrics: cfg.Metrics,
+		known: map[question]source{}, waits: map[question]*wait{}, used: map[string]time.Time{},
 	}
 }
 
@@ -171,7 +188,7 @@ func (c *Cache) present(
 		return nil, err
 	}
 	if err == nil {
-		disks, err := c.look(ctx, from.digest, r.Architecture)
+		disks, err := c.find(ctx, from.digest, r.Architecture)
 		if err != nil {
 			return nil, err
 		}
@@ -187,7 +204,7 @@ func (c *Cache) present(
 
 // disk finds or makes the disk of a manifest, and waits until it is ready.
 func (c *Cache) disk(ctx context.Context, from source, architecture modelpb.Architecture) (*modelpb.Disk, error) {
-	disks, err := c.look(ctx, from.digest, architecture)
+	disks, err := c.find(ctx, from.digest, architecture)
 	if err != nil {
 		return nil, err
 	}
@@ -210,6 +227,7 @@ func (c *Cache) disk(ctx context.Context, from source, architecture modelpb.Arch
 	if err != nil {
 		return nil, fmt.Errorf("wait for the disk of %s@%s: %w", from.repository, from.digest, err)
 	}
+	c.touch(ready)                 // to be made can have taken long
 	for _, d := range usable[1:] { // two controllers made one each; everybody uses the oldest
 		c.remove(ctx, d)
 	}
