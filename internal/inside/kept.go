@@ -21,6 +21,9 @@ import (
 // maxKept is the most that is kept of a log, by its file's size. The kubelet's limit is the same.
 const maxKept = 10 << 20
 
+// LogDraft begins the name of a log's file while KeepLog writes it.
+const LogDraft = ".log-"
+
 // KeepLog writes what the container's command wrote to a file, since the cluster gives no log of a machine that is
 // stopped. When there is more than fits, the newest lines are kept.
 func (s *Streams) KeepLog(ctx context.Context, machine, path string) error {
@@ -52,7 +55,7 @@ func (s *Streams) KeepLog(ctx context.Context, machine, path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(filepath.Dir(path), ".log-*") // mode 600: a log can hold a secret
+	file, err := os.CreateTemp(filepath.Dir(path), LogDraft+"*") // mode 600: a log can hold a secret
 	if err != nil {
 		return err
 	}

@@ -201,19 +201,27 @@ func (s *Server) makeEmptyDir(dir agentv1.ConfigEmptyDir, backing string) error 
 	if err := os.MkdirAll(at, 0o777); err != nil {
 		return err
 	}
-	if s.system.Mounted(at) {
-		return nil
+	over, err := s.initMounted(dir.Path)
+	if err != nil || s.system.Mounted(at) && !over {
+		return err
+	}
+	mount := func(backing string) error {
+		err := s.system.MountEmpty(at, backing, dir.SizeBytes)
+		if err == nil && over {
+			err = put(s.path(overFile(dir.Path)), []byte(s.system.BootID()), 0o644)
+		}
+		return err
 	}
 	if dir.Memory {
-		return s.system.MountEmpty(at, "", dir.SizeBytes)
+		return mount("")
 	}
 	if _, err := os.Stat(backing + ".plain"); err == nil {
 		return nil // it was empty when the pod began, so what is in it is the pod's
 	}
 	// What the image has at this path must not show in the volume, so an empty directory goes over it. A
 	// path with nothing in it is used as it is: the main command may be in it already.
-	_, err := os.Stat(backing)
-	made := err == nil
+	_, err = os.Stat(backing)
+	made := err == nil || over
 	if has, err := os.ReadDir(at); err == nil && len(has) == 0 && !made {
 		if err := os.Chmod(at, 0o777); err != nil {
 			return err
@@ -223,5 +231,21 @@ func (s *Server) makeEmptyDir(dir agentv1.ConfigEmptyDir, backing string) error 
 	if err := errors.Join(os.MkdirAll(backing, 0o777), os.Chmod(backing, 0o777)); err != nil {
 		return err
 	}
-	return s.system.MountEmpty(at, backing, dir.SizeBytes)
+	return mount(backing)
+}
+
+// overFile says that a volume is mounted over init's own mount at a path.
+func overFile(path string) string {
+	return RunDir + "/over" + strings.ReplaceAll(filepath.ToSlash(filepath.Clean(path)), "/", "-")
+}
+
+// initMounted says whether there is a mount of init's at a path, and none of the agent's on top of it. Init mounts
+// memory at /tmp and /dev/shm, without the volume's size and, for a volume on the disk, not where it belongs. The one
+// at /run stays: it is in memory and empty as well, and init and the agent have their own files there.
+func (s *Server) initMounted(path string) (bool, error) {
+	switch filepath.ToSlash(filepath.Clean(path)) {
+	case "/tmp", "/dev/shm":
+		return s.system.Mounted(s.path(path)) && !marked(s.root, overFile(path), s.system.BootID()), nil
+	}
+	return false, nil
 }

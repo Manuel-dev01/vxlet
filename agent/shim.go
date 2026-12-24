@@ -61,16 +61,19 @@ func shim(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: agent exec [--hold=ended|succeeded] [--message=FILE] [--cwd=DIR] -- COMMAND ARGS...")
 		return 2
 	}
+	signals := make(chan os.Signal, 16)
+	signal.Notify(signals)
 	boot := guest.Linux{}.BootID()
-	awaitPod(boot)
+	if by := awaitPod(boot, signals); by != 0 {
+		return 128 + by
+	}
 	runs := guest.ReadRuns(root, boot)
-	time.Sleep(runs.Wait(time.Now())) // a signal ends it, since none is caught yet
+	if by := rest(runs.Wait(time.Now()), signals); by != 0 {
+		return 128 + by
+	}
 
 	// The kernel ends the child with the thread that started it (Pdeathsig), so that thread has to stay.
 	runtime.LockOSThread()
-	signals := make(chan os.Signal, 16)
-	signal.Notify(signals)
-
 	if messages != "" {
 		_ = os.Truncate(messages, 0) // that of the run before
 	}
@@ -120,7 +123,7 @@ func shim(args []string) int {
 		case <-late:
 			return int(code)
 		case got := <-signals:
-			if passes(got) {
+			if stops(got) {
 				return int(code)
 			}
 		}
@@ -143,16 +146,67 @@ func lastWord(path string) string {
 }
 
 // awaitPod waits until the pod has its DNS, its Services and its volumes. Only volumes are waited for without end.
-func awaitPod(boot string) {
+// It gives the number of the signal that ended the wait, if one did.
+func awaitPod(boot string, signals <-chan os.Signal) (by int) {
 	ready := false
 	for first := true; !ready && (first || guest.Held(root, boot)); first = false {
 		ctx, cancel := context.WithTimeout(context.Background(), shimWait)
-		ready = guest.WaitReady(ctx, root, boot)
+		over := make(chan bool, 1)
+		go func() { over <- guest.WaitReady(ctx, root, boot) }()
+		for waits := true; waits; {
+			select {
+			case ready = <-over:
+				waits = false
+			case got := <-signals:
+				if stops(got) {
+					cancel()
+					return number(got)
+				}
+			}
+		}
 		cancel()
 	}
 	if !ready {
 		fmt.Fprintf(os.Stderr, "vxlet-agent: the pod's DNS and Services were not there after %v; starting anyway\n", shimWait)
 	}
+	return 0
+}
+
+// rest waits before the command is started again. It gives the number of the signal that ended the wait, if one did.
+func rest(wait time.Duration, signals <-chan os.Signal) (by int) {
+	if wait <= 0 {
+		return 0
+	}
+	over := time.NewTimer(wait)
+	defer over.Stop()
+	for {
+		select {
+		case <-over.C:
+			return 0
+		case got := <-signals:
+			if stops(got) {
+				return number(got)
+			}
+		}
+	}
+}
+
+// stops says whether a signal ends a wait. Any that is for the command does, since an image can choose what stops it:
+// Apache's has WINCH. On a terminal that one only says that the window has another size.
+func stops(got os.Signal) bool {
+	return passes(got) && (got != unix.SIGWINCH || !onTerminal())
+}
+
+func number(got os.Signal) int {
+	if of, ok := got.(syscall.Signal); ok {
+		return int(of)
+	}
+	return 0
+}
+
+func onTerminal() bool {
+	_, err := unix.IoctlGetTermios(0, unix.TCGETS)
+	return err == nil
 }
 
 func start(args []string, dir string) (*exec.Cmd, error) {
@@ -167,7 +221,9 @@ func start(args []string, dir string) (*exec.Cmd, error) {
 	}
 	command := &exec.Cmd{
 		Path: path, Args: args, Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
-		SysProcAttr: &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL},
+		// In a group of its own, a script's `kill 0` does not reach the shim. On a terminal only the group in front may
+		// read, so there it stays in the shim's.
+		SysProcAttr: &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL, Setpgid: !onTerminal()},
 	}
 	return command, command.Start()
 }

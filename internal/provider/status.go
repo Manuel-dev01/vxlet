@@ -162,25 +162,42 @@ func podStatus(pod *corev1.Pod, hostIP string, now metav1.Time, seen sight) core
 
 	ran := before.State.Running != nil
 	end := seen.ended()
-	rests := false // the command has ended, and init starts it again
-	if last := seen.runs.now(); last != nil && !seen.gone && seen.machine.GetPhase() != modelpb.Phase_PHASE_STOPPED {
-		switch runs := seen.runs.reckon(&container, before, *status.StartTime, seen.forked); {
+	rests := false // the command has ended, and is started again after a wait
+	up := seen.machine != nil && !seen.gone && seen.machine.GetPhase() != modelpb.Phase_PHASE_STOPPED
+	if last := seen.runs.now(); last != nil {
+		switch runs := up && seen.runs.reckon(&container, before, *status.StartTime, seen.forked); {
 		case runs:
+		case !up: // these are from before it was stopped
+			if end != nil && last.EndedUnixMs != 0 {
+				end = terminated(last, container.ContainerID)
+				if seen.why != "" {
+					end.Message = seen.why
+				}
+			}
 		case seen.runs.held:
 			end = terminated(last, container.ContainerID)
 		default:
 			rests = true
 			container.LastTerminationState.Terminated = terminated(last, container.ContainerID)
 		}
+	} else if waiting := before.State.Waiting; up && waiting != nil && waiting.Reason == reasonCrashLoop {
+		rests = true // as far as is known: nothing says that it was started again
 	}
 	running := container.State.Running
 	container.State.Running = nil
+	// timed fills in what only the time of the look tells.
+	timed := func(end *corev1.ContainerStateTerminated) {
+		if !end.FinishedAt.IsZero() {
+			return
+		}
+		end.StartedAt, end.FinishedAt = *status.StartTime, now
+		if ran {
+			end.StartedAt = before.State.Running.StartedAt
+		}
+	}
 	if end != nil && seen.again {
 		if ran || container.LastTerminationState.Terminated == nil { // or else it was told already
-			end.StartedAt, end.FinishedAt = *status.StartTime, now
-			if ran {
-				end.StartedAt = before.State.Running.StartedAt
-			}
+			timed(end)
 			container.LastTerminationState.Terminated = end
 		}
 		end = nil
@@ -190,10 +207,8 @@ func podStatus(pod *corev1.Pod, hostIP string, now metav1.Time, seen sight) core
 		if done := before.State.Terminated; done != nil {
 			end = done // it was told already
 		} else {
-			end.StartedAt, end.FinishedAt = *status.StartTime, now
-			if ran {
-				end.StartedAt = before.State.Running.StartedAt
-			}
+			timed(end)
+			container.RestartCount += seen.restarts
 		}
 		container.State.Terminated, container.Started = end, new(bool)
 		status.Phase = corev1.PodFailed
@@ -203,16 +218,17 @@ func podStatus(pod *corev1.Pod, hostIP string, now metav1.Time, seen sight) core
 			status.Reason, status.Message = end.Reason, end.Message
 		}
 	case rests:
+		container.RestartCount += seen.restarts
 		container.State.Waiting = &corev1.ContainerStateWaiting{Reason: reasonCrashLoop, Message: "the command has ended, and is started again after a wait"}
 		container.Started = new(bool)
 		status.Phase = corev1.PodRunning
-	case seen.machine != nil && seen.machine.GetPhase() != modelpb.Phase_PHASE_STOPPED:
+	case up:
 		container.RestartCount += seen.restarts
 		if !ran && before.LastTerminationState.Terminated != nil && container.RestartCount == before.RestartCount {
 			container.RestartCount++ // the machine was started again
 		}
 		switch {
-		case running != nil && seen.restarts == 0:
+		case running != nil:
 		case ran && seen.restarts == 0:
 			running = before.State.Running
 		default:

@@ -17,6 +17,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// openCarefully has an open neither follow a link nor wait for the other end of a pipe.
+const openCarefully = unix.O_NOFOLLOW | unix.O_NONBLOCK
+
 // Linux is the System of a real machine.
 type Linux struct {
 	// Nft is the command that runs nft, without its arguments: see FindNft.

@@ -114,10 +114,14 @@ type worker struct {
 	prober    *inside.Prober
 	endProber func()
 
-	logged bool // the log was kept, or could not be
-	halt   halt
-	kill   *kill // set while the container is stopped to be started again
-	down   bool  // the machine was seen stopped, and not since to be on its way up
+	runsAnew bool      // this controller saw the container run, and dropped the log of a run before
+	logged   bool      // the log was kept
+	logTries time.Time // when it was first tried to keep it
+	farewell runs      // what the agent said last of a container that is being stopped
+	silent   bool      // the agent did not answer while the container was being stopped
+	halt     halt
+	kill     *kill // set while the container is stopped to be started again
+	down     bool  // the machine was seen stopped, and not since to be on its way up
 	// ended is when it ended, while it waits to be started again.
 	ended     time.Time
 	crashes   crashes
@@ -427,11 +431,14 @@ func expired(pod *corev1.Pod) bool {
 func (w *worker) expire(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed) (time.Duration, error) {
 	stopped := modelpb.Phase_PHASE_STOPPED
 	if machine != nil && (machine.GetPhase() != stopped || machine.GetWanted() != stopped) {
-		w.keepLog(ctx, machine) // without what it writes while it stops
+		if w.halt.since.IsZero() {
+			w.keepLog(ctx, machine, killLogTime) // without what it writes while it stops
+		}
+		w.lastWords(ctx, machine)
 		return w.stop(ctx, pod, machine, graceOf(pod.Spec.TerminationGracePeriodSeconds))
 	}
 	w.stopProber()
-	w.tell(sight{machine: machine, gone: machine == nil && (w.last != nil || hadMachine(pod)), expired: true, why: expiredMessage})
+	w.tell(sight{machine: machine, gone: machine == nil && (w.last != nil || hadMachine(pod)), expired: true, why: expiredMessage, runs: w.farewell})
 	return idle, nil
 }
 
@@ -853,10 +860,15 @@ func (w *worker) watch(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 		var after time.Duration
 		var err error
 		if w.kill != nil {
+			w.lastWords(ctx, machine)
 			after, err = w.stop(ctx, pod, machine, w.kill.grace)
 			w.serves(&seen)
 		} else {
 			w.begun()
+			if !w.runsAnew && pod.Spec.RestartPolicy != corev1.RestartPolicyNever {
+				w.runsAnew = true
+				w.logAnew() // an earlier controller may have kept one before the container was started again
+			}
 			after, err = w.serve(ctx, pod, machine, &seen)
 		}
 		if seen.ready && w.times.Ready.IsZero() {
@@ -881,6 +893,7 @@ func (w *worker) watch(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 		if w.kill != nil {
 			seen.why = w.kill.why
 		}
+		seen.runs = w.farewell
 		if machine.GetWanted() != modelpb.Phase_PHASE_STOPPED {
 			break // it starts
 		}
@@ -903,6 +916,8 @@ func (w *worker) watch(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 // startedAgain forgets what the machine was stopped for.
 func (w *worker) startedAgain(machine *clusterpb.Placed) {
 	w.down, w.ended, w.halt, w.kill = false, time.Time{}, halt{}, nil
+	w.farewell, w.silent = runs{}, false
+	w.logAnew()
 	if w.p.Forks != nil {
 		w.p.Forks.Stays(machine.GetId())
 	}
@@ -1015,10 +1030,14 @@ func (w *worker) look(pod *corev1.Pod, status *agentv1.PodStatus, seen *sight) {
 	seen.runs = runsOf(status)
 	last := seen.runs.now()
 	booted := w.boot != "" && w.boot != status.GetBootId()
+	if last == nil && w.runAt != 0 && !booted {
+		return // the pod removed what is known of it, and that says nothing of the command
+	}
 	again := w.runAt != 0 && last.GetStartedUnixMs() != w.runAt
 	if w.boot == "" && last != nil && len(pod.Status.ContainerStatuses) > 0 { // with no controller there
-		running := pod.Status.ContainerStatuses[0].State.Running
-		again = running != nil && seen.runs.since(running.StartedAt) > 0
+		before := pod.Status.ContainerStatuses[0]
+		booted = !seen.forked && seen.runs.rebooted(before)
+		again = before.State.Running != nil && seen.runs.since(before.State.Running.StartedAt, before.RestartCount) > 0
 	}
 	if booted && len(pod.Status.ContainerStatuses) > 0 && pod.Status.ContainerStatuses[0].State.Running != nil {
 		seen.restarts = 1
@@ -1077,6 +1096,7 @@ func (w *worker) clear(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 				w.serves(&seen)
 				w.tell(seen)
 			}
+			w.lastWords(ctx, machine)
 			return w.stop(ctx, pod, machine, grace)
 		}
 		w.stopProber()
@@ -1099,6 +1119,6 @@ func (w *worker) clear(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 	}
 	w.p.dropLog(w.uid)
 	// Last, since the pod's name can be given out again after it.
-	w.tell(sight{machine: w.last, gone: true, removing: true})
+	w.tell(sight{machine: w.last, gone: true, removing: true, runs: w.farewell})
 	return 0, errDone
 }

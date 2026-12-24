@@ -416,7 +416,10 @@ func TestForkCalls(t *testing.T) {
 	r.scale(pods...)
 	took := time.Since(began)
 	count := map[string]int{}
-	calls := r.cluster.Calls()[before:]
+	// AwaitRun is left out: it lasts as long as the pod, and nothing waits for it.
+	calls := slices.DeleteFunc(slices.Clone(r.cluster.Calls()[before:]), func(call fakecontrol.Call) bool {
+		return call.Method == "Inside.Call" && strings.HasSuffix(fmt.Sprint(callOf(call.Request)), "/AwaitRun")
+	})
 	for _, call := range calls {
 		name := call.Method
 		if name == "Inside.Call" {

@@ -213,6 +213,8 @@ func (w *worker) killed(ctx context.Context, pod *corev1.Pod, machine *clusterpb
 	if grace == nil {
 		grace = pod.Spec.TerminationGracePeriodSeconds
 	}
+	w.keepLog(ctx, machine, killLogTime) // without what it writes while it stops
+	w.lastWords(ctx, machine)
 	w.kill = &kill{why: why, grace: graceOf(grace)}
 	return w.stop(ctx, pod, machine, w.kill.grace)
 }

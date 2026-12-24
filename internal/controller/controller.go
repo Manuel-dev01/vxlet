@@ -358,7 +358,7 @@ func kubelet(p *provider.Provider, usage *stats.Source, pods corev1listers.PodLi
 		GetStatsSummary:       usage.GetStatsSummary, GetMetricsResource: usage.GetMetricsResource,
 		// virtual-kubelet v1.14.1 takes one for the other in a port-forward, so they are the same.
 		StreamIdleTimeout: streamTime, StreamCreationTimeout: streamTime,
-	}, false)
+	}, true) // with /runningpods
 }
 
 // running is the pods that have something to say of what they use.

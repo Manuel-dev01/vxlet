@@ -158,3 +158,57 @@ func TestShimWaitsBeforeTheCommandStartsAgain(t *testing.T) {
 		t.Errorf("it started after %v", took)
 	}
 }
+
+// A script that ends its group with `kill 0` must not have the shim let go of the machine.
+func TestShimIsNotInTheCommandsGroup(t *testing.T) {
+	runs := inPod(t)
+	ended := make(chan int, 1)
+	go func() {
+		ended <- shim([]string{"--hold=ended", "--", "sh", "-c", "trap 'exit 3' TERM; kill 0; sleep 5"})
+	}()
+	for end := time.Now().Add(10 * time.Second); !runs().Held; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("not held: %+v", runs())
+		}
+	}
+	select {
+	case code := <-ended:
+		t.Fatalf("ended with %d by itself", code)
+	case <-time.After(partingHold + 200*time.Millisecond):
+	}
+	_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+	if code := <-ended; code != 3 {
+		t.Errorf("ends with %d", code)
+	}
+}
+
+// Any signal ends the wait before the command is started again, also one that Go takes no notice of by itself.
+func TestShimIsStoppedWhileItWaits(t *testing.T) {
+	for _, by := range []syscall.Signal{syscall.SIGTERM, syscall.SIGWINCH, syscall.SIGQUIT, syscall.SIGUSR1} {
+		inPod(t)
+		boot := guest.Linux{}.BootID()
+		before := guest.Runs{Boot: boot}
+		for range 2 { // so that the third one waits
+			before.Begin(time.Now())
+			before.End(time.Now(), 1, 0, "")
+		}
+		if err := os.MkdirAll(filepath.Join(root, guest.RunDir, "main"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := before.Keep(root); err != nil {
+			t.Fatal(err)
+		}
+		ended := make(chan int, 1)
+		go func() { ended <- shim([]string{"--", "true"}) }()
+		time.Sleep(300 * time.Millisecond)
+		_ = syscall.Kill(os.Getpid(), by)
+		select {
+		case code := <-ended:
+			if code != 128+int(by) {
+				t.Errorf("%v: ends with %d", by, code)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%v does not end the wait", by)
+		}
+	}
+}

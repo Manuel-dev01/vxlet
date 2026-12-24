@@ -21,6 +21,8 @@ const (
 	keepRuns = 16
 	// maxRunsFile bounds what the agent reads of a file that is not its own.
 	maxRunsFile = 64 << 10
+	// maxTime is the last moment of the year 9999. Kubernetes cannot read a later time.
+	maxTime = 253402300799999
 	// firstWait and mostWait bound the wait before the command is started again, and longRun is a run after which
 	// the waits begin anew. They are the kubelet's.
 	firstWait, mostWait, longRun = 10 * time.Second, 5 * time.Minute, 10 * time.Minute
@@ -50,20 +52,24 @@ type Runs struct {
 // ReadRuns gives the runs of this boot, and none when nothing is known of them.
 func ReadRuns(root, boot string) Runs {
 	none := Runs{Boot: boot}
-	path := filepath.Join(root, runsFile)
-	// The pod can put anything there. What is no file, such as a pipe, could block.
-	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
-		return none
-	}
-	file, err := os.Open(path)
+	// The pod can put anything there, also a pipe, which could block.
+	file, err := os.OpenFile(filepath.Join(root, runsFile), os.O_RDONLY|openCarefully, 0)
 	if err != nil {
 		return none
 	}
 	defer file.Close()
+	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
+		return none
+	}
 	text, err := io.ReadAll(io.LimitReader(file, maxRunsFile))
 	var runs Runs
 	if err != nil || json.Unmarshal(text, &runs) != nil || runs.Boot != boot || int(runs.Total) < len(runs.Last) || len(runs.Last) > keepRuns {
 		return none
+	}
+	for _, run := range runs.Last {
+		if min(run.Started, run.Ended) < 0 || max(run.Started, run.Ended) > maxTime {
+			return none
+		}
 	}
 	return runs
 }
@@ -189,6 +195,9 @@ func (s *Server) AwaitRun(ctx context.Context, request *agentv1.AwaitRunRequest)
 // tellRuns puts what is known of the main command into the pod's status.
 func (s *Server) tellRuns(status *agentv1.PodStatus) {
 	runs := s.runs()
+	if runs.Total > 0 {
+		s.began.Store(true)
+	}
 	status.MainRestarts = max(runs.Total, 1) - 1
 	status.MainHeld = runs.Held
 	for _, run := range runs.Last {

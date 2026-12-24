@@ -622,6 +622,37 @@ func TestEmptyDirs(t *testing.T) {
 	check("after a reboot")
 }
 
+// Init mounts memory at /tmp and /run by itself. A volume at /tmp goes over it, once, and what is at /run stays.
+func TestEmptyDirsOverInitsMounts(t *testing.T) {
+	p := newPod(t)
+	at := func(name string) string { return filepath.ToSlash(filepath.Join(p.root, name)) }
+	for _, path := range []string{"/tmp", "/run"} {
+		p.kernel.mounted[at(path)] = "init"
+	}
+	config := configOf("source", sourceUID, "a", 1)
+	config.EmptyDirs = []agentv1.ConfigEmptyDir{{Path: "/tmp"}, {Path: "/run", Memory: true}}
+	mounts := func() (n int) {
+		for _, did := range p.kernel.did {
+			if strings.HasPrefix(did, "mount ") {
+				n++
+			}
+		}
+		return n
+	}
+	p.configure(config)
+	p.restart()
+	p.configure(config)
+	if got := p.kernel.mounted; got[at("/tmp")] != at(backingDir+"/0") || got[at("/run")] != "init" || mounts() != 1 {
+		t.Errorf("mounted %v in %d mounts", got, mounts())
+	}
+	p.kernel.boot, p.kernel.mounted = "boot-2", map[string]string{at("/tmp"): "init", at("/run"): "init"}
+	p.restart()
+	p.configure(config)
+	if got := p.kernel.mounted; got[at("/tmp")] != at(backingDir+"/0") {
+		t.Errorf("after a reboot: mounted %v", got)
+	}
+}
+
 // The source is gone, and the cluster gave its address to the fork.
 func TestForkWithTheAddressOfItsSource(t *testing.T) {
 	p := newPod(t)

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc"
@@ -45,6 +46,7 @@ type Options struct {
 
 // Server answers init (virtax.init.Guest) and the controller (vxlet.agent.v1.Agent).
 type Server struct {
+	began atomic.Bool // the main command was seen to run, in this boot
 	initpb.UnimplementedGuestServer
 	agentv1.UnimplementedAgentServer
 
@@ -268,6 +270,7 @@ func (s *Server) makeVolumes() {
 	err := s.makeEmptyDirs(s.config.EmptyDirs)
 	if err == nil {
 		s.missing = ""
+		s.makeMainDir()                 // a volume can be over it now
 		s.makeWorkdir(s.config.Workdir) // it can be in a volume
 		return
 	}
@@ -671,7 +674,7 @@ func (s *Server) Status(context.Context, *agentv1.StatusRequest) (*agentv1.PodSt
 		NotReady:     s.notReady(),
 	}
 	s.tellRuns(answer)
-	if answer.NotReady == "" && len(answer.Runs) == 0 && s.config.Workdir != "" {
+	if answer.NotReady == "" && !s.began.Load() && s.config.Workdir != "" {
 		answer.NotReady = "the main command has not started"
 	}
 	return answer, nil

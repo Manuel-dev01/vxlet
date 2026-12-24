@@ -96,6 +96,7 @@ type Provider struct {
 
 	workers sync.WaitGroup // those that run
 	largest largest
+	keeping chan struct{} // has one for each log that is being kept
 
 	mu       sync.Mutex
 	pods     map[types.UID]*worker
@@ -115,7 +116,8 @@ func New(ctx context.Context, config Config) *Provider {
 	return &Provider{
 		Config: config, ctx: ctx, began: time.Now(), streams: inside.NewStreams(config.Virtax),
 		creating: make(chan struct{}, createsAtOnce), look: make(chan struct{}, 1), crashFirst: crashFirst, crashMost: crashMost, formTime: formTime, arriveTime: arriveTime,
-		pods: map[types.UID]*worker{}, names: map[types.NamespacedName]types.UID{}, machines: map[string]*worker{}, draining: map[string]context.CancelFunc{},
+		keeping: make(chan struct{}, maxKeeping),
+		pods:    map[types.UID]*worker{}, names: map[types.NamespacedName]types.UID{}, machines: map[string]*worker{}, draining: map[string]context.CancelFunc{},
 	}
 }
 

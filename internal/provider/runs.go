@@ -53,15 +53,17 @@ func (r runs) now() *agentv1.Run {
 func second(unixMs int64) metav1.Time { return metav1.Unix(unixMs/1000, 0) }
 
 // since is how often the command was started again after a moment. The first run of a boot is none of these: it
-// comes with the start of the machine.
-func (r runs) since(moment metav1.Time) (again int32) {
+// comes with the start of the machine. counted is how many restarts were told of before that moment.
+func (r runs) since(moment metav1.Time, counted int32) (again int32) {
 	for i, run := range r.last {
 		if at := second(run.StartedUnixMs); r.before+i > 0 && moment.Before(&at) {
 			again++
 		}
 	}
 	if again > 0 && int(again) == len(r.last) {
-		again += int32(max(0, r.before-1)) // more than are told of
+		// There were more than are told of. The older ones were counted already, but for those that are missing in
+		// counted. It can hold those of an earlier boot too, and then this is too low.
+		again = max(again, int32(r.before+len(r.last)-1)-counted)
 	}
 	return again
 }
@@ -110,7 +112,7 @@ func (r runs) reckon(container *corev1.ContainerStatus, before corev1.ContainerS
 	if !seen {
 		return now.EndedUnixMs == 0
 	}
-	again := r.since(since)
+	again := r.since(since, before.RestartCount)
 	container.RestartCount += again
 	end := len(r.last)
 	if now.EndedUnixMs != 0 && r.held {
@@ -119,7 +121,7 @@ func (r runs) reckon(container *corev1.ContainerStatus, before corev1.ContainerS
 	if last := r.ended(end, since); last != nil {
 		container.LastTerminationState.Terminated = terminated(last, container.ContainerID)
 	}
-	if at := second(now.StartedUnixMs); again > 0 || before.State.Running == nil && since.Before(&at) {
+	if at := second(now.StartedUnixMs); since.Before(&at) {
 		container.State.Running = &corev1.ContainerStateRunning{StartedAt: at}
 	}
 	return now.EndedUnixMs == 0
@@ -170,6 +172,45 @@ func (w *worker) unawait() {
 	}
 }
 
+// rebooted says whether the machine booted anew after the last controller had seen the container started. By then it
+// knew when the command had begun, so a later first run is one of another boot.
+func (r runs) rebooted(container corev1.ContainerStatus) bool {
+	running := container.State.Running
+	if running == nil || container.Started == nil || !*container.Started || len(r.last) == 0 || r.before > 0 {
+		return false
+	}
+	first := second(r.last[0].StartedUnixMs)
+	return running.StartedAt.Before(&first)
+}
+
+// partingTime is how long the agent of a machine that is to stop may take to say how the command does.
+const partingTime = time.Second
+
+// lastWords asks for the runs of a container that is being stopped, since a machine that has stopped says nothing.
+// The shim holds the machine for a moment after the end of a command that is not started again.
+func (w *worker) lastWords(ctx context.Context, machine *clusterpb.Placed) {
+	if w.silent || machine.GetPhase() != modelpb.Phase_PHASE_RUNNING {
+		return
+	}
+	agent := agentv1.NewAgentClient(w.p.Virtax.GuestConn(machine.GetId(), agentv1.ServiceName))
+	call, cancel := context.WithTimeout(ctx, partingTime)
+	defer cancel()
+	status, err := agent.Status(call, &agentv1.StatusRequest{})
+	if err != nil {
+		w.silent = true // the stop is not to wait for it again
+		return
+	}
+	if !status.GetReidentified() {
+		return // what its memory has is of another pod
+	}
+	if runs := runsOf(status); runs.now() != nil {
+		w.farewell = runs
+	}
+	if last := w.farewell.now(); last != nil && last.EndedUnixMs == 0 {
+		w.await(agent, last)
+	}
+}
+
 // finish stops the machine of a container that has ended for good, once Kubernetes knows how
 // it did. Until then only the machine can say so.
 func (w *worker) finish(ctx context.Context, machine *clusterpb.Placed) (time.Duration, error) {
@@ -182,8 +223,13 @@ func (w *worker) finish(ctx context.Context, machine *clusterpb.Placed) (time.Du
 	}
 	now, h := time.Now(), &w.halt
 	if h.since.IsZero() {
-		h.since = now
-		w.keepLog(ctx, machine)
+		if w.logTries.IsZero() {
+			w.logTries = now
+		}
+		if !w.keepLog(ctx, machine, keepLogTime) && now.Sub(w.logTries) < keepLogTime {
+			return followAgain / 2, nil
+		}
+		h.since, now = time.Now(), time.Now()
 	}
 	request := &machinepb.StopRequest{Machine: machine.GetId(), Grace: proto.Uint64(uint64(partingGrace.Milliseconds()))}
 	after := partingGrace + forceAgain

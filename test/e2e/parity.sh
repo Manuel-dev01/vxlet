@@ -152,6 +152,28 @@ YAML
   done
 }
 
+# Volumes where virtax's init mounts memory by itself, for a user that is not root.
+case_scratch_volumes() {
+  k apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: scratch}
+spec:
+  nodeName: $NODE
+  terminationGracePeriodSeconds: 1
+  securityContext: {runAsUser: 1000, runAsNonRoot: true}
+  volumes: [{name: tmp, emptyDir: {}}, {name: run, emptyDir: {}}]
+  containers:
+    - name: main
+      image: $BUSYBOX
+      command: [sh, -c, "echo a > /tmp/a && echo b > /run/b && exec sleep infinity"]
+      volumeMounts: [{name: tmp, mountPath: /tmp}, {name: run, mountPath: /run}]
+YAML
+  ready scratch
+  k exec scratch -- cat /tmp/a /run/b >/dev/null || fail "a file is not there"
+  k exec scratch -- df /tmp | has '^/dev/' || fail "/tmp is not on the disk: $(k exec scratch -- df /tmp)"
+}
+
 case_missing_secret() {
   sleeper lacks "    env: [{name: P, valueFrom: {secretKeyRef: {name: later, key: p}}}]"
   eventually 30 sh -c '[ "$(kubectl -n "$NS" get pod lacks -o "jsonpath={.status.containerStatuses[0].state.waiting.reason}")" = CreateContainerConfigError ]'
@@ -310,5 +332,5 @@ case_private_image() {
   eventually 120 sh -c '[ -n "$(kubectl -n "$NS" get pod private -o "jsonpath={.status.containerStatuses[0].imageID}")" ]'
 }
 
-suite logs exec exec_tty copy port_forward variables files workdir missing_secret restart_never restart_on_failure restart_always \
+suite logs exec exec_tty copy port_forward variables files workdir scratch_volumes missing_secret restart_never restart_on_failure restart_always \
   grace liveness resources job statefulset refusal_told private_image
