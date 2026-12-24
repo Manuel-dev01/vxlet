@@ -24,7 +24,7 @@ func (s Span) has(line *insidepb.Line) bool {
 func (s *Streams) LogsOf(ctx context.Context, machine string, run Span, opts api.ContainerLogOpts) (io.ReadCloser, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stream, err := s.lines(ctx, machine, false, 0, false)
+	stream, err := s.lines(ctx, machine, false, 0, 0)
 	if err != nil {
 		return nil, logsError(err)
 	}
