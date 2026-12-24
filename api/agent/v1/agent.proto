@@ -25,8 +25,9 @@ service Agent {
   // Started tells the agent that a sidecar whose configuration has awaitsStart is up, so that what comes after it
   // can start. It holds for the run that goes on now.
   rpc Started(ContainerRequest) returns (ContainerAnswer);
-  // Kill ends the run of one container that is not the main one: its stop signal, and a KILL when the grace is over.
-  // It answers once the run has ended. Whether the container starts again is for its restart policy.
+  // Kill ends the run of one container: its stop signal, and a KILL when the grace is over. It answers once the run
+  // has ended, and at once when none goes on. Whether the container starts again is for its restart policy, and for
+  // the main one it is as when it ends by itself.
   rpc Kill(KillRequest) returns (ContainerAnswer);
   // End ends the pod's containers, the main one too, and none starts again: first the main one and the others of kind
   // app at the same time, then the sidecars, the last one first. What still runs when the grace is over is killed.
@@ -74,7 +75,8 @@ message Container {
   uint32 restarts = 2;
   // Its last runs, the newest at the end. None before it has started.
   repeated Run runs = 3;
-  // It has ended, and is not started again.
+  // It has ended, and is not started again. Without any run, it is one that never starts, since an init container
+  // failed or the pod ended before.
   bool held = 4;
   // Why it could not be made ready to run, such as a disk that is not mounted. It is tried again.
   string problem = 5;
@@ -89,6 +91,7 @@ message ContainerAnswer {}
 
 message KillRequest {
   string token = 1;
+  // Empty for the main container. With Config.Main its own name is good as well.
   string name = 2;
   uint32 grace_ms = 3;
 }
@@ -99,11 +102,11 @@ message EndRequest {
 }
 
 message EndAnswer {
-  // The containers that had to be killed.
+  // The containers that had to be killed. The main one is there by its name in Config.Main, and empty without one.
   repeated string killed = 1;
 }
 
-// Run is one run of the main command.
+// Run is one run of a container's command.
 message Run {
   int64 started_unix_ms = 1;
   // 0 while it runs.
@@ -111,8 +114,11 @@ message Run {
   // 128 and the signal's number when a signal ended it.
   int32 exit_code = 3;
   int32 signal = 4;
-  // Why it could not be started.
+  // Why it could not be started, or the last word that it left.
   string message = 5;
+  // The kernel killed a process of the container during the run because the container's memory, or the machine's,
+  // was used up. It is never set for the main container, which has no memory of its own.
+  bool oom_killed = 6;
 }
 
 message AwaitRunRequest {
