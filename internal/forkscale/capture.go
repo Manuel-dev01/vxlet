@@ -389,6 +389,7 @@ func (s *Scaler) capture(set *set, c *candidate) (*modelpb.Point, error) {
 	if leaves {
 		return nil, fmt.Errorf("%w: it is about to stop", errDropped)
 	}
+	asked := time.Now()
 	asking, done := context.WithTimeout(ctx, callTime)
 	defer done()
 	point, err := s.Virtax.Machine.Capture(asking, &machinepb.CaptureRequest{Machine: c.machine, Described: &modelpb.Described{
@@ -403,7 +404,10 @@ func (s *Scaler) capture(set *set, c *candidate) (*modelpb.Point, error) {
 	chaos.At("capture.after-capture")
 	c.counted = false
 	s.captured(set, c)
-	return s.untilReady(point)
+	if point, err = s.untilReady(point); err == nil {
+		s.Metrics.Captured(time.Since(asked))
+	}
+	return point, err
 }
 
 // captured measures how long it took from the cold start until here, which is what the next pods wait for.

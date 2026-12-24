@@ -13,6 +13,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/Manuel-dev01/vxlet/internal/metrics/metricstest"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
@@ -85,6 +86,11 @@ func TestThreeFailures(t *testing.T) {
 		if r.there(id) {
 			t.Error("the point is not removed")
 		}
+		r.counted(metricstest.Values{
+			`vxlet_forkscale_forks_total{outcome="ok"}`: 1, `vxlet_forkscale_forks_total{outcome="failed"}`: 5,
+			`vxlet_forkscale_forks_total{outcome="unavailable"}`: 3, `vxlet_forkscale_forks_total{outcome="no-point"}`: 0,
+			`vxlet_gc_removed_total{kind="point"}`: 1,
+		})
 	})
 }
 
@@ -151,6 +157,7 @@ func TestSweepRemovesOnlyOurs(t *testing.T) {
 		if !r.there(used) {
 			t.Error("the point in use was removed")
 		}
+		r.counted(metricstest.Values{`vxlet_gc_removed_total{kind="point"}`: 4})
 	})
 }
 
@@ -264,6 +271,7 @@ func TestRemovalIsTriedAgain(t *testing.T) {
 		if r.there(id) {
 			t.Error("the point is still there")
 		}
+		r.counted(metricstest.Values{`vxlet_gc_removed_total{kind="point"}`: 1}) // and not the tries that failed
 	})
 }
 
