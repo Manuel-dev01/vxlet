@@ -1,0 +1,155 @@
+# What vxlet does with each field of a pod
+
+vxlet turns a pod into a virtax machine and a configuration for the agent inside it. This page lists the fields of a pod and what becomes of each. It was written from the code: [internal/mapping](../internal/mapping), which works out the machine, and [internal/provider](../internal/provider), which runs it. When the code and this page differ, the code is right and the page has a bug.
+
+There are four outcomes:
+
+| Word | Meaning |
+|---|---|
+| **Applied** | It does what it does on another Kubernetes node. Differences are named. |
+| **Refused** | No machine is made. The pod stays `Pending`, and its container waits with the reason and message given here. Most reasons also come as an event. |
+| **Warning** | The pod runs without it, and a line in vxlet's log says so. Nothing shows in Kubernetes unless an event is named. |
+| **No notice** | The pod runs without it, and nothing says so. These are gaps. They are all [listed together](#left-out-without-notice). |
+
+A refused pod stays `Pending` and does not become `Failed`. A ReplicaSet would replace a failed pod without end. The reasons are the kubelet's own where there is one. `UnsupportedPodSpec` and `HostPathUnsupported` are vxlet's.
+
+The fields that only the Kubernetes scheduler or a controller reads (`nodeSelector`, `affinity`, `tolerations`, `topologySpreadConstraints`, `schedulerName`, `priorityClassName`, `schedulingGates`) work as always, and vxlet does not look at them. All of vxlet's workers of one processor architecture are one Kubernetes node. So affinity and spreading between nodes say nothing about which worker a pod gets: virtax chooses that.
+
+## Containers and the image
+
+| Field | Outcome | What happens |
+|---|---|---|
+| `containers`, exactly one | Applied | The container's command runs in the pod's machine. |
+| `containers`, more than one | Refused | `UnsupportedPodSpec` <!-- main session: update when merged --> |
+| `initContainers`, sidecars among them | Refused | `UnsupportedPodSpec` <!-- main session: update when merged --> |
+| `ephemeralContainers` (`kubectl debug`) | No notice | They are never started. |
+| `image` | Applied | The tag is resolved to the digest for the node's architecture. Each image becomes one virtax disk, and each pod gets a copy-on-write copy of it. Reasons: `ErrImagePull`, `ImagePullBackOff` (10 s, doubling to 5 min), `InvalidImageName`. |
+| `imagePullPolicy` | Applied | `Always` asks the registry for the digest each time. `IfNotPresent` takes the disk that is there; a tag is looked up again after 10 minutes. `Never` gives `ErrImageNeverPull` without a disk. |
+| `imagePullSecrets` | Applied | User names and passwords. A registry's identity token is not used. A Secret that is missing is logged and skipped. |
+| `command`, `args` | Applied | With `$(VAR)` expanded. A variable from a Secret works here too, but its value then stands in virtax's record of the machine, and vxlet's log warns of that. |
+| `workingDir` | Applied | Made when the image does not have it. |
+| `ports` | Applied | For information, as in Kubernetes, and for probes that name a port. |
+| `ports[].hostPort` | Refused | `UnsupportedPodSpec` |
+| `stdin`, `stdinOnce`, `tty` | No notice | The container's own command has no terminal and no input. `kubectl exec -it` works; `kubectl attach` does not. |
+
+## Variables
+
+| Field | Outcome | What happens |
+|---|---|---|
+| `env` with a value | Applied | |
+| `env[].valueFrom.secretKeyRef`, `configMapKeyRef` | Applied | Secret values go through a virtax secret store. When one that is not optional is missing the container waits with `CreateContainerConfigError`, and starts when it appears. Events: `MandatorySecretNotFound`, `MandatoryConfigMapNotFound`, and the same for a key. |
+| `env[].valueFrom.fieldRef` | Applied | `metadata.name`, `.namespace`, `.uid`, `.labels['x']`, `.annotations['x']`, `spec.nodeName`, `spec.serviceAccountName`, `status.hostIP(s)`, `status.podIP(s)`. Others are refused. `status.hostIP` is the address of vxlet's relay, not of the worker. |
+| `env[].valueFrom.resourceFieldRef` | Applied | Requests and limits of `cpu` and `memory`. Others are refused. |
+| other sources in `valueFrom` | Refused | `UnsupportedPodSpec` |
+| `envFrom` | Applied | `env` wins over `envFrom`, and that over Service variables. |
+| `enableServiceLinks` | Applied | |
+
+## Size
+
+A machine has one size, so requests and limits become one number: the container's limit, or else the pod's own limit (`spec.resources`), the container's request, or the pod's own request. See [resources.go](../internal/mapping/resources.go).
+
+| Field | Outcome | What happens |
+|---|---|---|
+| `resources` for `cpu` | Applied | Rounded up to whole CPUs; 1 when nothing is said. There is no throttling below a whole CPU: `100m` gets one virtual CPU. |
+| `resources` for `memory` | Applied | In whole MiB, at least 256 MiB; 1 GiB when nothing is said. It is the size of the whole guest, whose kernel and agent use a part of it. **The machine is as large as the limit, not the request, and virtax asks for that much free memory on a worker when it starts.** |
+| a CPU limit above the largest worker | No notice | Lowered to that worker's CPUs, but not below what the pod requests. |
+| a memory limit above the largest worker | Warning | The pod gets its request, or 1 GiB if it has none of its own. Event `MemoryLimitCapped`. |
+| `resizePolicy` | Applied in part | The machine reserves room to grow to twice its size. Resizing a running pod is not built. |
+| `resources` for `ephemeral-storage`, huge pages, devices, and `claims` | No notice | |
+| `overhead`, `runtimeClassName` | No notice | |
+
+## Life and restarts
+
+| Field | Outcome | What happens |
+|---|---|---|
+| `restartPolicy` | Applied | The agent starts the command again inside the same machine: at once the first time, then after 10 s, 20 s and so on up to 5 min, and from the start again after a run of 10 min. The machine, its memory outside the command, and its root disk stay. On another node a restarted container gets a new file system. |
+| a container's own `restartPolicy` or `restartPolicyRules` | No notice | |
+| `terminationGracePeriodSeconds` | Applied | |
+| `activeDeadlineSeconds` | Applied | The pod becomes `Failed` with `DeadlineExceeded`. |
+| `lifecycle.postStart`, `preStop` | Applied | `exec`, `httpGet` and `sleep`. A `tcpSocket` hook always fails; Kubernetes has deprecated it. |
+| `lifecycle.stopSignal` | Applied | |
+| `terminationMessagePath`, `terminationMessagePolicy` | Applied | `FallbackToLogsOnError` takes the last 80 lines or 2 KiB of the log. |
+| `livenessProbe`, `readinessProbe`, `startupProbe` | Applied | All thresholds, delays and the probe's own grace. `httpGet`, `tcpSocket` and `grpc` are asked by the agent inside the machine, at the pod's own address. `exec` runs through virtax. A probe that could not be asked at all does not count as a failure. A fork counts as started, and is probed at once. |
+| `readinessGates` | Applied | |
+
+## Names, DNS and the network
+
+| Field | Outcome | What happens |
+|---|---|---|
+| `hostname`, `subdomain` | Applied | Cut at 63 characters. |
+| `setHostnameAsFQDN` | No notice | |
+| `hostAliases` | Applied | Lines in `/etc/hosts`. |
+| `dnsPolicy`, `dnsConfig` | Applied | `ClusterFirst` and `ClusterFirstWithHostNet` give the cluster's DNS, `None` only `dnsConfig`. `Default` gives the machine's own resolver settings, since there is no node whose settings it could have. |
+| `hostNetwork` | Refused | `UnsupportedPodSpec` |
+| `hostPID`, `hostIPC` | Refused | `UnsupportedPodSpec` |
+| `shareProcessNamespace` | No notice | With one container there is nothing to share. |
+
+What becomes of the fields of a Service is in [architecture.md](architecture.md#networking).
+
+## Volumes
+
+| Field | Outcome | What happens |
+|---|---|---|
+| `emptyDir` | Applied | A directory on the pod's root disk, or a file system in memory with `medium: Memory`. |
+| `emptyDir.sizeLimit` | Applied with `medium: Memory` | On disk: warning, not applied. |
+| `secret`, `configMap`, `downwardAPI`, `projected` | Applied | With `items` and modes. When the object changes, or the pod's labels or annotations do, the files follow. Missing ones that are not optional: `CreateContainerConfigError`. |
+| `serviceAccountToken` in `projected` | Applied | Asked of the API server for this pod, and renewed when a fifth of its life is left. |
+| other sources in `projected` | Refused | `UnsupportedPodSpec` |
+| `status.podIP` as a file of `downwardAPI` | Refused | It works as a variable. |
+| `persistentVolumeClaim` | Applied | For volumes of vxlet's own driver, `vxlet.dev`: the disk is part of the machine. The pod waits until the claim is bound. Volumes of other drivers, raw block volumes, and one claim behind two volumes of a pod are refused. |
+| `ephemeral` | Applied | Like a claim named `<pod>-<volume>`. |
+| `hostPath` | Refused | `HostPathUnsupported`: there is no host to share. |
+| other kinds (`nfs`, `csi` inline, `image` and more) | Refused | `UnsupportedPodSpec` |
+| `volumeDevices` | Refused | `UnsupportedPodSpec` |
+| `volumeMounts` | Applied | One volume may be at several places. |
+| `volumeMounts[].readOnly` | Applied to disks and `emptyDir` | |
+| `volumeMounts[].subPath`, `subPathExpr` | Applied | A path that leaves the volume, or that a Secret or ConfigMap does not have, gives `CreateContainerConfigError`. |
+| a mount at `/`, `/run` or `/var/run` | Refused in part | An `emptyDir` or a claim can be there only whole, once and to write, because virtax's init and the agent keep files of their own at `/run`. A size limit of an `emptyDir` at `/run` has no effect. |
+| `mountPropagation`, `recursiveReadOnly` | No notice | |
+
+## Security
+
+A pod's boundary is the virtual machine. The security context is about the inside of it, and much of it is not applied. A process that runs as root in the pod is root in a guest of its own, and not on the worker.
+
+| Field | Outcome | What happens |
+|---|---|---|
+| `runAsUser`, `runAsGroup` | Applied | |
+| `runAsNonRoot` | Applied | `CreateContainerConfigError` when the user is root, or is a name and so not known to be another. |
+| `fsGroup` | Warning | Not applied. <!-- main session: update when merged --> |
+| `fsGroupChangePolicy` | No notice | <!-- main session: update when merged --> |
+| `supplementalGroups` | Warning | Not applied. <!-- main session: update when merged --> |
+| `supplementalGroupsPolicy` | No notice | <!-- main session: update when merged --> |
+| `readOnlyRootFilesystem: true` | Warning | Not applied: the root file system can be written. <!-- main session: update when merged --> |
+| `sysctls` | Warning | Not applied. |
+| `capabilities.drop` | Warning | Not applied. |
+| `capabilities.add`, `privileged`, `allowPrivilegeEscalation` | No notice | |
+| `seccompProfile`, `appArmorProfile`, `seLinuxOptions`, `procMount` | No notice | |
+| `hostUsers` | No notice | |
+| `os.name` | Refused unless `linux` | `UnsupportedPodSpec` |
+| `serviceAccountName`, `automountServiceAccountToken` | Applied | Through the projected volume that Kubernetes adds to the pod. |
+
+## vxlet's annotations
+
+| Annotation | On | What it does |
+|---|---|---|
+| `vxlet.dev/scale: fork` | the pod template | New replicas start from the memory of the first ready one. See [architecture.md](architecture.md#scale-out-by-fork). |
+| `vxlet.dev/warmup` | the pod template | A shell command that runs in the first replica before its memory is captured. It has 120 s. |
+| `vxlet.dev/on-fork` | the pod template | A command that runs in each fork once it has its own identity. It has 10 s, and the fork has failed if it does. It can run twice, so it has to stand that. |
+| `vxlet.dev/fork-of` | a pod | Start as a copy of the running pod named here. `kubectl vxlet fork` sets it. |
+| `vxlet.dev/move-to` | a pod | Move to this worker. `kubectl vxlet move` sets it, and vxlet removes it when the move has ended. |
+| `vxlet.dev/forked-from` | a pod with `fork-of` | Set by vxlet once the copy runs: the pod whose memory it started from. |
+
+## Left out without notice
+
+vxlet aims to refuse or to warn of what it does not do. For these fields it does neither yet:
+
+- `capabilities.add`, `privileged`, `allowPrivilegeEscalation`, `seccompProfile`, `appArmorProfile`, `seLinuxOptions`, `procMount`, `hostUsers`;
+- `supplementalGroupsPolicy`, `fsGroupChangePolicy`; <!-- main session: update when merged -->
+- `ephemeralContainers`, and a container's own `restartPolicy` and `restartPolicyRules`;
+- `stdin`, `stdinOnce`, `tty`;
+- `setHostnameAsFQDN`, `shareProcessNamespace`;
+- `runtimeClassName`, `overhead`, `resources.claims`, and resources other than `cpu` and `memory`;
+- `mountPropagation`, `recursiveReadOnly`;
+- a CPU limit above the largest worker, which is lowered.
+
+Do not rely on a seccomp or AppArmor profile, or on dropped capabilities, inside a vxlet pod.
