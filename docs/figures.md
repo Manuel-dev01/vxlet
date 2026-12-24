@@ -1,0 +1,103 @@
+# Figures: how they are measured
+
+This page says what each figure means, how it is taken, and what it does not show. The commands to run are in [bench/README.md](../bench/README.md), and the results are in [bench/results](../bench/results).
+
+**What has been measured so far** is one thing: starting machines from their image against starting them from a point, on virtax alone, without Kubernetes and vxlet. It is [below](#measured-so-far-virtax-alone). No figure through Kubernetes has been taken yet: not the scale-out, the autoscaler, the moves or the snapshots.
+
+## Rules for every figure
+
+- **The number of runs** is always given, and all runs count in it.
+- **Below 100 samples** a figure is the median and the slowest. From 100 samples on it is p50, p90 and p99. Percentiles are interpolated linearly between samples.
+- **Outliers.** A sample of more than three times the median is left out, and the median is taken again without it. It still counts in the number of runs and can still be the slowest. A note under the table names each one.
+- **A run that fails is not dropped quietly.** The bench stops with an error, or the table says how many runs did not finish.
+- **Hardware and versions** are written beside the samples: processor, memory, kernel, virtax's build and settings, Kubernetes, the vxlet commit (with `-dirty` when there were changes), the image and the pod's resources.
+- **Raw samples are kept.** `go run ./bench figures <directory>` makes the tables from them again.
+
+These are the rules of [virtax's own performance page](https://docs.virtax.dev/internals/performance), so that the two can be compared. They are in [figures.go](../bench/figures/figures.go), and in [figures.ts](../bench/s2/figures.ts) for the harness without Kubernetes. The same [test vectors](../bench/figures/testdata/vectors.json) check both.
+
+## Scale-out: `bench scale`
+
+*How long until all new replicas of a Deployment are Ready, and how much memory does each cost?*
+
+Two Deployments are compared that differ only in the annotation `vxlet.dev/scale: fork`. Before each run one replica is ready, for a fork the point is on every worker, and nothing has happened for 10 seconds.
+
+- **Time until all are ready** runs from just before the call that scales the Deployment until a watch has shown each new pod Ready. The bench uses its own clock, because Kubernetes' conditions have a resolution of one second.
+- **Time of one pod** is the same for each new replica by itself. vxlet's own record of each start splits it into steps: until vxlet has the pod, until its disk is asked for, the disk's copy, the machine's creation, the fork's new identity, the Service table and probes, and the status. The steps add up to the whole.
+- **Memory for each new replica** is the fall in the server's `MemAvailable`, divided by the number of new replicas. It is read 30 seconds after all are ready, and again after each has answered 20 requests, because a fork takes memory of its own as it works. What virtax itself reports as used is given beside it.
+- **How many were forked.** Pods that vxlet started from the image after all are counted, so a slow figure is not taken for a fork's.
+
+After each run the bench asks every replica for a number that the first replica made up at random and has only in its memory. A fork must have the same number, and a cold start must not. Each must have its own hostname and address. A run that fails this check ends with an error. `bench markercheck` does the check alone. Against the cold Deployment it has to fail, which shows that it can.
+
+**What it does not show**
+
+- **Ready is not the same as fast.** A fork is Ready before it has touched most of its memory. Its first real request can be slow, as the results below show.
+- The first replica and its point are a fixed cost that is not in the figure for each new replica.
+- The time before Kubernetes decides to scale is not in it. That is what `bench hpa` measures.
+- The bench runs on the server that it measures and takes a little of it.
+
+## Autoscaling: `bench hpa`
+
+*How long from the first request until the autoscaler's replicas are ready?*
+
+A steady load goes to a Deployment with a HorizontalPodAutoscaler for 50 % CPU and 1 to 30 replicas. Two times are given:
+
+- **detect**: from the first request until the autoscaler asks for more replicas;
+- **actuate**: from then until as many as it first asked for are ready.
+
+Only the second can be changed by forking. The first is mostly waiting: metrics-server looks every 10 seconds here, and the autoscaler every 5. Both are set faster than Kubernetes' defaults. The bench looks every 200 ms.
+
+## Moves: `bench move`
+
+*How long does a pod stand still when it moves to another worker, and what do its clients see?*
+
+It needs two workers and a pod behind a Service. The default is 100 moves, so that percentiles can be given. Meanwhile 200 requests a second go to the pod, from 2 seconds before each move until at least 2 seconds after it, every second one on a connection of its own.
+
+- **Pause** is what virtax's old worker says for how long it held the machine still. When nobody heard that, the move counts without a pause, and the table says how many those were.
+- **Whole move** is from the request until vxlet sees the machine on the new worker.
+- **Failed requests** are of the whole time.
+- After each move the pod must have the same UID, IP and restart count, and be Ready.
+
+The pause is not what a client sees. For that, read the failed and slow requests.
+
+## Snapshots: `bench snapshot`
+
+*How long until a volume's snapshot can be used, and until a copy of the pod runs with it?*
+
+The first time is from the creation of a VolumeSnapshot until it says that it is ready to use. The second is from the creation of a claim from it until a copy of the pod is Ready. A command that the user gives, such as a sum over a table, has to print the same in both pods. The work of Kubernetes' own CSI sidecars is in both times. The bench looks every 20 ms. The default is 5 runs.
+
+## virtax alone: `bench primitives`
+
+A disk copy, a cold boot, a capture, and a start from the point, for a small machine without a network. There is no Kubernetes and no vxlet in it. The table sets the times beside virtax's own published ones. So one can see how much of a difference is the server's.
+
+## Measured so far: virtax alone
+
+This asks whether forking is worth building on: is a start from a point faster and smaller than a start from the image, for an application that takes long to load? The harness is [bench/s2](../bench/s2). It uses virtax's own SDK, without Kubernetes and vxlet. So these are not vxlet's figures, and vxlet's will be higher: there is a scheduler, a status and an identity on top.
+
+**These figures are provisional.** The server is small, and is a virtual machine itself, so each guest runs two levels deep. Ten cold replicas did not fit into it, so there is no comparison at ten.
+
+- **Run:** 23 December 2026, [results](../bench/results/s2-s2-1223.md) and [raw samples](../bench/results/s2-s2-1223.jsonl).
+- **Hardware:** a cloud server with 4 virtual CPUs and 8 GB, nested virtualization.
+- **Application:** a [model server](../demo/model-server) that loads a text-embedding model when it starts, in a machine with 2 CPUs and 2 GiB.
+- **Ready:** from just before the replica's disk copy until its `/ready` answers, asked every 20 ms.
+- **Memory:** the fall in `MemAvailable` for each new replica, 30 seconds after the last is ready.
+
+| New replicas at once | From the image, all ready | Fork, all ready | Ratio | Runs |
+|---|---|---|---|---|
+| 1 | 30.07 s | 0.656 s | 45.8× | 5 each |
+| 3 | 58.10 s | 1.065 s | 54.5× | 3 each |
+| 10 | did not fit | 3.676 s | none | 3, forks only |
+
+Medians. The slowest are in the results.
+
+| Memory for each new replica | From the image | Fork |
+|---|---|---|
+| when idle | 1,494 to 1,516 MiB | 19 to 24 MiB |
+| after 20 requests | about the same | 33 to 38 MiB |
+
+The ranges are over the group sizes in the first table. The replica that the forks come from and its point take memory of their own, which is not in the table; the results give it.
+
+**The first real request after a fork is slow.** It took 1.88 s with one fork, 3.07 s with three and 9.88 s with ten, against 0.12 to 0.21 s in a replica that started from its image. Counted until the first real answer, forks were 11.9 times faster with one new replica and 13.9 times with three. That is still a gain, and a much smaller one than the table above suggests. The cause is not proved. The likely one is that a fork loads its memory page by page when it first touches it, which costs most on a nested host.
+
+**Were they really forks?** All 44 forks had the first replica's random number in memory, and the same check failed on cold starts, as it should. In a separate check, no packet with the first replica's address came from a fork in 20 seconds.
+
+**What this does not show:** anything about Kubernetes or vxlet, larger servers, more than ten replicas, or replicas that work for hours and share less and less memory.

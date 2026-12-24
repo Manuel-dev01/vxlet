@@ -1,0 +1,125 @@
+# Tests
+
+vxlet is tested at four levels: without a cluster, against a real Kubernetes API server with a fake virtax, on a real Linux kernel, and on a real cluster. This page says what each suite proves, what it does not, and how to run it. How speed and memory are measured is in [figures.md](figures.md).
+
+| Suite | Kubernetes | virtax | Needs |
+|---|---|---|---|
+| [Unit tests](#unit-tests) | fake API | fake | Go |
+| [Crashes](#crashes) | real API server and etcd | fake | Go, two binaries |
+| [Service rules on a real kernel](#service-rules-on-a-real-kernel) | none | none | Linux, root, nftables |
+| [End to end](#end-to-end) | real | real | a cluster with vxlet |
+| [virtual-kubelet's suite](#virtual-kubelets-suite-for-providers) | real | real | a cluster with vxlet |
+
+There is no workflow that runs the tests on each push. They are run by hand.
+
+## Unit tests
+
+```sh
+make test     # go test ./... in both Go modules
+make lint     # gofmt, go vet and staticcheck, for Linux
+```
+
+They run on Linux and on Windows. The tests of the agent that need Linux are left out on Windows.
+
+The controller, provider, fork scaler and CSI driver run against [a fake virtax](../virtax-go/testing/fakecontrol). It keeps machines, disks, points and secret stores in memory and answers over gRPC as virtax does. It can be told to fail calls, to lose answers and to be slow. Some tests lose the answer to a call that makes something, and still expect one machine for each pod.
+
+The CSI project's own suite, csi-sanity, is a part of them ([sanity_test.go](../internal/csi/sanity_test.go)). 40 of its 103 cases run and pass. The others are for a node part or for features that the driver does not have and does not declare.
+
+**What they do not prove:** that the fake behaves like virtax. That is what the last two suites are for.
+
+## Crashes
+
+```sh
+KUBEBUILDER_ASSETS=/path/to/bin go test ./test/chaos -v
+```
+
+The directory has to hold `etcd` and `kube-apiserver`, as Kubernetes' controller-tools project publishes them for its `envtest`. Without the variable the suite is skipped.
+
+It starts a real API server, the real `vxlet up` as a process of its own, and the real agent for each machine, beside the fake virtax ([test/chaos](../test/chaos)). A small part of the test plays the ReplicaSet controller and the scheduler. Then it breaks something, lets a new controller take over, and checks that everything comes to rest within a minute.
+
+| Test | What it breaks |
+|---|---|
+| `TestCrashes` | The controller kills itself at each of the 13 [crash points](architecture.md#when-something-crashes), one after the other. In some cases the pod is deleted or the Deployment scaled down while it is away. |
+| `TestCrashesAreAll` | Nothing: it fails when a crash point has no case. |
+| `TestRandomKills` | The controller is killed ten times at random moments while pods come and go. The log prints a seed. With `VXLET_CHAOS_SEED` the test does the same steps again, though a fault that depends on timing may not show each time. |
+| `TestAgentRestarts` | The agent is killed inside its machine. |
+| `TestControlPlaneAway` | virtax does not answer for a while. |
+| `TestEventsAreLost` | virtax's event stream breaks. |
+| `TestOrphansAreRemoved` | Things are left over from pods that no longer exist. |
+
+**What is checked afterwards** ([invariants.go](../test/chaos/invariants.go)):
+
+1. Each ReplicaSet has as many ready pods as it asks for.
+2. Each pod has exactly one machine, and its status names it. A deleted pod has none.
+3. Each pod has exactly one root disk.
+4. Each ReplicaSet has at most one valid ready-point, and none is stuck in its capture.
+5. Each fork has its own identity.
+6. Every agent has the newest Service table.
+7. No secret store of a deleted pod is left, unless a point still needs it.
+
+`TestInvariantsAreChecked` breaks each of these rules on purpose and expects the check to notice.
+
+**What it does not prove:** anything about a real virtax. Random kills do not happen during moves, copies of single pods or volume work; those are covered at the fixed crash points only. A restart of Kubernetes itself is not tested.
+
+## Service rules on a real kernel
+
+```sh
+sudo unshare -n python3 test/netns/service_table.py "$(command -v nft)" agent/nft/testdata
+sudo test/netns/agent.sh DIR
+```
+
+The first loads the rules that the agent generates into a network namespace and makes real connections through them. It checks that connections spread over the endpoints, that a pod reaches itself through its own Service, that a Service without endpoints refuses, that `sessionAffinity` holds, and that updates end in the same rules as a fresh start. While clients connect without pause it changes the endpoints 150 times, and no connection may fail. The same connections without the rules have to fail.
+
+The second runs the agent's own tests that need a kernel: closing inherited sockets, the rule against the old address, mounts, and the start of the pod's command. `DIR` holds the agent, its test program and `nft`; the [script's first lines](../test/netns/agent.sh) say how to make them.
+
+**What it does not prove:** that the kernel inside a virtax machine behaves the same as the host's.
+
+## End to end
+
+```sh
+export KUBECONFIG=~/.kube/config-vxlet-dev
+make e2e                       # all but hpa.sh
+test/e2e/net.sh                # one script
+ONLY="logs exec" test/e2e/parity.sh
+```
+
+These need a cluster where vxlet runs, with `kubectl`, `jq` and `curl`, and `vx`, virtax's command line. Each script works in a namespace of its own and prints `ok`, `FAIL` or `skip` for each case. At the end it asks virtax whether anything of the namespace is left. Logs go to `results/e2e/<run>/`.
+
+| Script | What it proves |
+|---|---|
+| [parity.sh](../test/e2e/parity.sh) | A pod behaves as on another node: logs, `exec`, copying files, port-forward, variables, files, volumes, restarts, probes, grace, Jobs, StatefulSets, and that what vxlet refuses is refused with a reason. |
+| [net.sh](../test/e2e/net.sh) | ClusterIP Services, DNS, headless Services, readiness, a request as the pod's first command, the API server from a pod, and few failures while a replica is replaced. |
+| [relay.sh](../test/e2e/relay.sh) | The kubelet API through the relay, `kubectl top`, and that a caller without rights gets nothing. |
+| [guestbook.sh](../test/e2e/guestbook.sh) | The Kubernetes project's guestbook works from its unchanged manifest. |
+| [forkscale.sh](../test/e2e/forkscale.sh) | New replicas have the first one's memory and their own names and addresses. Without the annotation, or when a pod may not be forked, they do not. A rollout gets a point of its own. |
+| [hpa.sh](../test/e2e/hpa.sh) | Load makes the autoscaler ask for more, and the new replicas are forks. |
+| [storage.sh](../test/e2e/storage.sh) | Data outlives its pod, a disk in use can be snapshotted and cloned, and Postgres comes up from a snapshot. Needs the [CSI parts](../deploy/csi/README.md). |
+| [move.sh](../test/e2e/move.sh) | A pod moves to another worker and keeps its IP. Skipped with one worker. |
+
+**Where it stands.** On 24 December 2026 all scripts but `move.sh` passed with v0.1.1 on one small server. The case `private_image` was skipped, since it needs a registry with a password. `move.sh` has never run: it needs two workers.
+
+## virtual-kubelet's suite for providers
+
+```sh
+go test ./test/vk-e2e -v -count=1 -timeout 40m -json -args --kubeconfig "$KUBECONFIG" > run.jsonl
+go run ./test/report run.jsonl
+```
+
+This is the suite that the virtual-kubelet project gives to those who write a provider ([test/vk-e2e](../test/vk-e2e/e2e_test.go)). It was written for a provider that runs nothing, and names images that do not exist. An admission policy in the test's namespace replaces them with nginx. No test is skipped. The report lists each failure, with its explanation from the file given with `-why`, and marks those that have none.
+
+**Where it stands.** On 24 December 2026, with v0.1.1, 6 or 7 of its 9 tests passed. <!-- main session: update when merged -->
+
+- `TestGetStatsSummary` and `TestGetMetricsResource` make a pod with more than one container, which v0.1.1 refuses.
+- `TestPodLifecycleGracefulDelete` passes at times. The start script of the nginx image can ignore the signal that asks it to stop, and then the pod is only gone after its grace. The same happens under plain podman.
+
+## Tests that have to fail
+
+A check that cannot fail proves nothing. So the important ones have a counterpart in which it must:
+
+| Check | Counterpart |
+|---|---|
+| a fork has the first replica's memory | the same check on replicas that started from the image |
+| replicas scale by fork | the same Deployment without the annotation |
+| the crash suite's rules hold | each rule broken on purpose |
+| the Service rules carry connections | the same connections without them |
+| the kubelet API answers | a caller without rights |
