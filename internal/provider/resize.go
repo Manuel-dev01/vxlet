@@ -166,6 +166,9 @@ func (w *worker) grow(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 		s.given, s.pending = asked, nil // also when an earlier controller had it grow, and did not get to say so
 		return idle, nil
 	case most != nil && (cpus > most.GetCpus() || memory > most.GetMemory()):
+		if !slices.ContainsFunc(pod.Spec.Containers, func(one corev1.Container) bool { return len(one.ResizePolicy) > 0 }) {
+			return never("the machine has no room to grow: it gets some when the pod is made with a resizePolicy for cpu or memory in its first container")
+		}
 		return never("the pod would need a machine of %s, and this one can grow to %s", size(cpus, memory), size(most.GetCpus(), most.GetMemory()))
 	}
 	if w.sleepy() {

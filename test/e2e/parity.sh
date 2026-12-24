@@ -278,7 +278,8 @@ case_resources() {
 sees_memory() { local kib; kib=$(k exec "$1" -- awk '/MemTotal/{print $2}' /proc/meminfo) && [ "$kib" -gt $(($2 * 1024)) ]; }
 
 case_resize() {
-  sleeper grows "    resources: {limits: {cpu: '1', memory: 384Mi}}"
+  sleeper grows "    resources: {limits: {cpu: '1', memory: 384Mi}}
+    resizePolicy: [{resourceName: cpu, restartPolicy: NotRequired}, {resourceName: memory, restartPolicy: NotRequired}]"
   ready grows
   local boot
   boot=$(k exec grows -- cat /proc/sys/kernel/random/boot_id)

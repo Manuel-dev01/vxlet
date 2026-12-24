@@ -111,7 +111,7 @@ This is the suite that the virtual-kubelet project gives to those who write a pr
 
 **Where it stands.** On 24 December 2026, with v0.1.1, 6 or 7 of its 9 tests passed.
 
-- `TestGetStatsSummary` and `TestGetMetricsResource` make a pod with more than one container, which v0.1.1 refuses.
+- `TestGetStatsSummary` and `TestGetMetricsResource` ask for the provider's figures through a pod with the node's name, since they expect the provider to run in one. vxlet runs on the host, so these two cannot pass. `relay.sh` asks the node for the same figures.
 - `TestPodLifecycleGracefulDelete` passes at times. The start script of the nginx image can ignore the signal that asks it to stop, and then the pod is only gone after its grace. The same happens under plain podman.
 
 ## Tests that have to fail
