@@ -115,12 +115,20 @@ func TestLabelsAndAnnotationsInFiles(t *testing.T) {
 			return slices.Equal(got, values)
 		}
 	}
+	// The API server has the change as well, or the next status that it takes would bring the pod back as it was.
+	change := func(pod *corev1.Pod) {
+		t.Helper()
+		if _, err := r.kube.CoreV1().Pods(pod.Namespace).Update(t.Context(), pod, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		_ = r.pods.Update(pod)
+	}
 	r.until("the files are as at first", has("", `tier="one"`, "web"))
 
 	changed := pod.DeepCopy()
 	changed.Labels["tier"], changed.Annotations = "two", map[string]string{"note": "new"}
 	changed.Generation = 7
-	_ = r.pods.Update(changed)
+	change(changed)
 	if err := r.UpdatePod(t.Context(), changed); err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +138,7 @@ func TestLabelsAndAnnotationsInFiles(t *testing.T) {
 	r.stopNow()
 	changed = changed.DeepCopy()
 	changed.Labels["tier"] = "three"
-	_ = r.pods.Update(changed)
+	change(changed)
 	r.restart()
 	r.until("the change is made up for", has("new", `tier="three"`, "web"))
 }

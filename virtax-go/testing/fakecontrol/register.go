@@ -40,7 +40,7 @@ func (c *Control) register() {
 
 	accesspb.RegisterAccessServer(s, accesspb.UnimplementedAccessServer{})
 	certificatepb.RegisterCertificateServer(s, certificatepb.UnimplementedCertificateServer{})
-	fspb.RegisterFsServer(s, fspb.UnimplementedFsServer{})
+	fspb.RegisterFsServer(s, fsServer{Control: c})
 	gatewaypb.RegisterGatewayServer(s, gatewaypb.UnimplementedGatewayServer{})
 	guestservicepb.RegisterGuestServiceServer(s, guestservicepb.UnimplementedGuestServiceServer{})
 	hostpb.RegisterHostServer(s, hostpb.UnimplementedHostServer{})

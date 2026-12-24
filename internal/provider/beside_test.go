@@ -84,6 +84,7 @@ func (s *script) tell(status *agentv1.PodStatus) {
 	if len(status.Runs) == 0 {
 		status.NotReady = "the init containers are not through"
 	}
+	status.Containers = nil // the agent itself runs them as well, and nobody asks it
 	for _, name := range s.names {
 		status.Containers = append(status.Containers, &agentv1.Container{
 			Name: name, Runs: slices.Clone(s.runs[name]), Held: s.held[name], Restarts: uint32(max(len(s.runs[name]), 1) - 1),
@@ -412,6 +413,19 @@ func TestKubectlWithOneOfSeveral(t *testing.T) {
 	}
 	if _, err := r.GetContainerLogs(t.Context(), "default", "web", "other", api.ContainerLogOpts{}); err == nil {
 		t.Error("a container that is not there has a log")
+	}
+}
+
+func TestReasonOfAnEnd(t *testing.T) {
+	t.Parallel()
+	for want, run := range map[string]*agentv1.Run{
+		"Completed": {OomKilled: true}, // a child of its was, and it went on
+		"Error":     {ExitCode: 137, Signal: 9},
+		"OOMKilled": {ExitCode: 137, Signal: 9, OomKilled: true},
+	} {
+		if got := terminated(run, "").Reason; got != want {
+			t.Errorf("%v: %q, want %q", run, got, want)
+		}
 	}
 }
 

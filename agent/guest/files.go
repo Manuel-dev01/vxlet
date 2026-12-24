@@ -175,6 +175,9 @@ func (s *Server) writeNames(config *agentv1.Config, address string) error {
 	if now := resolvConf(config.DNS, was); !bytes.Equal(now, was) {
 		failed = append(failed, put(resolv, now, 0o644))
 	}
+	if len(config.Containers) > 0 {
+		failed = append(failed, s.shareNames())
+	}
 	return errors.Join(failed...)
 }
 

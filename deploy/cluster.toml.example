@@ -43,7 +43,10 @@ blocks = ["SERVER_IP/32"]
 # name = "vxlet-kubelet"
 # at = "10.64.255.250"
 # image = "ghcr.io/manuel-dev01/vxlet-kubelet-relay:v0.1.1"
-# config = { target = "127.0.0.1:10250" }
+# config = { target = "127.0.0.1:10250", wake_target = "127.0.0.1:10251", wake_ports = "20000-20511" }
+# The last two are for pods that sleep while nobody uses them (docs/scale-to-zero.md):
+# each port of a Service of theirs takes one of wake_ports. Without the two no pod
+# sleeps. They have to be what `vxlet up` has as --wake-listen and --wake-ports.
 
 # In every pod's machine: probes, Service networking, and a new identity after a
 # fork. The virtax docs show `command` as a path from the root of the image.

@@ -70,6 +70,9 @@ func (g inGuest) Probe(ctx context.Context, r *agentv1.ProbeRequest) (*agentv1.P
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
+	if answer := g.probesNap(ctx, r); answer != nil { // sleep_test.go
+		return answer, nil
+	}
 	return &agentv1.ProbeResult{Success: true}, nil
 }
 
@@ -109,6 +112,7 @@ type rig struct {
 	script *script
 	// reidentify answers in the place of the agents, when it is set and gives something.
 	reidentify atomic.Pointer[func(*agentv1.Identity) (*agentv1.Reidentified, error)]
+	nap        atomic.Pointer[nap] // sleep_test.go
 
 	mu   sync.Mutex
 	told []*corev1.Pod

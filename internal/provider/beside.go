@@ -361,6 +361,7 @@ func (c *companion) probe(w *worker, machine *clusterpb.Placed, since time.Time)
 	config := inside.ProberConfig{
 		Client: w.p.Virtax, Machine: machine.GetId(), Container: c.container, Exec: inside.In(c.container.Name),
 		Resume: c.resume, StartedAt: since,
+		Probes:   &w.probes, // sleep.go
 		OnChange: func(bool, bool, string) { w.wake() },
 		OnUnhealthy: func(_ inside.ProbeKind, message string) {
 			w.eventOf(c.path, corev1.EventTypeWarning, eventUnhealthy, "%s", message)
@@ -372,7 +373,7 @@ func (c *companion) probe(w *worker, machine *clusterpb.Placed, since time.Time)
 			w.wake()
 		},
 	}
-	if c.resume != nil {
+	if c.resume != nil && !w.slumber.slept { // sleep.go
 		config.ControllerStarted = w.p.began
 	}
 	c.resume = nil

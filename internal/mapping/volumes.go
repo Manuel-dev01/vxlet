@@ -118,7 +118,8 @@ func (b *builder) volumes(others []*beside) (*mounts, error) {
 
 		readOnly := volume.PersistentVolumeClaim != nil && volume.PersistentVolumeClaim.ReadOnly
 		where := at[0].MountPath
-		if len(at) > 1 || at[0].in != nil || at[0].sub != "" || at[0].ReadOnly || readOnly {
+		grouped := claim != "" && b.pod.Spec.SecurityContext != nil && b.pod.Spec.SecurityContext.FSGroup != nil // by the agent, who knows binds alone
+		if len(at) > 1 || at[0].in != nil || at[0].sub != "" || at[0].ReadOnly || readOnly || grouped {
 			where = agentv1.VolumesDir + "/" + name
 			for _, mount := range at {
 				if err := m.bind(mount.in, agentv1.ConfigBind{

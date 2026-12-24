@@ -39,6 +39,7 @@ func (Kernel) DestroySockets(netip.Addr) (int, error)                       { re
 func (Kernel) ForgetFlows(func(guest.Flow) bool) (int, error)               { return 0, nil }
 func (Kernel) MountEmpty(string, string, int64) error                       { return nil }
 func (Kernel) Bind(string, string, bool) error                              { return nil }
+func (Kernel) GiveToGroup(string, int, bool) error                          { return nil }
 func (Kernel) Mounted(string) bool                                          { return false }
 func (Kernel) Sync() error                                                  { return nil }
 func (Kernel) Disk() (guest.DiskUse, error)                                 { return guest.DiskUse{}, nil }
@@ -67,6 +68,7 @@ type Machine struct {
 // its source's was.
 type kernel struct {
 	Kernel
+	containers
 	was *string
 }
 
@@ -118,6 +120,8 @@ func Boots(t testing.TB) func(host fakecontrol.Host, from any) *Machine {
 	var boots atomic.Int64
 	return func(host fakecontrol.Host, from any) *Machine {
 		m := &Machine{t: t, kernel: &kernel{Kernel: Kernel{Host: host}}, root: directory(t)}
+		m.kernel.containers.root, m.kernel.containers.boot = m.root, func() string { return m.kernel.Boot }
+		t.Cleanup(func() { m.Close() })
 		if from == nil {
 			m.kernel.Boot = fmt.Sprint("boot-", boots.Add(1))
 			m.Server = guest.New(guest.Options{Root: m.root, System: m.kernel})
@@ -151,7 +155,9 @@ func (m *Machine) Again(ctx context.Context) (*Machine, error) {
 	last := m.last
 	m.mu.Unlock()
 	next := &Machine{t: m.t, kernel: m.kernel, root: m.root}
+	m.Close()
 	next.Server = guest.New(guest.Options{Root: next.root, System: next.kernel})
+	m.t.Cleanup(func() { next.Close() })
 	if last == nil {
 		return next, nil
 	}

@@ -23,6 +23,10 @@ const gather = 250 * time.Millisecond
 
 // Watcher keeps the table of the cluster's Services up to date.
 type Watcher struct {
+	// Rewrite changes each new table before it is compared and given out. Set it before Run, or not at all. Call
+	// Look when it would do something else than before.
+	Rewrite func(*agentv1.ServiceTable)
+
 	cidr     netip.Prefix
 	log      *slog.Logger
 	changed  func()
@@ -42,12 +46,7 @@ func NewWatcher(factory informers.SharedInformerFactory, serviceCIDR netip.Prefi
 		cidr: serviceCIDR, log: log, changed: changed, services: services.Lister(), slices: endpoints.Lister(),
 		dirty: make(chan struct{}, 1), skipped: map[Skipped]bool{},
 	}
-	look := func() {
-		select {
-		case w.dirty <- struct{}{}:
-		default:
-		}
-	}
+	look := w.Look
 	handler := cache.ResourceEventHandlerFuncs{
 		AddFunc: func(any) { look() }, UpdateFunc: func(_, _ any) { look() }, DeleteFunc: func(any) { look() },
 	}
@@ -59,6 +58,14 @@ func NewWatcher(factory informers.SharedInformerFactory, serviceCIDR netip.Prefi
 		w.synced = append(w.synced, registration.HasSynced)
 	}
 	return w, nil
+}
+
+// Look has the table built again soon.
+func (w *Watcher) Look() {
+	select {
+	case w.dirty <- struct{}{}:
+	default:
+	}
 }
 
 // Table is the newest table, without a token, and nil until all Services are known: half a table would have
@@ -102,6 +109,9 @@ func (w *Watcher) build() error {
 	version := max(uint64(time.Now().UnixMilli()), old.GetVersion()+1)
 	table, skipped := BuildTable(version, services, slices)
 	table, outside := Within(table, w.cidr)
+	if w.Rewrite != nil {
+		w.Rewrite(table)
+	}
 	now := map[Skipped]bool{}
 	for _, one := range append(skipped, outside...) {
 		now[one] = true

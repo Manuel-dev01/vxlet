@@ -30,16 +30,18 @@ const (
 	lookEvery, awaitTime = 250 * time.Millisecond, 30 * time.Second
 )
 
-// Run is one run of the pod's main command. The times are in Unix milliseconds.
+// Run is one run of a container's command. The times are in Unix milliseconds.
 type Run struct {
 	Started int64  `json:"started"`
 	Ended   int64  `json:"ended,omitempty"` // 0 while it runs
 	Code    int32  `json:"code,omitempty"`
 	Signal  int32  `json:"signal,omitempty"`
 	Message string `json:"message,omitempty"`
+	// OOMKilled says that memory ran out for the container during the run.
+	OOMKilled bool `json:"oomKilled,omitempty"`
 }
 
-// Runs is what the shim keeps of the main command. It is in RunDir, so a boot begins it anew.
+// Runs is what the shim keeps of a container's command. It is in RunDir, so a boot begins it anew.
 type Runs struct {
 	Boot string `json:"boot"`
 	// Total is how many there were in this boot, and Last are the newest of them.
@@ -49,11 +51,13 @@ type Runs struct {
 	Held bool `json:"held,omitempty"`
 }
 
-// ReadRuns gives the runs of this boot, and none when nothing is known of them.
-func ReadRuns(root, boot string) Runs {
+// ReadRuns gives the main command's runs of this boot, and none when nothing is known of them.
+func ReadRuns(root, boot string) Runs { return readRuns(filepath.Join(root, runsFile), boot) }
+
+func readRuns(path, boot string) Runs {
 	none := Runs{Boot: boot}
 	// The pod can put anything there, also a pipe, which could block.
-	file, err := os.OpenFile(filepath.Join(root, runsFile), os.O_RDONLY|openCarefully, 0)
+	file, err := os.OpenFile(path, os.O_RDONLY|openCarefully, 0)
 	if err != nil {
 		return none
 	}
@@ -74,13 +78,23 @@ func ReadRuns(root, boot string) Runs {
 	return runs
 }
 
-// Keep writes them down.
-func (r *Runs) Keep(root string) error {
+// Keep writes them down, as the main command's.
+func (r *Runs) Keep(root string) error { return r.keep(filepath.Join(root, runsFile)) }
+
+func (r *Runs) keep(path string) error {
 	text, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
-	return put(filepath.Join(root, runsFile), text, 0o644)
+	return put(path, text, 0o644)
+}
+
+// going gives the last run when it goes on.
+func (r *Runs) going() (Run, bool) {
+	if len(r.Last) == 0 || r.Last[len(r.Last)-1].Ended != 0 {
+		return Run{}, false
+	}
+	return r.Last[len(r.Last)-1], true
 }
 
 // Wait is how long the next run has to wait: not at all after the first one, and longer after each that ends soon.
@@ -136,17 +150,23 @@ func (s *Server) makeTerminationLog(path string) {
 	if path == "" {
 		return
 	}
-	path = s.path(path)
-	err := os.MkdirAll(filepath.Dir(path), 0o755)
-	if err == nil {
-		var file *os.File
-		if file, err = os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o666); err == nil {
-			err = errors.Join(file.Chmod(0o666), file.Close()) // whatever the umask
-		}
-	}
-	if err != nil && !errors.Is(err, fs.ErrExist) {
+	if err := openToAll(s.path(path)); err != nil {
 		s.warn("the termination log could not be made", err)
 	}
+}
+
+// openToAll makes an empty file that anyone may write to, unless there is one.
+func openToAll(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o666)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return errors.Join(file.Chmod(0o666), file.Close()) // whatever the umask
 }
 
 // makeWorkdir makes the main command's directory where it is missing, as a container runtime does.
@@ -161,9 +181,12 @@ func (s *Server) makeWorkdir(path string) {
 
 func (s *Server) runs() Runs { return ReadRuns(s.root, s.system.BootID()) }
 
-// AwaitRun waits until the last run of the main command is another than the one given, or has ended since.
-// It also returns after a while in which nothing happened.
+// AwaitRun waits until the last run of the main command is another than the one given, or has ended since. With a
+// digest, it waits for any container. It also returns after a while in which nothing happened.
 func (s *Server) AwaitRun(ctx context.Context, request *agentv1.AwaitRunRequest) (*agentv1.AwaitRunAnswer, error) {
+	if request.GetRunsDigest() != "" {
+		return s.awaitDigest(ctx, request.GetRunsDigest())
+	}
 	late := time.NewTimer(awaitTime)
 	defer late.Stop()
 	look := time.NewTicker(lookEvery)
@@ -200,9 +223,15 @@ func (s *Server) tellRuns(status *agentv1.PodStatus) {
 	}
 	status.MainRestarts = max(runs.Total, 1) - 1
 	status.MainHeld = runs.Held
+	status.Runs = told(runs)
+}
+
+func told(runs Runs) (all []*agentv1.Run) {
 	for _, run := range runs.Last {
-		status.Runs = append(status.Runs, &agentv1.Run{
+		all = append(all, &agentv1.Run{
 			StartedUnixMs: run.Started, EndedUnixMs: run.Ended, ExitCode: run.Code, Signal: run.Signal, Message: run.Message,
+			OomKilled: run.OOMKilled,
 		})
 	}
+	return all
 }

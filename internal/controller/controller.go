@@ -37,12 +37,14 @@ import (
 
 	"github.com/Manuel-dev01/vxlet/internal/csi"
 	"github.com/Manuel-dev01/vxlet/internal/forkscale"
+	"github.com/Manuel-dev01/vxlet/internal/idle"
 	"github.com/Manuel-dev01/vxlet/internal/images"
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/internal/metrics"
 	"github.com/Manuel-dev01/vxlet/internal/netsvc"
 	"github.com/Manuel-dev01/vxlet/internal/node"
 	"github.com/Manuel-dev01/vxlet/internal/provider"
+	"github.com/Manuel-dev01/vxlet/internal/relay"
 	"github.com/Manuel-dev01/vxlet/internal/report"
 	"github.com/Manuel-dev01/vxlet/internal/stats"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
@@ -72,6 +74,11 @@ type Config struct {
 	Port    int32
 	// Listen is where the kubelet API listens: the relay's target.
 	Listen string
+
+	// WakeListen is where the connections come from the relay that wake pods which sleep, and WakePorts the ports
+	// that it takes them on. No pod sleeps when one of them is empty.
+	WakeListen string
+	WakePorts  relay.PortRange
 
 	// Domain, DNS and ServiceCIDR are the Kubernetes cluster's.
 	Domain      string
@@ -167,6 +174,10 @@ func Run(ctx context.Context, cfg Config) error {
 		Image: image(disks, core.Secrets().Lister(), cfg.Architecture, cfg.Log),
 		Table: services.Table, Forks: forks, AgentVersion: cfg.Version, LogDir: filepath.Join(cfg.Dir, "logs", name), Events: events, Metrics: cfg.Metrics, Log: cfg.Log,
 	})
+	sleeper, err := scaleToZero(ctx, cfg, p, forks, network, services, mine, all, events)
+	if err != nil {
+		return err
+	}
 	cfg.Metrics.Watch(pods.Lister(), services.Table)
 	if err := follow(ctx, core.Secrets().Informer(), core.ConfigMaps().Informer(), p, cfg.Log); err != nil {
 		return err
@@ -260,6 +271,10 @@ func Run(ctx context.Context, cfg Config) error {
 	start("the pods", p.Run)
 	start("the ready-points", forks.Run)
 	start("the image disks", disks.Run)
+	start("the pods that sleep", sleeper.Run)
+	if sleeper.Listener != nil {
+		start("the connections to pods that sleep", sleeper.Serve)
+	}
 	start("the status", report.NewWriter(cfg.Kube, name, tell(cfg, pods.Lister(), p, forks), cfg.Log.With("part", "status")).Run)
 	if cfg.CSISocket != "" {
 		driver := csi.New(csi.Config{Virtax: cfg.Virtax, Cluster: cfg.Cluster, Version: cfg.Version, Log: cfg.Log.With("part", "csi")})
@@ -383,7 +398,8 @@ func running(p *provider.Provider) []stats.Pod {
 	var pods []stats.Pod
 	for _, one := range p.Running() {
 		status := one.Pod.Status
-		pod := stats.Pod{Namespace: one.Pod.Namespace, Name: one.Pod.Name, UID: string(one.Pod.UID), Machine: one.Machine, Forked: one.Forked}
+		pod := stats.Pod{Namespace: one.Pod.Namespace, Name: one.Pod.Name, UID: string(one.Pod.UID), Machine: one.Machine, Forked: one.Forked,
+			Asleep: idle.Asleep(one.Pod), UsedBefore: idle.UsedBefore(one.Pod)}
 		if status.StartTime != nil {
 			pod.StartedAt = status.StartTime.Time
 		}

@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
+	sleeping "github.com/Manuel-dev01/vxlet/internal/idle"
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
@@ -167,7 +168,14 @@ func (w *worker) grow(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 	case most != nil && (cpus > most.GetCpus() || memory > most.GetMemory()):
 		return never("the pod would need a machine of %s, and this one can grow to %s", size(cpus, memory), size(most.GetCpus(), most.GetMemory()))
 	}
-	if running := modelpb.Phase_PHASE_RUNNING; machine.GetPhase() != running || machine.GetWanted() != running || machine.Moving != nil || machine.Arriving != nil {
+	if w.sleepy() {
+		s.pending = &Waiting{Reason: corev1.PodReasonDeferred, Message: "the pod sleeps, and gets its new size once it is awake"}
+		if goesOn(machine) {
+			return phaseWait, nil
+		}
+		return idle, nil // and an event comes when it wakes
+	}
+	if !goesOn(machine) || machine.Moving != nil || machine.Arriving != nil {
 		s.pending = &Waiting{Reason: corev1.PodReasonDeferred, Message: "the machine does not run, or is being moved"}
 		return idle, nil // and an event comes when it runs
 	}
@@ -214,6 +222,20 @@ func (w *worker) grow(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 	return idle, nil
 }
 
+// goesOn says that a machine runs and is to go on.
+func goesOn(machine *clusterpb.Placed) bool {
+	return machine.GetPhase() == modelpb.Phase_PHASE_RUNNING && machine.GetWanted() == modelpb.Phase_PHASE_RUNNING
+}
+
+// sleepy says that the pod sleeps or is about to. A machine is not to be hibernated while it grows, nor the other way
+// round.
+func (w *worker) sleepy() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	s := &w.slumber
+	return s.state == sleeping.Dozing || s.state == sleeping.Sleeping || s.wish == toDoze || s.wish == toHibernate
+}
+
 // sizeFor is the machine that a pod needs by its resources now, when its machine has another size than for those that
 // were given to it. What did not change stays as the machine has it, which can be another size than a new machine
 // would have: it may have been too large for any worker, or have come out of another pod's memory.
@@ -240,8 +262,11 @@ func size(cpus uint32, memory uint64) string {
 // does not say.
 func (w *worker) grown(ctx context.Context, machine *clusterpb.Placed) time.Duration {
 	s := &w.sizing
+	if !goesOn(machine) {
+		return idle
+	}
 	sees := uint64(0)
-	if s.had > 0 && machine.GetPhase() == modelpb.Phase_PHASE_RUNNING {
+	if s.had > 0 {
 		sees = w.guestMemory(ctx, machine)
 	}
 	// The guest's kernel keeps a small part of it for itself.
@@ -308,6 +333,9 @@ func (s *sizing) tell(pod *corev1.Pod, was, status *corev1.PodStatus, now metav1
 	set(corev1.PodResizePending, s.pending)
 	set(corev1.PodResizeInProgress, s.growing)
 }
+
+// underway says that the guest may still be taking in what its machine was given.
+func (s *sizing) underway() bool { return s.growing != nil && s.growing.Reason == "" }
 
 func (s *sizing) known() bool { return s != nil && s.given != nil }
 

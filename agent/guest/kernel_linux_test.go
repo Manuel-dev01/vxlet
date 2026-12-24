@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -427,6 +428,47 @@ func TestKernelMounts(t *testing.T) {
 	}
 	if err := system.Sync(); err != nil {
 		t.Error(err)
+	}
+}
+
+// virtax runs the agent in another mount namespace than the pod's processes, and that one gets what is mounted in the
+// agent's. What a mount is changed to after that stays unknown there.
+func TestKernelReadOnlyInThePodsNamespace(t *testing.T) {
+	system, _ := rig(t)
+	top := "/shared"
+	if err := errors.Join(os.MkdirAll(top, 0o755), unix.Mount("tmpfs", top, "tmpfs", 0, ""), unix.Mount("", top, "", unix.MS_SHARED, "")); err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Unmount(top, unix.MNT_DETACH)
+	for _, dir := range []string{"/volume", "/read", "/write"} {
+		if err := os.Mkdir(top+dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pod := exec.Command("unshare", "--mount", "--propagation", "slave", "sh", "-c", "echo there; exec sleep 60")
+	said, err := pod.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pod.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pod.Process.Kill(); _ = pod.Wait() }()
+	if _, err := said.Read(make([]byte, 6)); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(system.Bind(top+"/volume", top+"/read", true), system.Bind(top+"/volume", top+"/write", false)); err != nil {
+		t.Fatal(err)
+	}
+	inPod := fmt.Sprintf("/proc/%d/root%s", pod.Process.Pid, top)
+	if err := os.WriteFile(inPod+"/write/file", []byte("x"), 0o644); err != nil {
+		t.Errorf("the volume cannot be written: %v", err)
+	}
+	if text, err := os.ReadFile(inPod + "/read/file"); string(text) != "x" {
+		t.Errorf("the other place has %q, %v", text, err)
+	}
+	if err := os.WriteFile(inPod+"/read/file", nil, 0o644); !errors.Is(err, unix.EROFS) {
+		t.Errorf("wrote where it can only be read: %v", err)
 	}
 }
 

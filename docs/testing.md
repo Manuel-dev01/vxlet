@@ -78,7 +78,7 @@ The second runs the agent's own tests that need a kernel: closing inherited sock
 
 ```sh
 export KUBECONFIG=~/.kube/config-vxlet-dev
-make e2e                       # all but hpa.sh
+make e2e                       # all but hpa.sh and idle.sh
 test/e2e/net.sh                # one script
 ONLY="logs exec" test/e2e/parity.sh
 ```
@@ -93,10 +93,11 @@ These need a cluster where vxlet runs, with `kubectl`, `jq` and `curl`, and `vx`
 | [guestbook.sh](../test/e2e/guestbook.sh) | The Kubernetes project's guestbook works from its unchanged manifest. |
 | [forkscale.sh](../test/e2e/forkscale.sh) | New replicas have the first one's memory and their own names and addresses. Without the annotation, or when a pod may not be forked, they do not. A rollout gets a point of its own. |
 | [hpa.sh](../test/e2e/hpa.sh) | Load makes the autoscaler ask for more, and the new replicas are forks. |
+| [idle.sh](../test/e2e/idle.sh) | Pods that nobody uses sleep and give memory back, are not restarted, and wake for a connection, `exec` and `logs`. It prints the time to the first answer. Skipped when the relay cannot wake pods. |
 | [storage.sh](../test/e2e/storage.sh) | Data outlives its pod, a disk in use can be snapshotted and cloned, and Postgres comes up from a snapshot. Needs the [CSI parts](../deploy/csi/README.md). |
 | [move.sh](../test/e2e/move.sh) | A pod moves to another worker and keeps its IP. Skipped with one worker. |
 
-**Where it stands.** On 24 December 2026 all scripts but `move.sh` passed with v0.1.1 on one small server. The case `private_image` was skipped, since it needs a registry with a password. `move.sh` has never run: it needs two workers.
+**Where it stands.** On 24 December 2026 all scripts but `idle.sh` and `move.sh` passed with v0.1.1 on one small server. The case `private_image` was skipped, since it needs a registry with a password. `move.sh` has never run: it needs two workers. `idle.sh` has never run either.
 
 ## virtual-kubelet's suite for providers
 
@@ -107,7 +108,7 @@ go run ./test/report run.jsonl
 
 This is the suite that the virtual-kubelet project gives to those who write a provider ([test/vk-e2e](../test/vk-e2e/e2e_test.go)). It was written for a provider that runs nothing, and names images that do not exist. An admission policy in the test's namespace replaces them with nginx. No test is skipped. The report lists each failure, with its explanation from the file given with `-why`, and marks those that have none.
 
-**Where it stands.** On 24 December 2026, with v0.1.1, 6 or 7 of its 9 tests passed. <!-- main session: update when merged -->
+**Where it stands.** On 24 December 2026, with v0.1.1, 6 or 7 of its 9 tests passed.
 
 - `TestGetStatsSummary` and `TestGetMetricsResource` make a pod with more than one container, which v0.1.1 refuses.
 - `TestPodLifecycleGracefulDelete` passes at times. The start script of the nginx image can ignore the signal that asks it to stop, and then the pod is only gone after its grace. The same happens under plain podman.

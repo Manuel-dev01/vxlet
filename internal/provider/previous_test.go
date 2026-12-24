@@ -12,6 +12,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/Manuel-dev01/vxlet/agent/guest"
 	insidepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/inside"
@@ -29,8 +30,16 @@ func (r *rig) previous(name string, opts api.ContainerLogOpts) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer log.Close()
 	text, err := io.ReadAll(log)
+	if err := log.Close(); err != nil {
+		r.t.Error(err)
+	}
+	w := r.find(types.NamespacedName{Namespace: "default", Name: name})
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.slumber.open != 0 {
+		r.t.Error("the pod is in use after its log was read, and would never sleep")
+	}
 	return strings.Join(strings.Split(strings.TrimSuffix(string(text), "\n"), "\n"), " "), err
 }
 

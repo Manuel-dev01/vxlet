@@ -33,6 +33,8 @@ const (
 	// answerMargin is what the way to the agent and back may take on top of the probe's timeout, which
 	// the agent itself keeps.
 	answerMargin = 2 * time.Second
+	// deadlineSlack is how much earlier than here a deadline may pass at the other side.
+	deadlineSlack = 100 * time.Millisecond
 	// maxProbeOutput is what is kept of a command's output, as in the kubelet.
 	maxProbeOutput = 10 << 10
 	// maxProbeMessage keeps a message fit for a condition and an event.
@@ -60,6 +62,8 @@ type ProberConfig struct {
 	// than that is ago begins at a random time within its period, so that the probes of all pods do not
 	// come at once. The zero value turns this off. It is never done for a fork or after a restart.
 	ControllerStarted time.Time
+	// Probes counts the connections that the probes make. It may be nil.
+	Probes *Probes
 
 	// The callbacks are called one at a time and in order, by Run. While one runs, the probes go on but
 	// no other callback comes, and a restarted container is not probed yet. Any may be nil. They may
@@ -473,10 +477,12 @@ func (p *Prober) probe(ctx context.Context, probe *corev1.Probe) outcome {
 	request.TimeoutMs = uint32(timeout.Milliseconds())
 	ctx, cancel := context.WithTimeout(ctx, timeout+answerMargin)
 	defer cancel()
+	defer p.config.Probes.begin()()
 	result, err := p.agent.Probe(ctx, request)
 	if err != nil {
 		return unanswered(err)
 	}
+	p.config.Probes.count(probe, result)
 	if !result.GetSuccess() {
 		return failure(result.GetMessage())
 	}
@@ -503,6 +509,9 @@ func (p *Prober) probeExec(ctx context.Context, command []string, timeout time.D
 		// so later: a command that it ended just before this side's deadline could still exit with 0.
 		Timeout: timeout + time.Second, MaxOutput: maxProbeOutput,
 	})
+	if until, _ := ctx.Deadline(); err != nil && time.Until(until) < deadlineSlack {
+		<-ctx.Done() // the other side knows the deadline as well, and its clock can be ahead
+	}
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		// The command may be slow, or the way to it. If the agent does not answer either, it is the way or the

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/netip"
 	"os"
@@ -83,9 +84,73 @@ func (l Linux) NFT(ctx context.Context, script string) error {
 	return nil
 }
 
+// groupMask is what the kubelet adds to the mode of a volume's files for fsGroup.
+func groupMask(directory bool) fs.FileMode {
+	if directory {
+		return 0o770 | fs.ModeSetgid
+	}
+	return 0o660
+}
+
+// GiveToGroup goes through the volume from the bottom, so that the top directory is right only when all is.
+func (Linux) GiveToGroup(dir string, group int, onMismatch bool) error {
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return err
+	}
+	var on unix.Statfs_t
+	if err := unix.Statfs(dir, &on); err != nil {
+		return err
+	}
+	if on.Flags&unix.ST_RDONLY != 0 {
+		return nil
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if mask := groupMask(true); onMismatch && info.Mode()&mask == mask && int(info.Sys().(*syscall.Stat_t).Gid) == group {
+		return nil
+	}
+	return give(dir, group)
+}
+
+func give(path string, group int) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		entries, err := os.ReadDir(path)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			inside := filepath.Join(path, entry.Name())
+			var what unix.Statx_t
+			err := unix.Statx(unix.AT_FDCWD, inside, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_TYPE, &what)
+			if err == nil && what.Attributes&unix.STATX_ATTR_MOUNT_ROOT != 0 {
+				continue // another volume
+			}
+			if err == nil {
+				err = give(inside, group)
+			}
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	if err := os.Lchown(path, -1, group); err != nil || info.Mode()&fs.ModeSymlink != 0 {
+		return err
+	}
+	return os.Chmod(path, info.Mode()|groupMask(info.IsDir()))
+}
+
 // Mounted compares the mounts' paths. A path's device would not tell a bind mount on the same file system.
-func (Linux) Mounted(path string) bool {
-	text, err := os.ReadFile("/proc/self/mountinfo")
+func (Linux) Mounted(path string) bool { return mountedIn("/proc/self/mountinfo", path) }
+
+func mountedIn(mounts, path string) bool {
+	text, err := os.ReadFile(mounts)
 	if err != nil {
 		return false
 	}
@@ -113,13 +178,21 @@ func (Linux) MountEmpty(path, backing string, size int64) error {
 	return unix.Mount("tmpfs", path, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, options)
 }
 
-// Bind mounts from over path. A mount takes MS_RDONLY only once it is there.
+// Bind mounts from over path. The pod's processes are in another mount namespace than the agent: they are given a mount
+// when it is put in place, and nothing of what is changed about it later. So it is only to be read before that.
 func (Linux) Bind(from, path string, readOnly bool) error {
-	if err := unix.Mount(from, path, "", unix.MS_BIND, ""); err != nil || !readOnly {
-		return err
+	mount, err := unix.OpenTree(unix.AT_FDCWD, from, unix.OPEN_TREE_CLONE|unix.OPEN_TREE_CLOEXEC)
+	if err != nil {
+		return &os.PathError{Op: "open_tree", Path: from, Err: err}
 	}
-	if err := unix.Mount("", path, "", unix.MS_BIND|unix.MS_REMOUNT|unix.MS_RDONLY, ""); err != nil {
-		return errors.Join(err, unix.Unmount(path, unix.MNT_DETACH))
+	defer func() { _ = unix.Close(mount) }()
+	if readOnly {
+		if err := unix.MountSetattr(mount, "", unix.AT_EMPTY_PATH, &unix.MountAttr{Attr_set: unix.MOUNT_ATTR_RDONLY}); err != nil {
+			return &os.PathError{Op: "mount_setattr", Path: path, Err: err}
+		}
+	}
+	if err := unix.MoveMount(mount, "", unix.AT_FDCWD, path, unix.MOVE_MOUNT_F_EMPTY_PATH); err != nil {
+		return &os.PathError{Op: "move_mount", Path: path, Err: err}
 	}
 	return nil
 }

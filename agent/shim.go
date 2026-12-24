@@ -27,6 +27,8 @@ const (
 	shimWait = 5 * time.Second
 	// partingHold is how long the machine is held for a command that was told to end. Somebody waits for it.
 	partingHold = time.Second
+	// lookForEnd is how often a shim that waits looks whether the pod ends.
+	lookForEnd = 250 * time.Millisecond
 	// maxMessage is the most of a last word that is kept.
 	maxMessage = 4 << 10
 )
@@ -41,9 +43,10 @@ var root = ""
 // not end while the command is not to be started again: hold is "ended" for a pod that is never restarted, and
 // "succeeded" for one that is only restarted on a failure. The controller stops the machine.
 //
-// messages is the file that the command can leave a last word in, for the pod's status. dir is where it runs.
+// messages is the file that the command can leave a last word in, for the pod's status. dir is where it runs. A managed
+// command is one that init does not give its user to: the shim runs as root, and gives the command what Config.Main says.
 func shim(args []string) int {
-	hold, messages, dir := "", "", ""
+	hold, messages, dir, managed := "", "", "", false
 	for len(args) > 0 {
 		if value, is := strings.CutPrefix(args[0], "--hold="); is {
 			hold = value
@@ -51,6 +54,8 @@ func shim(args []string) int {
 			messages = value
 		} else if value, is := strings.CutPrefix(args[0], "--cwd="); is {
 			dir = value
+		} else if args[0] == "--managed" {
+			managed = true
 		} else {
 			break
 		}
@@ -60,18 +65,24 @@ func shim(args []string) int {
 		args = args[1:]
 	}
 	if len(args) == 0 || hold != "" && hold != "ended" && hold != "succeeded" {
-		fmt.Fprintln(os.Stderr, "usage: agent exec [--hold=ended|succeeded] [--message=FILE] [--cwd=DIR] -- COMMAND ARGS...")
+		fmt.Fprintln(os.Stderr, "usage: agent exec [--hold=ended|succeeded] [--message=FILE] [--cwd=DIR] [--managed] -- COMMAND ARGS...")
 		return 2
 	}
 	signals := make(chan os.Signal, 16)
 	signal.Notify(signals)
 	boot := guest.Linux{}.BootID()
-	if by := awaitPod(boot, signals); by != 0 {
+	if by := awaitPod(boot, managed, signals); by != 0 {
 		return 128 + by
 	}
 	runs := guest.ReadRuns(root, boot)
-	if by := rest(runs.Wait(time.Now()), signals); by != 0 {
+	if by := rest(runs.Wait(time.Now()), boot, signals); by != 0 {
 		return 128 + by
+	}
+	if guest.Ending(root, boot) {
+		// The controller ended the pod's containers, and none is to start again. The machine goes on.
+		runs.Held = true
+		keep(&runs)
+		return holdOn(signals, 0, false)
 	}
 
 	// The kernel ends the child with the thread that started it (Pdeathsig), so that thread has to stay.
@@ -83,7 +94,9 @@ func shim(args []string) int {
 	runs.Begin(time.Now())
 	err := putAddress(args)
 	var command *exec.Cmd
-	if err == nil {
+	if err == nil && managed {
+		command, err = startManaged(args, dir)
+	} else if err == nil {
 		command, err = start(args, dir)
 	}
 	keep(&runs)
@@ -114,10 +127,15 @@ func shim(args []string) int {
 		message = lastWord(messages)
 	}
 	runs.End(time.Now(), code, by, message)
-	runs.Held = hold == "ended" || hold == "succeeded" && code == 0
+	runs.Held = hold == "ended" || hold == "succeeded" && code == 0 || guest.Ending(root, boot)
 	if !keep(&runs) || !runs.Held {
 		return int(code) // nobody would know what it is held for
 	}
+	return holdOn(signals, int(code), told)
+}
+
+// holdOn holds the machine until it is stopped, and for a moment only when it is being stopped already.
+func holdOn(signals <-chan os.Signal, code int, told bool) int {
 	// The log gets a last line without a newline only once nobody can write to it any more.
 	letGo()
 	var late <-chan time.Time
@@ -127,10 +145,10 @@ func shim(args []string) int {
 	for {
 		select {
 		case <-late:
-			return int(code)
+			return code
 		case got := <-signals:
 			if stops(got) {
-				return int(code)
+				return code
 			}
 		}
 	}
@@ -181,9 +199,15 @@ func lastWord(path string) string {
 
 // awaitPod waits until the pod has its DNS, its Services and its volumes. Only volumes are waited for without end.
 // It gives the number of the signal that ended the wait, if one did.
-func awaitPod(boot string, signals <-chan os.Signal) (by int) {
+func awaitPod(boot string, managed bool, signals <-chan os.Signal) (by int) {
 	ready := false
-	for first := true; !ready && (first || guest.Held(root, boot)); first = false {
+	// Without a word of the agent the command starts all the same, but not in a pod whose other containers can have to
+	// come first, and not when only the agent can say as whom it is to run.
+	mustWait := func() bool {
+		_, known := guest.ReadMain(root, boot)
+		return managed && !known || guest.Held(root, boot) || guest.AwaitsContainers(root, boot)
+	}
+	for first := true; !ready && (first || mustWait()); first = false {
 		ctx, cancel := context.WithTimeout(context.Background(), shimWait)
 		over := make(chan bool, 1)
 		go func() { over <- guest.WaitReady(ctx, root, boot) }()
@@ -199,6 +223,9 @@ func awaitPod(boot string, signals <-chan os.Signal) (by int) {
 			}
 		}
 		cancel()
+		if guest.Ending(root, boot) {
+			return 0
+		}
 	}
 	if !ready {
 		fmt.Fprintf(os.Stderr, "vxlet-agent: the pod's DNS and Services were not there after %v; starting anyway\n", shimWait)
@@ -206,17 +233,24 @@ func awaitPod(boot string, signals <-chan os.Signal) (by int) {
 	return 0
 }
 
-// rest waits before the command is started again. It gives the number of the signal that ended the wait, if one did.
-func rest(wait time.Duration, signals <-chan os.Signal) (by int) {
+// rest waits before the command is started again, unless the pod ends. It gives the number of the signal that ended the
+// wait, if one did.
+func rest(wait time.Duration, boot string, signals <-chan os.Signal) (by int) {
 	if wait <= 0 {
 		return 0
 	}
 	over := time.NewTimer(wait)
 	defer over.Stop()
+	look := time.NewTicker(lookForEnd)
+	defer look.Stop()
 	for {
 		select {
 		case <-over.C:
 			return 0
+		case <-look.C:
+			if guest.Ending(root, boot) {
+				return 0
+			}
 		case got := <-signals:
 			if stops(got) {
 				return number(got)
@@ -255,11 +289,15 @@ func start(args []string, dir string) (*exec.Cmd, error) {
 	}
 	command := &exec.Cmd{
 		Path: path, Args: args, Env: os.Environ(), Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
-		// In a group of its own, a script's `kill 0` does not reach the shim. On a terminal only the group in front may
-		// read, so there it stays in the shim's.
-		SysProcAttr: &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL, Setpgid: !onTerminal()},
+		SysProcAttr: ofTheCommand(),
 	}
 	return command, command.Start()
+}
+
+// ofTheCommand has the main command end with the shim. In a group of its own, a script's `kill 0` does not reach the
+// shim. On a terminal only the group in front may read, so there it stays in the shim's.
+func ofTheCommand() *syscall.SysProcAttr {
+	return &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL, Setpgid: !onTerminal()}
 }
 
 // letGo closes the outputs. It is a variable for the tests, which need theirs.
@@ -299,6 +337,10 @@ func how(state *os.ProcessState) (code, by int32) {
 
 // refused is a shell's code for a command that cannot be started: 127 when it is not there, or else 126.
 func refused(err error) int32 {
+	var no refusal
+	if errors.As(err, &no) {
+		return no.code
+	}
 	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
 		return 127
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/Manuel-dev01/vxlet/internal/forkscale"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
+	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
 	pointpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/point"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 	"github.com/Manuel-dev01/vxlet/virtax-go/testing/fakecontrol"
@@ -22,8 +23,8 @@ import (
 // kernelTakes is what a guest's kernel has of the memory for itself.
 const kernelTakes = 30 << 20
 
-// Stats has the memory that the machine has, or what the test says.
-func (g inGuest) Stats(ctx context.Context, r *agentv1.StatsRequest) (*agentv1.PodStats, error) {
+// sized is what an agent says of its guest, with the memory that the test says.
+func (g inGuest) sized(ctx context.Context, r *agentv1.StatsRequest) (*agentv1.PodStats, error) {
 	if g.r.hangs.Load() {
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -288,6 +289,43 @@ func TestResizeWhileStopped(t *testing.T) {
 	r.noResize(pod, "2Gi")
 	if got := r.machineOf(pod).GetShape().GetMemory(); got != 2<<30 {
 		t.Errorf("the machine has %d", got)
+	}
+}
+
+// A pod that sleeps gets its new size once it is awake, and is not woken for it.
+func TestResizeWhileAsleep(t *testing.T) {
+	n := newNap(t)
+	pod := sleepy("web", limited("1", "1Gi"))
+	n.deploy(pod)
+	n.sleeps(pod)
+	n.until("the table leads to the relay", n.leadsToRelay)
+	n.change(pod, limited("1", "2Gi"))
+	n.pending(pod, corev1.PodReasonDeferred, "sleeps")
+	time.Sleep(2 * window)
+	n.has(pod, 1, 1024, "1", "1Gi")
+	if got := n.phases()[0]; got != modelpb.Phase_PHASE_HIBERNATED || n.resizes() != 0 {
+		t.Errorf("the machine is %s, and the cluster was asked %d times", got, n.resizes())
+	}
+	if _, err := visit(n.endpoint(), "hello"); err != nil {
+		t.Fatal(err)
+	}
+	n.noResize(pod, "2Gi")
+	n.has(pod, 1, 2048, "1", "2Gi")
+}
+
+// A machine whose guest is still taking in more memory does not go to sleep.
+func TestNoSleepWhileItGrows(t *testing.T) {
+	t.Parallel()
+	w := &worker{}
+	machine := &clusterpb.Placed{Phase: modelpb.Phase_PHASE_RUNNING, Wanted: modelpb.Phase_PHASE_RUNNING}
+	for _, test := range []struct {
+		growing *Waiting
+		may     bool
+	}{{nil, true}, {&Waiting{}, false}, {&Waiting{Reason: corev1.PodReasonError}, true}} {
+		w.sizing.growing = test.growing
+		if got := w.settledDown(machine); got != test.may {
+			t.Errorf("%+v: %v", test.growing, got)
+		}
 	}
 }
 
