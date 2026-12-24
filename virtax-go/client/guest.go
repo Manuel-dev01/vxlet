@@ -29,8 +29,8 @@ type guestConn struct {
 }
 
 // Invoke sends the start and the request as one chunk, and joins the chunks of the answer into one
-// message, as the TypeScript SDK does. Whether a large answer comes in several chunks is to be seen
-// in spike S1; joined, both are read right.
+// message, as the TypeScript SDK does. Joined, an answer is
+// read right whether it comes in one chunk or in several.
 func (g *guestConn) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
 	began := time.Now()
 	err := g.invoke(ctx, method, args, reply, opts...)

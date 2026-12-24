@@ -21,7 +21,7 @@ On top of that, vxlet uses virtax's copy-on-write memory and points for what a n
 - **Live pod migration.** `kubectl vxlet move pod/x --to <worker>` moves a running pod to another worker. It is meant to keep its IP and open connections; this has been tested only against a fake virtax so far. <!-- TODO(Day 9): measured pause, on two real workers -->
 - **Pod fork.** `kubectl vxlet fork pod/x` makes a copy of a running pod with the same memory, for debugging. No Service selects it.
 - **Fast volume snapshots.** CSI snapshots and clones are copy-on-write disk copies. <!-- TODO(Day 7): measured time -->
-<!-- TODO(Day 8): scale-to-zero that keeps memory, when it is merged and measured -->
+- **Scale to zero that keeps memory.** With `vxlet.dev/idle-after: "10m"` on a pod template, a Deployment that nobody uses hibernates and gives its memory back. The next connection to its Service wakes it as it was, without a cold start. [How it works](docs/scale-to-zero.md). <!-- TODO(M2): measured wake, from a server that is not nested -->
 - **Per-pod metrics.** The agent serves CPU and memory, so `kubectl top` and the HorizontalPodAutoscaler work.
 
 ## What is new

@@ -142,7 +142,7 @@ func (r *logReader) next() {
 	if at.Before(r.since) {
 		return
 	}
-	// The line comes without its newline. That is unverified until S3.
+	// The line comes without its newline. That is unverified.
 	var text []byte
 	if r.timestamps {
 		text = append(at.AppendFormat(text, timestampFormat), ' ')
@@ -320,7 +320,7 @@ var signals = strings.Fields(`HUP INT QUIT ILL TRAP ABRT BUS FPE KILL USR1 SEGV 
 	STKFLT CHLD CONT STOP TSTP TTIN TTOU URG XCPU XFSZ VTALRM PROF WINCH IO PWR SYS`)
 
 // signalNumber is 0 for a signal it does not know. That the cluster says "KILL", and not "SIGKILL" or
-// "9", is unverified until S3, so all three are read.
+// "9", is unverified, so all three are read.
 func signalNumber(name string) int {
 	if number, err := strconv.Atoi(name); err == nil && number > 0 && number < 65 {
 		return number
@@ -434,7 +434,7 @@ func (s *Streams) Connect(ctx context.Context, machine, address string, port int
 		switch {
 		case err == nil:
 			// The API has no message for the end of one side. That the cluster passes this on to the port
-			// as such an end, and keeps the other direction open, is unverified until S3.
+			// as such an end, and keeps the other direction open, is unverified.
 			_ = tunnel.CloseSend()
 			if ctx.Err() == nil {
 				quiet.Reset(s.quiet)

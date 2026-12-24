@@ -77,7 +77,7 @@ func (c *Control) newGuest(machine string, use *modelpb.UsesService, memory any)
 }
 
 // configOf is a service's configuration as init gives it on. That one left out is JSON's null is what
-// the docs say of a host service; unverified for a guest service until S3.
+// the docs say of a host service; unverified for a guest service.
 func configOf(use *modelpb.UsesService) string {
 	if use.Config == nil {
 		return "null"

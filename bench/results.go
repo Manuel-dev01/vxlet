@@ -217,7 +217,7 @@ type kind struct {
 	mode    string
 }
 
-// printFigures prints the tables of docs/07 §9 that the samples are enough for.
+// printFigures prints the tables that the samples are enough for.
 func printFigures(to io.Writer, dirs []string) error {
 	all, err := readSamples(dirs)
 	if err != nil {

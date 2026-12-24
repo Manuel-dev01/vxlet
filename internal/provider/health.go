@@ -273,9 +273,8 @@ func inSeconds(grace time.Duration) *uint64 {
 // stop asks the machine to stop once the container's preStop hook has run, and forces it when its time is
 // over. The hook counts against the grace.
 //
-// The provider keeps the time itself: the API does not say what unit the grace is in. It is given in
-// milliseconds, since a stop that is forced too soon loses data, and one that would wait too long is forced
-// from here. Unverified until S3.
+// The provider keeps the time itself as well. The API does not say what unit the grace is in; a real cluster takes it
+// as seconds (virtax 0.1.18).
 func (w *worker) stop(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed, grace time.Duration) (time.Duration, error) {
 	now, h := time.Now(), &w.halt
 	if h.since.IsZero() {

@@ -59,7 +59,7 @@ func (l Linux) Address() (netip.Addr, error) {
 	return netip.Addr{}, fmt.Errorf("%s has no IPv4 address", l.Device)
 }
 
-// BootID reads it each time: whether it stays the same in a fork is one of S1's questions.
+// BootID reads it each time. A fork has the memory of its source, and so the same one.
 func (Linux) BootID() string {
 	text, _ := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	return strings.TrimSpace(string(text))

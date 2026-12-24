@@ -39,7 +39,7 @@ func TLSConfig(cert *Certificate) *tls.Config {
 // k3s needs one flag for calls to get here at all: --egress-selector-mode=disabled. In every other mode its
 // API server reaches the kubelet port of any node only through the tunnel that the node's k3s agent has
 // opened, and it refuses the connection when there is none (k3s pkg/daemons/control/tunnel.go, dialBackend).
-// A virtual node has no such agent. Read there; unverified until S4. The API server's own certificate names
+// A virtual node has no such agent. The API server's own certificate names
 // system:apiserver of the group system:masters, which may do everything.
 func Auth(ctx context.Context, client kubernetes.Interface, nodeName, clientCAFile string) (nodeutil.Auth, error) {
 	type followed interface {

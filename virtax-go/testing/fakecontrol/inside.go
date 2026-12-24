@@ -17,8 +17,8 @@ import (
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 )
 
-// answerPiece is the size of the chunks an answer comes in. Whether a cluster splits one is unverified
-// until S1; here a large one is, so that a caller who takes the first chunk for the whole is caught.
+// answerPiece is the size of the chunks an answer comes in. Whether a cluster splits one is unverified; here a large
+// one is, so that a caller who takes the first chunk for the whole is caught.
 const answerPiece = 32 << 10
 
 // Command is a command that Inside.Exec was given.
@@ -51,7 +51,7 @@ type insideServer struct {
 }
 
 // running finds a machine that something can be asked of now. That one which is not running answers
-// "wrong-phase", and not "unreachable", is unverified until S1.
+// "wrong-phase", and not "unreachable", is unverified.
 func (s insideServer) running(id string) (*machine, error) {
 	m, err := s.machine(id)
 	switch {
@@ -105,7 +105,7 @@ func (s insideServer) Exec(stream insidepb.Inside_ExecServer) error {
 		return err
 	}
 
-	// A closed stream ends the input too. Whether it does on a cluster is unverified until S3.
+	// A closed stream ends the input too. Whether it does on a cluster is unverified.
 	for typing := true; typing; {
 		request, err := stream.Recv()
 		if err == io.EOF {
@@ -140,7 +140,7 @@ func (s insideServer) Exec(stream insidepb.Inside_ExecServer) error {
 	case life.Err() != nil:
 		return unreachable(command.Machine)
 	case timed.Err() != nil && ctx.Err() == nil:
-		ran.Code, ran.Signal = 0, "KILL" // the cluster ends it; that it says so with this signal is unverified until S3
+		ran.Code, ran.Signal = 0, "KILL" // the cluster ends it; that it says so with this signal is unverified
 	case err != nil:
 		return err
 	}
@@ -192,7 +192,7 @@ func (c *Control) environment(m *machine) map[string]string {
 	return env
 }
 
-// Logs gives the lines that Log added. What a fork shows of its source's lines is unverified until S3;
+// Logs gives the lines that Log added. What a fork shows of its source's lines is unverified;
 // here it shows none.
 func (s insideServer) Logs(r *insidepb.LogsRequest, stream insidepb.Inside_LogsServer) error {
 	s.mu.Lock()
@@ -233,7 +233,7 @@ func (s insideServer) Logs(r *insidepb.LogsRequest, stream insidepb.Inside_LogsS
 }
 
 // Call passes one request to a guest service and gives its answer, or its status as the service gave it.
-// How a cluster passes that status on is unverified until S1.
+// How a cluster passes that status on is unverified.
 func (s insideServer) Call(stream insidepb.Inside_CallServer) error {
 	request, err := stream.Recv()
 	if err != nil {

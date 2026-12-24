@@ -114,7 +114,7 @@ func TestStartWhoseAnswerIsLost(t *testing.T) {
 	}
 }
 
-// One vxlet for each architecture, as docs/04 has it, of one vxlet cluster.
+// One vxlet for each architecture, all of one vxlet cluster.
 func TestTwoNodes(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

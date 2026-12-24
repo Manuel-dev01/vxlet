@@ -1,11 +1,11 @@
-// Command spike is spike S3: it runs a machine through virtax-go on a real cluster, and prints the
+// Command spike runs a machine through virtax-go on a real cluster, and prints the
 // facts about the API that the docs leave open.
 //
 //	export VIRTAX_API=http://SERVER_IP:7400 VIRTAX_API_KEY=...
 //	go run ./examples/spike -run s3-1 -network vxlet-dev [-agent-machine mch_...]
 //
 // Everything it makes carries the label vxlet.dev/run=<run>, and is removed by that label at the
-// end, also after a failure or Ctrl-C. A line that starts with FACT answers one of S3's questions.
+// end, also after a failure or Ctrl-C. A line that starts with FACT answers one of them.
 package main
 
 import (
@@ -46,7 +46,7 @@ func main() {
 	var s spike
 	flag.StringVar(&s.run, "run", "s3-"+time.Now().UTC().Format("0102-150405"), "the run id, for the label "+labelRun)
 	flag.StringVar(&s.network, "network", "vxlet-dev", "the name of the network to put the machine on")
-	flag.StringVar(&s.agentMachine, "agent-machine", "", "a machine with the guest service vxlet-agent (from S1); its calls are skipped when empty")
+	flag.StringVar(&s.agentMachine, "agent-machine", "", "a machine with the guest service vxlet-agent; its calls are skipped when empty")
 	flag.StringVar(&s.image, "image", "docker.io/library/alpine:3.21", "the image to boot, which must have sh")
 	flag.Parse()
 

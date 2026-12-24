@@ -235,7 +235,7 @@ func TestColdPod(t *testing.T) {
 	}
 }
 
-// Without a Service range there is no table to wait for, as in spike S1.
+// Without a Service range there is no table to wait for.
 func TestReadyWithoutServices(t *testing.T) {
 	p := newPod(t)
 	config := configOf("s1", sourceUID, "a", 1)

@@ -10,7 +10,7 @@ import (
 
 const (
 	mib = 1 << 20
-	// MinMemory is room for the guest's kernel, init and the agent. S1 measures the real floor.
+	// MinMemory is room for the guest's kernel, init and the agent.
 	MinMemory = 256 * mib
 	// DefaultMemory is for a container that says nothing of memory.
 	DefaultMemory = 1024 * mib

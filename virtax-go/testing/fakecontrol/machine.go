@@ -97,7 +97,7 @@ func (s machineServer) Create(_ context.Context, r *machinepb.CreateRequest) (*c
 	named := r.GetOn()
 	if m.from != nil && !m.from.Ready {
 		// Only the worker the point was captured on has it. What control says when that one is full is
-		// unverified until S3.
+		// unverified.
 		if named != "" && named != m.from.on || m.from.on == "" {
 			return nil, pointNotReady(m.from.Id)
 		}
@@ -110,7 +110,7 @@ func (s machineServer) Create(_ context.Context, r *machinepb.CreateRequest) (*c
 	m.Id, m.On = s.id("mch"), proto.String(on)
 	s.machines.put(m.Id, m)
 	s.happen(&clusterapi.Event{What: &clusterapi.Event_MachineCreated{MachineCreated: &clusterapi.MachineCreated{Machine: m.Id}}})
-	// The answer has the addresses already, which is unverified until S3. The machine is not running in
+	// The answer has the addresses already. The machine is not running in
 	// it, as reference_api shows.
 	answer := proto.CloneOf(m.Placed)
 	s.kick(m)
@@ -129,7 +129,7 @@ func (c *Control) fromDisk(m *machine, r *machinepb.CreateRequest, boot string, 
 		return err
 	}
 	m.Name, m.Labels, m.Tags = described.name, described.labels, described.tags
-	// The defaults of 1 processor and 1 GiB are the clients', not the API's. Unverified until S3.
+	// The defaults of 1 processor and 1 GiB are the clients', not the API's. Unverified.
 	if size.GetCpus() == 0 {
 		return notGiven("size.cpus")
 	}
@@ -166,7 +166,7 @@ func (c *Control) fromPoint(m *machine, r *machinepb.CreateRequest, id string) e
 	m.Shape = proto.CloneOf(p.Shape)
 	m.Shape.Devices = nil
 	m.Inside, m.Needs, m.from = proto.CloneOf(p.inside), proto.CloneOf(p.Needs), p
-	// Unverified until S3: a store that was removed since the capture. A point does not hold it.
+	// Unverified: a store that was removed since the capture. A point does not hold it.
 	if err := c.environmentThere(m.Inside.GetEnvironment()); err != nil {
 		return err
 	}
@@ -395,7 +395,7 @@ func (s machineServer) Remove(_ context.Context, r *machinepb.RemoveRequest) (*m
 }
 
 // want asks for another phase. An operation that the machine is already on its way to is refused like
-// any other that its phase does not allow; what control does then is unverified until S3.
+// any other that its phase does not allow; what control does then is unverified.
 func (c *Control) want(id string, to modelpb.Phase, from ...modelpb.Phase) (*clusterpb.Wanted, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -486,7 +486,7 @@ func (s machineServer) Capture(_ context.Context, r *machinepb.CaptureRequest) (
 			return nil, err
 		}
 		// The frozen disk keeps the name and the labels of the disk it is of, as in the TypeScript fake.
-		// So a List by label finds both, unless it asks for frozen or not. Unverified until S3.
+		// So a List by label finds both, unless it asks for frozen or not. Unverified.
 		frozen := proto.CloneOf(source)
 		frozen.Id, frozen.Frozen, frozen.Ready, frozen.Pinned, frozen.Made = s.id("dsk"), true, false, nil, now()
 		s.disks.put(frozen.Id, frozen)
@@ -558,7 +558,7 @@ func (s machineServer) Resize(_ context.Context, r *machinepb.ResizeRequest) (*c
 		if had := m.Shape.GetMemory(); memory > had {
 			w := s.worker(m.GetOn())
 			if lack := s.lacks(w, cpus, memory-had); lack != "" {
-				return NoRoom(w.name + " " + lack) // unverified until S3
+				return NoRoom(w.name + " " + lack) // unverified
 			}
 		}
 		m.Shape.Cpus, m.Shape.Memory = cpus, memory

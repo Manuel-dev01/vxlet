@@ -69,7 +69,7 @@ type CertificateConfig struct {
 // the verb approve on signers with the name kubernetes.io/kubelet-serving.
 //
 // k3s gives its controller manager the server CA for this signer, and has the API server check kubelets
-// against the same CA (pkg/daemons/control/server.go). Read there; unverified until S4.
+// against the same CA (pkg/daemons/control/server.go).
 type Certificate struct {
 	cfg     CertificateConfig
 	log     *slog.Logger

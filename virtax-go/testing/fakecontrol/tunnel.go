@@ -28,7 +28,7 @@ func (c *Control) OnRead(read func(machine, path string) ([]byte, error)) {
 }
 
 // Tunnel carries one TCP connection. That the end of the caller's stream ends one side of the connection and
-// leaves the other open is unverified until S3.
+// leaves the other open is unverified.
 func (s insideServer) Tunnel(stream insidepb.Inside_TunnelServer) error {
 	request, err := stream.Recv()
 	if err != nil {

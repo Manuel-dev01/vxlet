@@ -282,7 +282,7 @@ func (s *begunStream) RecvMsg(into any) error {
 
 // mustGive holds the fields that control wants in each request, in the order it looks at them. One that
 // ends in [] is a list whose items may not be empty. The calls that are not here, List among them,
-// refuse nothing as left out. Unverified until S3: the list is the one of the TypeScript fake.
+// refuse nothing as left out. Unverified: the list is the one of the TypeScript fake.
 var mustGive = map[string][]string{
 	"Machine.Create":     {"start"},
 	"Machine.Get":        {"machine"},
