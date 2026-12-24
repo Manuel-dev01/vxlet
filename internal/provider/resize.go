@@ -99,10 +99,13 @@ type sizing struct {
 
 	refused resources // what the cluster would never give, so that it is not asked again
 	waits   resources // what it cannot give now,
+	lacks   *Waiting  // why,
 	again   time.Time // and when to ask again
 	since   time.Time // when the machine was given more memory,
 	had     uint64    // what the guest had before, or 0 when that is not known,
 	more    uint64    // and how much it was
+	// release is closed once no capture needs the machine as it was made; nil when nobody waits for that.
+	release chan struct{}
 }
 
 // resize has the pod's machine follow the pod's resources, and says when to look again.
@@ -113,9 +116,11 @@ func (w *worker) resize(ctx context.Context, pod *corev1.Pod, machine *clusterpb
 		s.seen = s.given
 	}
 	var err error
+	var marked bool
 	if asked := resourcesOf(pod); asked.equal(s.given) {
 		s.pending, s.refused = nil, nil
-	} else if err = w.mark(ctx, machine); err == nil && !asked.equal(s.refused) {
+		w.unmark(machine)
+	} else if marked, err = w.mark(ctx, pod, machine); marked && !asked.equal(s.refused) {
 		s.refused = nil
 		after, err = w.grow(ctx, pod, machine, asked)
 	}
@@ -126,18 +131,49 @@ func (w *worker) resize(ctx context.Context, pod *corev1.Pod, machine *clusterpb
 	return min(after, w.grown(ctx, machine)), err
 }
 
-// mark notes on a machine that its pod is no longer like the others of its ReplicaSet.
-func (w *worker) mark(ctx context.Context, machine *clusterpb.Placed) error {
-	if hash := machine.GetLabels()[state.LabelInputsHash]; hash == "" || hash == resizedInputs {
-		return nil
+// mark notes on a machine that its pod is no longer like the others of its ReplicaSet. A capture that is under way comes
+// to its end first: the others are to have the size of the template, and it writes to the machine's labels too.
+func (w *worker) mark(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed) (done bool, err error) {
+	s := &w.sizing
+	if hash := machine.GetLabels()[state.LabelInputsHash]; hash == "" || hash == resizedInputs && s.release == nil {
+		return true, nil
 	}
-	labels := state.Labels(machine.GetLabels()).With(state.LabelInputsHash, resizedInputs)
-	_, err := w.p.Virtax.Machine.Update(ctx, &machinepb.UpdateRequest{Machine: machine.GetId(), Described: &modelpb.Described{Labels: &modelpb.Labels{Labels: labels}}})
+	if s.release == nil {
+		s.release = w.release(pod, machine)
+	}
+	if s.release != nil {
+		select {
+		case <-s.release:
+		default: // the worker is woken then
+			s.pending = &Waiting{Reason: corev1.PodReasonDeferred, Message: "the pod may be being captured, for others to start from its memory"}
+			return false, nil
+		}
+	}
+	now, err := w.p.Virtax.Machine.Get(ctx, &machinepb.GetRequest{Machine: machine.GetId()})
 	if err != nil {
-		return fmt.Errorf("mark the machine before it is resized: %w", err)
+		return false, fmt.Errorf("look at the machine before it is resized: %w", err)
+	}
+	labels := state.Labels(now.GetLabels()).With(state.LabelInputsHash, resizedInputs)
+	_, err = w.p.Virtax.Machine.Update(ctx, &machinepb.UpdateRequest{Machine: machine.GetId(), Described: &modelpb.Described{Labels: &modelpb.Labels{Labels: labels}}})
+	if err != nil {
+		return false, fmt.Errorf("mark the machine before it is resized: %w", err)
 	}
 	machine.Labels = labels // the rest of this step goes by it too
-	return nil
+	if w.p.Forks != nil {
+		w.p.Forks.Resized(pod, machine.GetId())
+	}
+	s.release = nil
+	return true, nil
+}
+
+// unmark is for a pod that is to stay as it is after all, before its machine was marked. It may be captured again.
+func (w *worker) unmark(machine *clusterpb.Placed) {
+	select {
+	case <-w.sizing.release:
+		w.stays(machine)
+		w.sizing.release = nil
+	default: // there is none, or the worker is woken once it is over
+	}
 }
 
 // grow asks for a larger machine when the pod needs one.
@@ -149,7 +185,8 @@ func (w *worker) grow(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 		return idle, nil
 	}
 	later := func(wait time.Duration, why string) (time.Duration, error) {
-		s.pending, s.waits, s.again = &Waiting{Reason: corev1.PodReasonDeferred, Message: why}, asked, time.Now().Add(wait)
+		s.lacks, s.waits, s.again = &Waiting{Reason: corev1.PodReasonDeferred, Message: why}, asked, time.Now().Add(wait)
+		s.pending = s.lacks
 		return wait, nil
 	}
 	for _, container := range mapping.Besides(pod) {
@@ -183,6 +220,7 @@ func (w *worker) grow(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 		return idle, nil // and an event comes when it runs
 	}
 	if left := time.Until(s.again); left > 0 && asked.equal(s.waits) {
+		s.pending = s.lacks // it can have been something else meanwhile
 		return left, nil
 	}
 
@@ -337,8 +375,10 @@ func (s *sizing) tell(pod *corev1.Pod, was, status *corev1.PodStatus, now metav1
 	set(corev1.PodResizeInProgress, s.growing)
 }
 
-// underway says that the guest may still be taking in what its machine was given.
-func (s *sizing) underway() bool { return s.growing != nil && s.growing.Reason == "" }
+// underway says that the guest may still be taking in what its machine was given, or that the machine is about to grow.
+func (s *sizing) underway() bool {
+	return s.release != nil || s.growing != nil && s.growing.Reason == ""
+}
 
 func (s *sizing) known() bool { return s != nil && s.given != nil }
 

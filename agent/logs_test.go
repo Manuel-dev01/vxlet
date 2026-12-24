@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Manuel-dev01/vxlet/agent/guest"
 )
 
 // texts gives a log's lines as "STREAM TAG TEXT".
@@ -178,6 +180,41 @@ func TestLogFollow(t *testing.T) {
 	}
 	if got := texts(t, out.String()); got != want.String() {
 		t.Errorf("got %d bytes, want %d", len(got), want.Len())
+	}
+}
+
+// firstWrite says when the first write came, and holds it up until it may go on.
+type firstWrite struct{ came, goes chan struct{} }
+
+func (f firstWrite) Write(p []byte) (int, error) {
+	select {
+	case <-f.goes:
+	default:
+		close(f.came)
+		<-f.goes
+	}
+	return len(p), nil
+}
+
+// Whoever follows a log is known to from the first line on: what was there before can take long to be read.
+func TestLogFollowedFromItsStart(t *testing.T) {
+	dir := t.TempDir()
+	wrote(t, dir, "a\n")
+	r, _ := reading(dir, true)
+	out := firstWrite{make(chan struct{}), make(chan struct{})}
+	r.out = out
+	over := make(chan error, 1)
+	go func() { over <- r.write(0, -1, true) }()
+	<-out.came
+	if !(guest.Linux{}).Followed(dir) {
+		t.Error("nobody is said to follow it")
+	}
+	close(out.goes)
+	if err := <-over; err != nil {
+		t.Error(err)
+	}
+	if (guest.Linux{}).Followed(dir) {
+		t.Error("it is still said to be followed")
 	}
 }
 

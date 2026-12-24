@@ -643,6 +643,14 @@ func (s *Scaler) Gone(pod *corev1.Pod) {
 	}
 }
 
+// Resized is to be called when a pod that runs is no longer like the others of its ReplicaSet, once its machine's label
+// says so and after Release. When others wait for its memory, another takes its place at once.
+func (s *Scaler) Resized(pod *corev1.Pod, machine string) {
+	s.machines.forget() // the last list has it as it was
+	s.Stays(machine)
+	s.Gone(pod)
+}
+
 // Holds says whether a point still refers to what a pod had to itself. A point names the secret stores of
 // the machine it was captured from, the pod's own among them, and a fork starts with them. So that store has
 // to stay for as long as this says so, also when the pod is gone.

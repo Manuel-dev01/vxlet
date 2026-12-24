@@ -112,6 +112,26 @@ func TestPreviousLog(t *testing.T) {
 	}
 }
 
+// The first time a command is started again at once, and what it writes then is not of the run before.
+func TestPreviousLogOfARunThatIsFollowedAtOnce(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	pod := podOf("web")
+	r.create(pod)
+	r.runs(begins)
+	r.ready(pod)
+	r.writes("a1")
+	time.Sleep(between)
+	r.runs(func(runs *guest.Runs) {
+		runs.End(time.Now(), 1, 0, "")
+		runs.Begin(time.Now().Add(2 * time.Millisecond))
+	})
+	time.Sleep(20 * time.Millisecond)
+	r.writes("b1")
+	r.until("it runs again", func() bool { return r.container(pod).RestartCount == 1 })
+	r.previousIs("web", "a1")
+}
+
 // The log of a machine goes when it is stopped, and vxlet stops it for a container that fails its liveness probe.
 func TestPreviousLogOfAMachineThatWasStopped(t *testing.T) {
 	t.Parallel()
