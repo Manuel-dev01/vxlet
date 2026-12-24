@@ -40,7 +40,13 @@ YAML
   rolled "$1"
 }
 
-to() { k scale "deployment/$1" --replicas="$2" >/dev/null; rolled "$1" 300; }
+# to NAME COUNT: scales, and waits until just that many are there and ready. Right after another change of the scale,
+# kubectl rollout status can go by the count from before it, and be content too early.
+to() { k scale "deployment/$1" --replicas="$2" >/dev/null; rolled "$1" 300; eventually 60 are "$1" "$2"; }
+are() {
+  k get pods -l "app=$1" -o json | jq -e --argjson want "$2" '[.items[] | select(.metadata.deletionTimestamp == null)] |
+    length == $want and all(any(.status.conditions[]?; .type == "Ready" and .status == "True"))' >/dev/null
+}
 
 # numbers NAME: how many different numbers its replicas have. Each has to give its own host name and address.
 numbers() {
