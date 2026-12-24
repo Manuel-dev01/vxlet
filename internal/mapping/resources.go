@@ -31,7 +31,7 @@ func Resources(pod *corev1.Pod, workerMemory uint64) *modelpb.Size {
 	if quantity := amount(pod, corev1.ResourceMemory); quantity != nil {
 		memory = max(MinMemory, (uint64(quantity.Value())+mib-1)/mib*mib)
 		if memory > workerMemory && workerMemory > 0 {
-			memory = max(MinMemory, workerMemory/mib*mib, requested(pod))
+			memory = max(MinMemory, workerMemory/mib*mib, requested(pod, *quantity))
 		}
 	}
 	most := &modelpb.MostGiven{Cpus: proto.Uint32(cpus), Memory: proto.Uint64(memory)}
@@ -49,13 +49,24 @@ func Resources(pod *corev1.Pod, workerMemory uint64) *modelpb.Size {
 	return &modelpb.Size{Cpus: cpus, Memory: memory, Most: most}
 }
 
-// requested is the memory that the pod asks for, in whole MiB.
-func requested(pod *corev1.Pod) uint64 {
+// requested is the memory that the pod asks for, in whole MiB. A request that equals the limit says nothing:
+// Kubernetes gives it to every pod that has a limit alone.
+func requested(pod *corev1.Pod, limit resource.Quantity) uint64 {
 	quantity, there := pod.Spec.Containers[0].Resources.Requests[corev1.ResourceMemory]
 	if !there && pod.Spec.Resources != nil {
 		quantity = pod.Spec.Resources.Requests[corev1.ResourceMemory]
 	}
+	if quantity.Cmp(limit) == 0 && len(pod.Spec.Containers[0].Resources.Limits)+len(limitsOf(pod)) > 0 {
+		return 0
+	}
 	return (uint64(quantity.Value()) + mib - 1) / mib * mib
+}
+
+func limitsOf(pod *corev1.Pod) corev1.ResourceList {
+	if pod.Spec.Resources == nil {
+		return nil
+	}
+	return pod.Spec.Resources.Limits
 }
 
 // amount is the container's limit, the pod's own limit, the container's request or the pod's own

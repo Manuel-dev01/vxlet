@@ -84,7 +84,7 @@ if [ -z "$machine" ]; then
     server
     # The machine is the control plane alone: vxlet's virtual node runs the pods.
     --disable-agent
-    --disable=traefik,servicelb,metrics-server,local-storage
+    --disable=traefik,servicelb,metrics-server,local-storage,gateway-api-crd
     --flannel-backend=none
     --disable-network-policy
     # By default k3s reaches kubelets only through a tunnel its own agent opens,

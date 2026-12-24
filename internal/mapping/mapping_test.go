@@ -188,6 +188,7 @@ func TestResources(t *testing.T) {
 		{"resize policy leaves room", nil, list("2", "512Mi"), nil, []corev1.ContainerResizePolicy{
 			{ResourceName: corev1.ResourceMemory, RestartPolicy: corev1.NotRequired}}, 2, 512 * mib, 2, 1024 * mib},
 		{"a limit larger than any worker", list("", "1Gi"), list("", "32Gi"), nil, nil, 1, 8192 * mib, 1, 8192 * mib},
+		{"the same with the request that Kubernetes adds", list("", "32Gi"), list("", "32Gi"), nil, nil, 1, 8192 * mib, 1, 8192 * mib},
 		{"a request larger than any worker", list("", "16Gi"), nil, nil, nil, 1, 16384 * mib, 1, 16384 * mib},
 		{"no room to grow into", nil, list("", "6Gi"), nil, []corev1.ContainerResizePolicy{
 			{ResourceName: corev1.ResourceMemory, RestartPolicy: corev1.NotRequired}}, 1, 6144 * mib, 1, 8192 * mib},

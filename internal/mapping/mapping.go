@@ -133,7 +133,7 @@ type Token struct {
 	ExpirationSeconds int64
 }
 
-// Skipped tells of a variable that is left out. Event is the reason of the event about it.
+// Skipped tells of something that is left out, such as a variable. Event is the reason of the event about it.
 type Skipped struct{ Event, Message string }
 
 // Plan is what a pod needs of virtax.
@@ -309,7 +309,8 @@ func (b *builder) warnings() {
 		b.plan.Warnings = append(b.plan.Warnings, fmt.Sprintf(format, args...))
 	}
 	if limit := amount(b.pod, corev1.ResourceMemory); limit != nil && uint64(limit.Value()) > b.size.GetMemory() {
-		warn("the memory limit %s is more than a worker has, so the machine gets %d MiB", limit, b.size.GetMemory()/mib)
+		b.plan.Skipped = append(b.plan.Skipped, Skipped{"MemoryLimitCapped",
+			fmt.Sprintf("The memory limit %s is more than a worker has, so the machine gets %d MiB", limit, b.size.GetMemory()/mib)})
 	}
 	if s := b.pod.Spec.SecurityContext; s != nil {
 		if s.FSGroup != nil {
