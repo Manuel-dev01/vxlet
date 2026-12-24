@@ -1,0 +1,38 @@
+# Builds the demo's model server with its model inside, and pushes it to ghcr.io.
+# It runs only when somebody starts it. A tag is never used twice: vxlet tells
+# images apart by their digest, but whoever reads a manifest goes by the tag.
+#
+# A new package is private. virtax fetches without signing in, so make it public
+# once by hand: Packages, the package, Package settings.
+name: model image
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "A new tag, such as s2"
+        required: true
+permissions:
+  contents: read
+  packages: write
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Check the tag
+        run: '[[ $TAG =~ ^[a-z0-9][a-z0-9.-]{0,30}$ ]] || { echo "not a tag: $TAG"; exit 1; }'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Sign in
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          printf %s "$TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/vxlet-model-server:$TAG" >> "$GITHUB_ENV"
+      - name: The tag has to be new
+        run: if podman manifest inspect "docker://$IMAGE" >/dev/null 2>&1; then echo "$IMAGE is there already"; exit 1; fi
+      - name: Build
+        run: podman build -t "$IMAGE" demo/model-server
+      - name: Push
+        run: podman push "$IMAGE"
