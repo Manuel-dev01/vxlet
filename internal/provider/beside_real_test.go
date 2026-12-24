@@ -414,7 +414,7 @@ func TestKillIsForTheRunWhoseProbeFailed(t *testing.T) {
 				case slices.Contains(command.Args, "goodbye"):
 					healed.Store(true)
 					of, _ := r.agents.Load(command.Machine)
-					sleep(ctx, 1100*time.Millisecond) // the times in a status are in seconds
+					sleep(ctx, 1100*time.Millisecond)              // the times in a status are in seconds
 					if m := of.(inGuest).Machine; name == "main" { // as its shim does when init starts it again
 						m.Runs(func(runs *guest.Runs) { runs.End(time.Now(), 0, 0, ""); runs.Begin(time.Now()) })
 					} else {
