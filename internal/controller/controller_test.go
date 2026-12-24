@@ -21,6 +21,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -414,7 +415,9 @@ func TestRun(t *testing.T) {
 			return false
 		}
 		told = all.Nodes[0]
-		return len(told.Pods) == int(replicas) && len(told.Points) == 1 && told.Points[0].Forks == int(replicas)-1
+		// It is written every 5 s, and one written while the last replicas started has them as they were then.
+		starts := slices.ContainsFunc(told.Pods, func(pod report.Pod) bool { return pod.Phase != "running" })
+		return !starts && len(told.Pods) == int(replicas) && len(told.Points) == 1 && told.Points[0].Forks == int(replicas)-1
 	})
 	if told.Node != "virtax-amd64" || told.Cluster != "test" || told.Version != "v1.37.1+vxlet.test" {
 		t.Errorf("the status is of %q, %q, %q", told.Node, told.Cluster, told.Version)
