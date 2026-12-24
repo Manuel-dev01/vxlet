@@ -36,7 +36,10 @@ func (p *Provider) container(ctx context.Context, namespace, name, container str
 	if client.Is(err, "no-such-machine") {
 		return nil, errdefs.NotFoundf("the machine of the pod %s/%s is gone", namespace, name)
 	}
-	return machine, err
+	if err != nil {
+		return nil, err
+	}
+	return w.roused(ctx, machine) // sleep.go
 }
 
 // running is container for what needs one that runs.
@@ -45,7 +48,7 @@ func (p *Provider) running(ctx context.Context, namespace, name, container strin
 	if err != nil {
 		return nil, err
 	}
-	// A hibernated or paused machine is for virtax to refuse, or to wake one day.
+	// A paused machine is for virtax to refuse, and so is one that is hibernated and not for scale-to-zero.
 	if machine.GetPhase() == modelpb.Phase_PHASE_STOPPED {
 		return nil, errdefs.InvalidInputf("the container of the pod %s/%s does not run", namespace, name)
 	}
@@ -55,7 +58,13 @@ func (p *Provider) running(ctx context.Context, namespace, name, container strin
 // GetContainerLogs is kubectl logs.
 func (p *Provider) GetContainerLogs(
 	ctx context.Context, namespace, podName, containerName string, opts api.ContainerLogOpts,
-) (io.ReadCloser, error) {
+) (_ io.ReadCloser, err error) {
+	end := p.use(namespace, podName) // sleep.go
+	defer func() {
+		if err != nil {
+			end()
+		}
+	}()
 	machine, err := p.container(ctx, namespace, podName, containerName)
 	if err != nil {
 		return nil, err
@@ -64,9 +73,11 @@ func (p *Provider) GetContainerLogs(
 	beside := p.besideName(namespace, podName, containerName)
 	kept := p.logPath(types.UID(machine.GetLabels()[state.LabelPodUID]), beside)
 	if _, err := os.Stat(kept); err == nil || machine.GetPhase() == modelpb.Phase_PHASE_STOPPED {
-		return inside.KeptLog(kept, opts)
+		log, err := inside.KeptLog(kept, opts)
+		return inUse{log, end}, err
 	}
-	return p.streams.Of(beside).Logs(ctx, machine.GetId(), opts)
+	log, err := p.streams.Of(beside).Logs(ctx, machine.GetId(), opts)
+	return inUse{log, end}, err
 }
 
 // RunInContainer is kubectl exec. The command runs as the user and in the directory of the container's own.
@@ -74,6 +85,7 @@ func (p *Provider) GetContainerLogs(
 func (p *Provider) RunInContainer(
 	ctx context.Context, namespace, podName, containerName string, cmd []string, attach api.AttachIO,
 ) error {
+	defer p.use(namespace, podName)() // sleep.go
 	machine, err := p.running(ctx, namespace, podName, containerName)
 	if err != nil {
 		return err
@@ -89,6 +101,7 @@ func (p *Provider) RunInContainer(
 func (p *Provider) AttachToContainer(
 	ctx context.Context, namespace, podName, containerName string, attach api.AttachIO,
 ) error {
+	defer p.use(namespace, podName)() // sleep.go
 	machine, err := p.running(ctx, namespace, podName, containerName)
 	if err != nil {
 		return err
@@ -98,6 +111,7 @@ func (p *Provider) AttachToContainer(
 
 // PortForward is one connection of kubectl port-forward.
 func (p *Provider) PortForward(ctx context.Context, namespace, pod string, port int32, stream io.ReadWriteCloser) error {
+	defer p.use(namespace, pod)() // sleep.go
 	machine, err := p.running(ctx, namespace, pod, "")
 	if err != nil {
 		return err

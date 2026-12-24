@@ -82,6 +82,9 @@ type worker struct {
 	// unaskedAt is when the pod was last seen without a request to move it.
 	unaskedAt time.Time
 
+	slumber slumber       // sleep.go; most of it with mu held
+	probes  inside.Probes // the connections of the probes, for sleep.go
+
 	// The rest is for the worker's own goroutine.
 	last    *clusterpb.Placed // the machine as last seen
 	image   string            // the pod's image by digest, when this controller fetched it
@@ -875,6 +878,9 @@ func (w *worker) watch(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 		// It was started again, also when the answer to that was lost. What it was stopped for is over.
 		w.startedAgain(machine)
 	}
+	if done, after, err := w.slumbers(ctx, pod, machine, &seen); done { // sleep.go
+		return after, err
+	}
 	switch machine.GetPhase() {
 	case modelpb.Phase_PHASE_RUNNING:
 		var after time.Duration
@@ -891,6 +897,7 @@ func (w *worker) watch(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 			}
 			after, err = w.serve(ctx, pod, machine, &seen)
 		}
+		w.dozes(pod, machine, &seen) // sleep.go
 		if seen.ready && w.times.Ready.IsZero() {
 			w.times.Ready = time.Now()
 		}

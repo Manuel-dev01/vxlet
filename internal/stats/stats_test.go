@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"strings"
 	"sync"
@@ -442,6 +443,36 @@ func TestBetween(t *testing.T) {
 	}
 }
 
+// A pod whose machine is hibernated has figures all the same: its counter stands still, also for a controller that
+// started meanwhile, and nobody asks its agent.
+func TestAPodThatSleeps(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newCluster(t)
+		web := c.cold("web")
+		web.use(0.5)
+		s := c.source()
+		time.Sleep(20 * time.Second)
+		before := read(t, scrape(t, s, "/metrics/resource"))["pod_cpu_usage_seconds_total shop/web"].value
+		c.pods[0].Asleep, c.pods[0].UsedBefore = true, uint64(before*1e9)
+		web.set(func(g *guest) { g.silent = true })
+		for _, source := range []*Source{s, c.source()} {
+			for range 2 {
+				time.Sleep(15 * time.Second)
+				now := read(t, scrape(t, source, "/metrics/resource"))
+				if cpu, there := now["pod_cpu_usage_seconds_total shop/web"]; !there || !near(cpu.value, before, 1e-6) || !cpu.at.Equal(time.Now().Truncate(time.Millisecond)) {
+					t.Errorf("the processor is %+v, want %g", cpu, before)
+				}
+				if memory := now["pod_memory_working_set_bytes shop/web"].value; memory != 1 {
+					t.Errorf("the memory is %g", memory)
+				}
+				if now["resource_scrape_error"].value != 0 {
+					t.Error("a pod that sleeps counts as one that does not answer")
+				}
+			}
+		}
+	})
+}
+
 func TestSharesOfSeveralContainers(t *testing.T) {
 	start := time.Unix(1000, 0)
 	pod := Pod{Machine: "m", Container: "main", StartedAt: start, Others: []Container{{"log", start.Add(time.Second)}, {"idle", start}}}
@@ -486,5 +517,21 @@ func TestSharesOfSeveralContainers(t *testing.T) {
 		if got := show(s.shares(c.pod, sample, podStats(c.pod, sample, total).Containers[0], total.used < before)); got != c.want {
 			t.Errorf("sample %d:\ngot  %s\nwant %s", i, got, c.want)
 		}
+	}
+}
+
+// Each container of a pod that sleeps keeps its counter, and none has a figure that is nothing.
+func TestSharesWhileAsleep(t *testing.T) {
+	start := time.Unix(1000, 0)
+	pod := Pod{Machine: "m", Container: "main", StartedAt: start, UsedBefore: 5, Others: []Container{{"log", start}, {"idle", start}}}
+	s := New(Config{})
+	s.counter("m").used, s.counter("m/log").used = 100, 30
+	sample := s.asleep(pod)
+	got := map[string][2]uint64{}
+	for _, one := range s.shares(pod, sample, podStats(pod, sample, s.counter("m")).Containers[0], false) {
+		got[one.Name] = [2]uint64{*one.CPU.UsageCoreNanoSeconds, *one.Memory.WorkingSetBytes}
+	}
+	if want := map[string][2]uint64{"main": {70, 1}, "log": {30, 1}, "idle": {1, 1}}; !maps.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }

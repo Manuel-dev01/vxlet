@@ -85,6 +85,8 @@ type Control struct {
 	addresses map[string]uint32 // the last address given out, by network
 	images    map[string]image
 	exec      func(context.Context, Command) (Ran, error)
+	tunnel    func(machine, address string, port uint32) string
+	read      func(machine, path string) ([]byte, error)
 	holdMoves MoveStep
 	moveSpan  time.Duration
 	offMoves  []string // why the next moves are called off

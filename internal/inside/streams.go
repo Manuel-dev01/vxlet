@@ -401,6 +401,11 @@ func (s *Streams) Attach(context.Context, string, api.AttachIO) error { return E
 //
 // The caller closes the stream, as virtual-kubelet does; that ends a read that is still under way.
 func (s *Streams) PortForward(ctx context.Context, machine string, port int32, stream io.ReadWriteCloser) error {
+	return s.Connect(ctx, machine, "", port, stream)
+}
+
+// Connect is PortForward to an address of the machine's. An empty one is the cluster's choice.
+func (s *Streams) Connect(ctx context.Context, machine, address string, port int32, stream io.ReadWriteCloser) error {
 	if port < 1 || port > 65535 {
 		return fmt.Errorf("%d is not a port", port)
 	}
@@ -410,9 +415,13 @@ func (s *Streams) PortForward(ctx context.Context, machine string, port int32, s
 	if err != nil {
 		return client.FromError(err)
 	}
+	to := &insidepb.Port{Port: uint32(port)}
+	if address != "" {
+		to.Address = &address
+	}
 	// A failure to send shows in Recv, with its reason.
 	_ = tunnel.Send(&insidepb.TunnelRequest{Request: &insidepb.TunnelRequest_Start{Start: &insidepb.TunnelStart{
-		Machine: machine, To: &insidepb.TunnelStart_Port{Port: &insidepb.Port{Port: uint32(port)}},
+		Machine: machine, To: &insidepb.TunnelStart_Port{Port: to},
 	}}})
 
 	quiet := time.AfterFunc(s.quiet, func() {

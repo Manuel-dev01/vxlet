@@ -60,6 +60,8 @@ type ProberConfig struct {
 	// than that is ago begins at a random time within its period, so that the probes of all pods do not
 	// come at once. The zero value turns this off. It is never done for a fork or after a restart.
 	ControllerStarted time.Time
+	// Probes counts the connections that the probes make. It may be nil.
+	Probes *Probes
 
 	// The callbacks are called one at a time and in order, by Run. While one runs, the probes go on but
 	// no other callback comes, and a restarted container is not probed yet. Any may be nil. They may
@@ -473,10 +475,12 @@ func (p *Prober) probe(ctx context.Context, probe *corev1.Probe) outcome {
 	request.TimeoutMs = uint32(timeout.Milliseconds())
 	ctx, cancel := context.WithTimeout(ctx, timeout+answerMargin)
 	defer cancel()
+	defer p.config.Probes.begin()()
 	result, err := p.agent.Probe(ctx, request)
 	if err != nil {
 		return unanswered(err)
 	}
+	p.config.Probes.count(probe, result)
 	if !result.GetSuccess() {
 		return failure(result.GetMessage())
 	}
