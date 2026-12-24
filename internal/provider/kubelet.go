@@ -60,8 +60,11 @@ func (p *Provider) GetContainerLogs(
 	if err != nil {
 		return nil, err
 	}
-	// Once the log is kept it is complete, and the machine may be about to stop.
 	beside := p.besideName(namespace, podName, containerName)
+	if w := p.find(types.NamespacedName{Namespace: namespace, Name: podName}); opts.Previous && beside == "" && w != nil {
+		return p.previousLog(ctx, w.pod(), machine, opts)
+	}
+	// Once the log is kept it is complete, and the machine may be about to stop.
 	kept := p.logPath(types.UID(machine.GetLabels()[state.LabelPodUID]), beside)
 	if _, err := os.Stat(kept); err == nil || machine.GetPhase() == modelpb.Phase_PHASE_STOPPED {
 		return inside.KeptLog(kept, opts)

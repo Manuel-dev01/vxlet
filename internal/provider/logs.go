@@ -68,22 +68,22 @@ func (w *worker) keepLog(ctx context.Context, machine *clusterpb.Placed, most ti
 	return true
 }
 
-// logAnew forgets the log that was kept of a container which runs again.
-func (w *worker) logAnew() {
-	w.logged, w.logTries = false, time.Time{}
-	w.p.dropLog(w.uid)
-}
-
 // dropLog removes the logs of a pod that is gone.
-func (p *Provider) dropLog(uid types.UID) {
+func (p *Provider) dropLog(uid types.UID) { p.dropLogBut(uid, "") }
+
+// dropLogBut removes the logs of a pod but for one of them.
+func (p *Provider) dropLogBut(uid types.UID, stays string) {
 	path := p.logPath(uid, "")
 	if path == "" {
 		return
 	}
 	more, _ := filepath.Glob(p.logPath(uid, "*"))
 	for _, path := range append(more, path) {
+		if path == stays {
+			continue
+		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			p.Log.Warn("the log of a pod that is gone could not be removed", "uid", uid, "error", err)
+			p.Log.Warn("the log of a pod could not be removed", "uid", uid, "error", err)
 		}
 	}
 }

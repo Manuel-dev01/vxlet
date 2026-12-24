@@ -111,6 +111,18 @@ func KeptLog(path string, opts api.ContainerLogOpts) (io.ReadCloser, error) {
 	if opts.Previous {
 		return nil, errPrevious
 	}
+	lines, err := readKept(path)
+	if err != nil {
+		return nil, err
+	}
+	if opts.Tail > 0 {
+		lines = lines[max(0, len(lines)-opts.Tail):]
+	}
+	return newLogReader((*kept)(&lines), func() {}, opts), nil
+}
+
+// readKept reads a log that KeepLog kept.
+func readKept(path string) ([]*insidepb.Line, error) {
 	file, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, errdefs.NotFound("the container has ended, and its log was not kept")
@@ -139,10 +151,7 @@ func KeptLog(path string, opts api.ContainerLogOpts) (io.ReadCloser, error) {
 		}
 		lines = append(lines, line)
 	}
-	if opts.Tail > 0 {
-		lines = lines[max(0, len(lines)-opts.Tail):]
-	}
-	return newLogReader((*kept)(&lines), func() {}, opts), nil
+	return lines, nil
 }
 
 // kept gives the lines of a kept log.

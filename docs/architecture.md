@@ -84,6 +84,8 @@ The status is written as a patch of the pod's `status` that also tests the pod's
 
 **When the command ends**, the shim records its exit code and starts it again as the restart policy says, with the kubelet's waits. The machine stays. If the command is not to run again, the shim holds the machine until vxlet has read the result. The log of a pod that has ended is kept on the host, at most 10 MiB, until the pod is deleted ([logs.go](../internal/provider/logs.go)), since virtax has none for a stopped machine.
 
+virtax has one log for the machine, and not one for each run of the command. `kubectl logs --previous` cuts the last run out of it by the times that the agent tells ([previous.go](../internal/provider/previous.go)). When the machine itself was stopped and started again, as after a failed liveness probe, the log of the run before was kept on the host. A run whose lines virtax no longer has gives a shorter log or an empty one. A machine that something other than vxlet stopped leaves no log, and the command then says so.
+
 **When the pod is deleted**, vxlet runs `preStop`, stops the machine with the pod's grace period, forces it when that is over, and removes the machine, its root disk and its secret store. The pod stays in the Kubernetes API until the machine is gone. So a StatefulSet's next pod cannot start on a disk that the last one still writes to.
 
 ## Networking

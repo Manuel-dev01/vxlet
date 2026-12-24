@@ -144,7 +144,7 @@ These are not applied either, and nothing says so yet: `privileged`, `capabiliti
 
 These do not work:
 
-- `kubectl attach`, and `kubectl logs --previous`;
+- `kubectl attach`;
 - reaching a Service from outside the cluster: node ports, external IPs and load balancers. `kubectl port-forward` works;
 - `internalTrafficPolicy: Local` on a Service, and Services over SCTP or IPv6;
 - NetworkPolicies, which are not enforced;
