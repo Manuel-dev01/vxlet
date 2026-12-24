@@ -60,6 +60,7 @@ type sample struct {
 	accepted uint64 // connections
 	probed   uint64 // those of them that were probes
 	used     uint64 // of the processor, in nanoseconds
+	open     uint32 // connections from outside that are open at that moment
 }
 
 // visited says whether somebody connected to a pod between two samples. What does not fit counts as such.
@@ -79,6 +80,8 @@ func (s sample) since(before sample) string {
 	switch {
 	case visited != "":
 		return visited
+	case s.open > 0 || before.open > 0: // it is used until its connections end, not only when they begin
+		return "it has or had a connection open"
 	case float64(s.used-before.used) >= mostUse*float64(s.at.Sub(before.at)):
 		return "it used the processor"
 	}
@@ -297,7 +300,7 @@ func (m *Manager) sample(ctx context.Context, pod Pod) (sample, error) {
 				return sample{}, err
 			}
 			if connected, after, _ := pod.Probes.Seen(); after == before {
-				return sample{at: time.Now(), accepted: said.GetConnectionsAccepted(), probed: connected, used: said.GetCpuUsageCoreNanoseconds()}, nil
+				return sample{at: time.Now(), accepted: said.GetConnectionsAccepted(), probed: connected, used: said.GetCpuUsageCoreNanoseconds(), open: said.GetConnectionsOpen()}, nil
 			}
 		}
 		if !wait(ctx, clearAgain) {

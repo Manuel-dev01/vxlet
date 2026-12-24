@@ -32,6 +32,7 @@ func TestSince(t *testing.T) {
 	before := sample{at: time.Unix(100, 0), accepted: 50, probed: 20, used: 1e9}
 	for name, c := range map[string]struct {
 		accepted, probed, used uint64 // more than before
+		open, wasOpen          uint32 // connections now, and at the look before
 		again                  bool   // the counters begin anew
 		inUse                  bool
 	}{
@@ -41,9 +42,12 @@ func TestSince(t *testing.T) {
 		"fewer than there were made": {accepted: 11, probed: 12, inUse: true},
 		"a little of the processor":  {used: 1.9e8},
 		"2% of a core":               {used: 2e8, inUse: true},
+		"a quiet connection":         {open: 1, wasOpen: 1, inUse: true},
+		"one that has ended since":   {wasOpen: 1, inUse: true},
 		"another boot":               {again: true, inUse: true},
 	} {
-		now := sample{at: before.at.Add(10 * time.Second), accepted: 50 + c.accepted, probed: 20 + c.probed, used: 1e9 + c.used}
+		now := sample{at: before.at.Add(10 * time.Second), accepted: 50 + c.accepted, probed: 20 + c.probed, used: 1e9 + c.used, open: c.open}
+		before.open = c.wasOpen
 		if c.again {
 			now.accepted, now.used = 1, 5
 		}

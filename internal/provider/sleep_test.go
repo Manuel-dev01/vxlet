@@ -524,6 +524,27 @@ func TestStaysAwake(t *testing.T) {
 	}
 }
 
+// The time that a pod has to be unused for begins when a connection ends, and not when it began.
+func TestSleepsAWindowAfterTheLastConnection(t *testing.T) {
+	t.Parallel()
+	n := newNap(t)
+	n.visitors.Store(true)
+	pod := sleepy("web")
+	n.deploy(pod)
+	for tenths := range time.Duration(10) { // it ends at another moment between two tries to sleep each time
+		time.Sleep(window * (12 + tenths) / 10)
+		ended := time.Now()
+		n.visitors.Store(false)
+		n.until("it sleeps", func() bool { return n.phases()[0] == modelpb.Phase_PHASE_HIBERNATED })
+		if after := time.Since(ended); after < window {
+			t.Fatalf("it slept %s after its last connection, which is less than %s", after, window)
+		}
+		n.visitors.Store(true)
+		n.Waken(pod.UID)
+		n.until("it is awake", func() bool { return n.phases()[0] == modelpb.Phase_PHASE_RUNNING })
+	}
+}
+
 // quiet is a kubectl exec that wants nothing.
 type quiet struct{}
 

@@ -162,7 +162,8 @@ case_crowd() {
   eventually 60 all_are Ready
 }
 
-# A page that takes longer to come than the pods may be unused: its connection keeps them awake until it is there.
+# A page that takes longer to come than the pods may be unused: its connection keeps them awake until it is there,
+# and only then does the time begin that they have to be unused for.
 case_open() {
   all_are Ready || skip "the pods are not awake"
   k exec visitor -- curl -sS -m $((AFTER * 3 + 30)) http://web/cgi-bin/slow >"$WORK/open" &
@@ -171,6 +172,8 @@ case_open() {
   none_is vxlet.dev/Hibernated || fail "they sleep with a connection open"
   wait $held || fail "the connection was cut: $(cat "$WORK/open")"
   same done "$(cat "$WORK/open")" "the slow page"
+  sleep $((AFTER * 2 / 3))
+  all_are Ready || fail "they went to sleep right after the connection ended"
 }
 
 case_kubectl() {
