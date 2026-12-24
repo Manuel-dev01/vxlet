@@ -99,6 +99,7 @@ type sizing struct {
 
 	refused resources // what the cluster would never give, so that it is not asked again
 	waits   resources // what it cannot give now,
+	lacks   *Waiting  // why,
 	again   time.Time // and when to ask again
 	since   time.Time // when the machine was given more memory,
 	had     uint64    // what the guest had before, or 0 when that is not known,
@@ -149,7 +150,8 @@ func (w *worker) grow(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 		return idle, nil
 	}
 	later := func(wait time.Duration, why string) (time.Duration, error) {
-		s.pending, s.waits, s.again = &Waiting{Reason: corev1.PodReasonDeferred, Message: why}, asked, time.Now().Add(wait)
+		s.lacks, s.waits, s.again = &Waiting{Reason: corev1.PodReasonDeferred, Message: why}, asked, time.Now().Add(wait)
+		s.pending = s.lacks
 		return wait, nil
 	}
 	for _, container := range mapping.Besides(pod) {
@@ -183,6 +185,7 @@ func (w *worker) grow(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 		return idle, nil // and an event comes when it runs
 	}
 	if left := time.Until(s.again); left > 0 && asked.equal(s.waits) {
+		s.pending = s.lacks // it can have been something else meanwhile
 		return left, nil
 	}
 

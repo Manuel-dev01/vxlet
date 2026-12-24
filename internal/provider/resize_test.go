@@ -233,6 +233,30 @@ func TestResizeRefused(t *testing.T) {
 	}
 }
 
+// The status says why the pod does not have what it asks for now, also when it asked for the same a moment ago.
+func TestResizeAskedForAgain(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	pod := podOf("web", limited("1", "1Gi"))
+	r.create(pod)
+	r.ready(pod)
+	r.cluster.FailNext("Machine.Resize", fakecontrol.NoRoom("w-1 has too much on it"), 100)
+	for _, between := range []struct {
+		to   func(*corev1.Pod)
+		seen func()
+	}{
+		{limited("1", "512Mi"), func() { r.pending(pod, corev1.PodReasonInfeasible, "smaller") }},
+		{limited("1", "1Gi"), func() { r.noResize(pod, "1Gi") }},
+	} {
+		r.change(pod, limited("1", "2Gi"))
+		r.pending(pod, corev1.PodReasonDeferred, "too much")
+		r.change(pod, between.to)
+		between.seen()
+		r.change(pod, limited("1", "2Gi"))
+		r.pending(pod, corev1.PodReasonDeferred, "too much")
+	}
+}
+
 // An answer that was lost, and a cluster that is busy, are both asked again.
 func TestResizeAgain(t *testing.T) {
 	t.Parallel()
