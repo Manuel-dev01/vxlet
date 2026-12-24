@@ -1945,9 +1945,12 @@ type PodStats struct {
 	ConntrackEntries    uint64 `protobuf:"varint,17,opt,name=conntrack_entries,json=conntrackEntries,proto3" json:"conntrack_entries,omitempty"`
 	ConnectionsAccepted uint64 `protobuf:"varint,18,opt,name=connections_accepted,json=connectionsAccepted,proto3" json:"connections_accepted,omitempty"`
 	// The containers that are not the main one. What the pod uses besides is the main one's.
-	Containers    []*ContainerStats `protobuf:"bytes,19,rep,name=containers,proto3" json:"containers,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Containers []*ContainerStats `protobuf:"bytes,19,rep,name=containers,proto3" json:"containers,omitempty"`
+	// The TCP connections from outside to servers in the pod that are open now. It is not there when they cannot be
+	// counted.
+	ConnectionsOpen *uint32 `protobuf:"varint,20,opt,name=connections_open,json=connectionsOpen,proto3,oneof" json:"connections_open,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *PodStats) Reset() {
@@ -2111,6 +2114,13 @@ func (x *PodStats) GetContainers() []*ContainerStats {
 		return x.Containers
 	}
 	return nil
+}
+
+func (x *PodStats) GetConnectionsOpen() uint32 {
+	if x != nil && x.ConnectionsOpen != nil {
+		return *x.ConnectionsOpen
+	}
+	return 0
 }
 
 // ContainerStats is what one container uses, by its cgroup.
@@ -2339,7 +2349,7 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"onForkExit\x12$\n" +
 	"\x0eon_fork_output\x18\x06 \x01(\tR\fonForkOutput\x12\x17\n" +
 	"\atook_us\x18\a \x01(\rR\x06tookUs\"\x0e\n" +
-	"\fStatsRequest\"\xa5\x06\n" +
+	"\fStatsRequest\"\xea\x06\n" +
 	"\bPodStats\x12$\n" +
 	"\x0etime_unix_nano\x18\x01 \x01(\x03R\ftimeUnixNano\x12;\n" +
 	"\x1acpu_usage_core_nanoseconds\x18\x02 \x01(\x04R\x17cpuUsageCoreNanoseconds\x127\n" +
@@ -2363,7 +2373,9 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\x14connections_accepted\x18\x12 \x01(\x04R\x13connectionsAccepted\x12>\n" +
 	"\n" +
 	"containers\x18\x13 \x03(\v2\x1e.vxlet.agent.v1.ContainerStatsR\n" +
-	"containers\"\xf2\x01\n" +
+	"containers\x12.\n" +
+	"\x10connections_open\x18\x14 \x01(\rH\x00R\x0fconnectionsOpen\x88\x01\x01B\x13\n" +
+	"\x11_connections_open\"\xf2\x01\n" +
 	"\x0eContainerStats\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12;\n" +
 	"\x1acpu_usage_core_nanoseconds\x18\x02 \x01(\x04R\x17cpuUsageCoreNanoseconds\x127\n" +
@@ -2485,6 +2497,7 @@ func file_agent_v1_agent_proto_init() {
 		(*ProbeRequest_Tcp)(nil),
 		(*ProbeRequest_Grpc)(nil),
 	}
+	file_agent_v1_agent_proto_msgTypes[28].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

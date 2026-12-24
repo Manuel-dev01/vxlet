@@ -138,7 +138,12 @@ func (g inGuest) Stats(ctx context.Context, r *agentv1.StatsRequest) (*agentv1.P
 	if n == nil {
 		return g.sized(ctx, r) // resize_test.go
 	}
-	return &agentv1.PodStats{TimeUnixNano: time.Now().UnixNano(), ConnectionsAccepted: n.count(g.machine()).Load(), CpuUsageCoreNanoseconds: 1000 + n.used.Load()}, nil
+	open := uint32(0)
+	if n.visitors.Load() {
+		open = 1
+	}
+	return &agentv1.PodStats{TimeUnixNano: time.Now().UnixNano(), ConnectionsAccepted: n.count(g.machine()).Load(), ConnectionsOpen: &open,
+		CpuUsageCoreNanoseconds: 1000 + n.used.Load()}, nil
 }
 
 func newNap(t *testing.T, options ...fakecontrol.Option) *nap {
@@ -152,13 +157,6 @@ func newNap(t *testing.T, options ...fakecontrol.Option) *nap {
 			return ""
 		}
 		return n.serverOf(machine)
-	})
-	n.cluster.OnRead(func(_, path string) ([]byte, error) {
-		text := "  sl  local_address rem_address   st\n   0: 00000000:1F90 00000000:0000 0A 0 0 0\n"
-		if n.visitors.Load() && path == "/proc/net/tcp" {
-			text += "   1: 0700400A:1F90 FA00400A:9C40 01 0 0 0\n"
-		}
-		return []byte(text), nil
 	})
 	service := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "web", UID: "service"},
