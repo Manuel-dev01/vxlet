@@ -58,6 +58,7 @@ func TestStats(t *testing.T) {
 		"vmstat":                               "pgfault 77\npgmajfault 8\n",
 		"net/dev":                              "Inter-|   Receive  |  Transmit\n face |bytes packets errs\n  eth0:123456 10 1 0 0 0 0 0 654321 20 2 0 0 0 0 0\n    lo: 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9\n",
 		"net/snmp":                             "Ip: Forwarding DefaultTTL\nIp: 1 64\nTcp: RtoAlgorithm ActiveOpens PassiveOpens\nTcp: 1 31 42\n",
+		"net/tcp":                              heading + "   0: 00000000:0050 00000000:0000 0A 0 0 0\n   1: 0700400A:0050 0800400A:9C40 01 0 0 0\n",
 		"sys/net/netfilter/nf_conntrack_count": "6\n",
 		"1/stat":                               "", "20/stat": "",
 	} {
@@ -65,7 +66,7 @@ func TestStats(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s := New(Options{System: &fake{}, Root: root})
+	s := New(Options{System: &fake{address: "10.64.0.7"}, Root: root})
 	got, err := s.Stats(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -86,6 +87,7 @@ func TestStats(t *testing.T) {
 		"processes":    {uint64(got.Processes), 2},
 		"conntrack":    {got.ConntrackEntries, 6},
 		"accepted":     {got.ConnectionsAccepted, 42},
+		"open":         {uint64(got.GetConnectionsOpen()), 1},
 		"disk":         {got.FsUsedBytes, 40},
 	} {
 		if pair[0] != pair[1] {
@@ -95,7 +97,7 @@ func TestStats(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(root, "proc")); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.Stats(t.Context(), nil); err != nil || got.FsCapacityBytes != 100 {
+	if got, err := s.Stats(t.Context(), nil); err != nil || got.FsCapacityBytes != 100 || got.ConnectionsOpen != nil {
 		t.Errorf("with no /proc: %v, %v", got, err)
 	}
 }

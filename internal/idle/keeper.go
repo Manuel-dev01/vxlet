@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/netip"
 	"slices"
 	"strconv"
 	"sync"
@@ -19,7 +18,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
-	"github.com/Manuel-dev01/vxlet/internal/inside"
 )
 
 const (
@@ -443,18 +441,17 @@ func (m *Manager) visited(ctx context.Context, pods []Pod) error {
 	ctx, cancel := context.WithTimeout(ctx, askTime)
 	defer cancel()
 	for _, pod := range pods {
-		own, _ := netip.ParseAddr(pod.Status.PodIP)
-		n, err := m.streams.Visitors(ctx, pod.Machine, own)
-		if errors.Is(err, inside.ErrSockets) && ctx.Err() == nil {
-			m.blind.Do(func() {
-				m.Log.Warn("it cannot be seen whether pods have connections open, and one that is quiet for long breaks when its pod goes to sleep", "error", err)
-			})
-			return nil
-		}
+		said, err := agentv1.NewAgentClient(m.Virtax.GuestConn(pod.Machine, agentv1.ServiceName)).Stats(ctx, &agentv1.StatsRequest{})
 		if err != nil {
 			return err
 		}
-		if n > 0 {
+		if said.ConnectionsOpen == nil { // an agent from before it could count them
+			m.blind.Do(func() {
+				m.Log.Warn("it cannot be seen whether pods have connections open, and one that is quiet for long breaks when its pod goes to sleep", "pod", pod.Namespace+"/"+pod.Name)
+			})
+			continue
+		}
+		if n := said.GetConnectionsOpen(); n > 0 {
 			return fmt.Errorf("the pod %s has %d connections open", pod.Name, n)
 		}
 	}
