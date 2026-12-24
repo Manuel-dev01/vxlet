@@ -21,10 +21,15 @@ import (
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
 )
 
-// enter runs a command in a container, in the place of this process: see agentv1.CommandEnter. It returns only when
-// the command cannot be started.
+// enter runs a command in a container: see agentv1.CommandEnter. In the main one, and when the agent has started it, the
+// command takes the place of this process, and it returns only when that cannot be. Otherwise it asks the agent.
 func enter(args []string) int {
 	name, dir := "", ""
+	here := len(args) > 0 && args[0] == optionHere // door.go
+	if here {
+		args = args[1:]
+	}
+	given := args
 	for len(args) > 0 {
 		if value, is := strings.CutPrefix(args[0], "--container="); is {
 			name = value
@@ -42,6 +47,7 @@ func enter(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: agent enter --container=NAME [--cwd=DIR] -- COMMAND ARGS...")
 		return 2
 	}
+	code := 0
 	err := func() error {
 		if main, known := guest.ReadMain(root, guest.Linux{}.BootID()); known && name == main.Container.Name {
 			return enterMain(main.Container, args, dir)
@@ -52,12 +58,13 @@ func enter(args []string) int {
 		} else if err != nil {
 			return err
 		}
+		if !here {
+			code, err = askAgent(given)
+			return err
+		}
 		if dir == "" {
 			dir = config.Workdir
 		}
-		given := givenByExec()
-		// Exec runs this among the mounts of the main container. The container's are the agent's, where its root can be
-		// read-only while it is not here.
 		command, err := guest.Command(name)
 		if err != nil {
 			return errors.New("the container " + name + " does not run")
@@ -66,8 +73,11 @@ func enter(args []string) int {
 		if err := guest.JoinMounts(command); err != nil {
 			return fmt.Errorf("the container's mounts: %w", err)
 		}
-		return become(person{config: config, root: agentv1.ContainerRoot(name), given: given}, args, dir)
+		return become(person{config: config, root: agentv1.ContainerRoot(name), given: givenByExec()}, args, dir)
 	}()
+	if err == nil {
+		return code
+	}
 	fmt.Fprintln(os.Stderr, "vxlet-agent:", err)
 	return int(refused(err))
 }

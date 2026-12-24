@@ -22,7 +22,7 @@
       {
         "block": {
           "disk": "dsk_data",
-          "mountAt": "/data",
+          "mountAt": "/var/lib/vxlet/volumes/data",
           "name": "vol-data"
         }
       }
@@ -114,7 +114,7 @@
           },
           "services": [
             {
-              "config": "{\"v\":3,\"token\":\"dG9rZW4=\",\"pod\":{\"namespace\":\"shop\",\"name\":\"worker-0\",\"uid\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"hostname\":\"worker\",\"subdomain\":\"workers\"},\"cluster\":{\"domain\":\"cluster.local\",\"dns\":\"10.43.0.10\",\"serviceCIDR\":\"10.43.0.0/16\"},\"dns\":{\"nameservers\":[\"10.43.0.10\"],\"search\":[\"shop.svc.cluster.local\",\"svc.cluster.local\",\"cluster.local\"],\"options\":[\"ndots:2\"]},\"hostAliases\":[{\"ip\":\"10.0.0.1\",\"hostnames\":[\"legacy\"]}],\"emptyDirs\":[{\"path\":\"/dev/shm\",\"memory\":true,\"sizeBytes\":67108864}],\"fsGroup\":2000,\"workdir\":\"/srv\",\"onFork\":\"kill -HUP 1\",\"main\":{\"name\":\"worker\",\"workdir\":\"/srv\",\"user\":\"1000\",\"groups\":[2000]},\"generation\":1}",
+              "config": "{\"v\":3,\"token\":\"dG9rZW4=\",\"pod\":{\"namespace\":\"shop\",\"name\":\"worker-0\",\"uid\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"hostname\":\"worker\",\"subdomain\":\"workers\"},\"cluster\":{\"domain\":\"cluster.local\",\"dns\":\"10.43.0.10\",\"serviceCIDR\":\"10.43.0.0/16\"},\"dns\":{\"nameservers\":[\"10.43.0.10\"],\"search\":[\"shop.svc.cluster.local\",\"svc.cluster.local\",\"cluster.local\"],\"options\":[\"ndots:2\"]},\"hostAliases\":[{\"ip\":\"10.0.0.1\",\"hostnames\":[\"legacy\"]}],\"emptyDirs\":[{\"path\":\"/dev/shm\",\"memory\":true,\"sizeBytes\":67108864}],\"binds\":[{\"path\":\"/data\",\"from\":\"/var/lib/vxlet/volumes/data\",\"disk\":true}],\"fsGroup\":2000,\"workdir\":\"/srv\",\"onFork\":\"kill -HUP 1\",\"main\":{\"name\":\"worker\",\"workdir\":\"/srv\",\"user\":\"1000\",\"groups\":[2000]},\"generation\":1}",
               "service": "vxlet-agent"
             }
           ]
