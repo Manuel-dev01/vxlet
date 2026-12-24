@@ -13,6 +13,7 @@
 - `parity.sh`: logs, exec, copy, port-forward, variables, files, restarts, probes, grace, Jobs, StatefulSets.
 - `net.sh`: Services, DNS, readiness, refusal without endpoints, a request as a pod's first command.
 - `relay.sh`: what the API server asks of the kubelet API, and `kubectl top`.
+- `hpa.sh`: Kubernetes' autoscaler, from requests to replicas that start by fork, and back.
 - `guestbook.sh`: the Kubernetes project's guestbook, unchanged.
 - `forkscale.sh`: replicas that share the first one's memory, and those that must not.
 - `storage.sh`: claims, snapshots of a disk in use, clones, Postgres. It needs the CSI parts.
