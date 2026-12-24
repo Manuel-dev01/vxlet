@@ -67,11 +67,17 @@ type Server struct {
 	served   bool                  // a Service table was in force, so the main command may start
 	missing  string                // why a volume of the pod is not there, and empty when all are
 	retrying bool                  // the volumes will be tried again
+	giving   bool                  // the volumes are given to the pod's group just now
 
 	noting   sync.Mutex // apart, since a warning can come under any lock
 	warnings []string
 
 	services services
+
+	crew crew // the containers besides the main one
+	// life ends with Close. In a machine the agent ends with its process.
+	life  context.Context
+	Close context.CancelFunc
 }
 
 // identity is whose machine this is. It is kept in RunDir for the next agent, should this one end.
@@ -104,6 +110,8 @@ type owner struct {
 // New makes a Server, which takes up what an agent before it left in this boot.
 func New(options Options) *Server {
 	s := &Server{system: options.System, log: options.Log, root: options.Root, changed: make(chan struct{})}
+	s.life, s.Close = context.WithCancel(context.Background())
+	s.crew.news, s.crew.over = make(chan struct{}), make(chan struct{})
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
 	}
@@ -172,6 +180,9 @@ func (s *Server) Configure(ctx context.Context, request *initpb.ConfigureRequest
 	if config.Version < agentv1.ConfigVersion || config.Version > agentv1.ConfigVersionContainers {
 		return nil, status.Errorf(codes.InvalidArgument, "the configuration has version %d, and this agent reads up to %d", config.Version, agentv1.ConfigVersionContainers)
 	}
+	if err := checkContainers(config.Containers); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
 	if config.Generation == 0 {
 		return nil, status.Error(codes.InvalidArgument, "the configuration has no generation: the first is 1")
 	}
@@ -184,6 +195,7 @@ func (s *Server) Configure(ctx context.Context, request *initpb.ConfigureRequest
 	defer s.mu.Unlock()
 	s.served = s.served || served
 	s.makeTerminationLog(config.TerminationLog)
+	s.keepMain()
 	s.makeVolumes()
 	s.settle()
 	return &initpb.ConfigureAnswer{Configured: true}, nil
@@ -200,6 +212,7 @@ func (s *Server) take(ctx context.Context, request *initpb.ConfigureRequest, con
 	s.log.Info("configured", "machine", request.GetMachine(), "why", request.GetWhy().String(),
 		"pod", config.Pod.Namespace+"/"+config.Pod.Name, "generation", config.Generation)
 	s.config = config
+	s.crew.take(config.Containers, func(name string) bool { return marked(s.root, startedFile(name), s.system.BootID()) })
 	s.machine = request.GetMachine()
 	close(s.changed)
 	s.changed = make(chan struct{})
@@ -268,6 +281,10 @@ func (s *Server) keepOwner() {
 // cannot be made.
 func (s *Server) makeVolumes() {
 	err := s.mountVolumes(s.config)
+	if err == nil && !s.given() {
+		s.missing = "the volumes do not have the pod's group yet"
+		return
+	}
 	if err == nil {
 		s.missing = ""
 		s.makeMainDir()                 // a volume can be over it now
@@ -301,7 +318,11 @@ func (s *Server) notReady() string {
 // (WaitReady, Held) otherwise.
 func (s *Server) settle() {
 	boot := []byte(s.system.BootID())
-	if s.notReady() != "" {
+	ready := s.notReady() == ""
+	if ready && len(s.config.Containers) > 0 {
+		ready = s.assemble()
+	}
+	if !ready {
 		if err := put(s.path(heldFile), boot, 0o644); err != nil {
 			s.warn("the main command could not be held back", err)
 		}
@@ -674,6 +695,10 @@ func (s *Server) Status(context.Context, *agentv1.StatusRequest) (*agentv1.PodSt
 		NotReady:     s.notReady(),
 	}
 	s.tellRuns(answer)
+	s.tellContainers(answer)
+	if answer.NotReady == "" {
+		answer.NotReady = s.crew.waits()
+	}
 	if answer.NotReady == "" && !s.began.Load() && s.config.Workdir != "" {
 		answer.NotReady = "the main command has not started"
 	}

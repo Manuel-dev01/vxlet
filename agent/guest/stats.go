@@ -53,6 +53,7 @@ func (s *Server) Stats(context.Context, *agentv1.StatsRequest) (*agentv1.PodStat
 		stats.ConntrackEntries, _ = strconv.ParseUint(strings.TrimSpace(string(text)), 10, 64)
 	}
 	stats.ConnectionsAccepted = s.passiveOpens()
+	stats.Containers = s.containerStats()
 	return stats, nil
 }
 

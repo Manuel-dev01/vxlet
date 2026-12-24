@@ -4,6 +4,9 @@
 //
 // "agent exec -- COMMAND ARGS…" is the shim that a pod's main command is started through: it waits until the
 // pod has its DNS and its Services, runs the command, and keeps how it ended for the controller.
+//
+// "agent run" is the same for each of the pod's other containers. The agent starts it, and it starts "agent start",
+// which turns into the container's command. "agent enter" and "agent logs" are for the controller's Exec.
 package main
 
 import (
@@ -24,6 +27,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/Manuel-dev01/vxlet/agent/guest"
+	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
 )
 
 // version is set when the binary is built: -ldflags '-X main.version=…'.
@@ -43,12 +47,21 @@ func main() {
 	switch {
 	case len(args) == 1 && args[0] == "version":
 		fmt.Println("vxlet-agent", version)
-	case len(args) > 0 && args[0] == "exec":
+	case len(args) > 0 && args[0] == guest.ShimMain:
 		os.Exit(shim(args[1:]))
+	case len(args) > 0 && args[0] == guest.ShimContainer:
+		os.Exit(runContainer(args[1:]))
+	case len(args) > 0 && args[0] == commandStart:
+		os.Exit(becomeContainer(args[1:]))
+	case len(args) > 0 && args[0] == agentv1.CommandEnter:
+		os.Exit(enter(args[1:]))
+	case len(args) > 0 && args[0] == agentv1.CommandLogs:
+		os.Exit(logs(args[1:]))
 	case len(args) > 0 && strings.HasPrefix(args[len(args)-1], "/"):
 		err = serve(args[len(args)-1]) // init adds the socket as the last argument
 	default:
-		err = errors.New("usage: agent SOCKET, agent exec [--hold=ended|succeeded] [--message=FILE] -- COMMAND ARGS..., or agent version")
+		err = errors.New("usage: agent SOCKET, agent exec [--hold=ended|succeeded] [--message=FILE] [--cwd=DIR] [--managed] -- COMMAND ARGS..., " +
+			"agent enter --container=NAME [--cwd=DIR] -- COMMAND ARGS..., agent logs --container=NAME [--run=N] [--tail=N] [--follow], or agent version")
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "vxlet-agent:", err)
@@ -82,7 +95,7 @@ func serve(socket string) error {
 	server.Register(to)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
-	context.AfterFunc(ctx, to.Stop)
+	context.AfterFunc(ctx, func() { server.Close(); to.Stop() })
 	return to.Serve(listener)
 }
 

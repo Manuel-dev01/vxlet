@@ -236,3 +236,101 @@ func TestShimPutsTheAddressThere(t *testing.T) {
 		t.Error("it ran without the address")
 	}
 }
+
+func endPod(t *testing.T) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(root, guest.RunDir, "end"), []byte(guest.Linux{}.BootID()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// When the pod ends, the main command's end does not have init start it again: the shim holds the machine until init
+// stops it, whatever the restart policy.
+func TestShimHoldsWhenThePodEnds(t *testing.T) {
+	stop := func(ended chan int, want int) {
+		t.Helper()
+		select {
+		case code := <-ended:
+			t.Fatalf("ended with %d by itself", code)
+		case <-time.After(partingHold + 200*time.Millisecond):
+		}
+		_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+		select {
+		case code := <-ended:
+			if code != want {
+				t.Errorf("ends with %d, want %d", code, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("does not end when it is told to")
+		}
+	}
+	until := func(is func() bool) {
+		t.Helper()
+		for end := time.Now().Add(10 * time.Second); !is(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("waited in vain")
+			}
+		}
+	}
+
+	// While the command runs.
+	runs := inPod(t)
+	ended := make(chan int, 1)
+	go func() {
+		ended <- shim([]string{"--", "sh", "-c", `until [ -e "$0" ]; do sleep 0.02; done; exit 6`, filepath.Join(root, "go")})
+	}()
+	until(func() bool { return runs().Total == 1 })
+	endPod(t)
+	if err := os.WriteFile(filepath.Join(root, "go"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	until(func() bool { return runs().Held })
+	stop(ended, 6)
+
+	// While it waits to be started again.
+	runs = inPod(t)
+	before := runs()
+	for range 2 {
+		before.Begin(time.Now())
+		before.End(time.Now(), 1, 0, "")
+	}
+	if err := before.Keep(root); err != nil {
+		t.Fatal(err)
+	}
+	go func() { ended <- shim([]string{"--", "true"}) }()
+	time.Sleep(200 * time.Millisecond)
+	endPod(t)
+	until(func() bool { return runs().Held })
+	if got := runs().Total; got != 2 {
+		t.Errorf("there were %d runs", got)
+	}
+	stop(ended, 0)
+}
+
+// In a pod with init containers the command does not start without a word of the agent, however late that comes.
+func TestShimWaitsForTheInitContainers(t *testing.T) {
+	runs := inPod(t)
+	ready := filepath.Join(root, guest.RunDir, "ready")
+	if err := os.Remove(ready); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, agentv1.ContainerRoot("first")), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan int, 1)
+	go func() { ended <- shim([]string{"--", "true"}) }()
+	select {
+	case <-ended:
+		t.Fatal("it did not wait")
+	case <-time.After(shimWait + 500*time.Millisecond):
+	}
+	if runs().Total > 0 {
+		t.Error("it ran")
+	}
+	if err := os.WriteFile(ready, []byte(guest.Linux{}.BootID()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code := <-ended; code != 0 || runs().Total != 1 {
+		t.Errorf("ends with %d", code)
+	}
+}

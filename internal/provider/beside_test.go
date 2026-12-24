@@ -415,6 +415,19 @@ func TestKubectlWithOneOfSeveral(t *testing.T) {
 	}
 }
 
+func TestReasonOfAnEnd(t *testing.T) {
+	t.Parallel()
+	for want, run := range map[string]*agentv1.Run{
+		"Completed": {OomKilled: true}, // a child of its was, and it went on
+		"Error":     {ExitCode: 137, Signal: 9},
+		"OOMKilled": {ExitCode: 137, Signal: 9, OomKilled: true},
+	} {
+		if got := terminated(run, "").Reason; got != want {
+			t.Errorf("%v: %q, want %q", run, got, want)
+		}
+	}
+}
+
 func TestNewer(t *testing.T) {
 	t.Parallel()
 	at := func(s int64) metav1.Time { return metav1.Unix(s, 0) }

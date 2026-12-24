@@ -265,7 +265,8 @@ type Container struct {
 	Restarts uint32 `protobuf:"varint,2,opt,name=restarts,proto3" json:"restarts,omitempty"`
 	// Its last runs, the newest at the end. None before it has started.
 	Runs []*Run `protobuf:"bytes,3,rep,name=runs,proto3" json:"runs,omitempty"`
-	// It has ended, and is not started again.
+	// It has ended, and is not started again. Without any run, it is one that never starts, since an init container
+	// failed or the pod ended before.
 	Held bool `protobuf:"varint,4,opt,name=held,proto3" json:"held,omitempty"`
 	// Why it could not be made ready to run, such as a disk that is not mounted. It is tried again.
 	Problem       string `protobuf:"bytes,5,opt,name=problem,proto3" json:"problem,omitempty"`
@@ -427,10 +428,11 @@ func (*ContainerAnswer) Descriptor() ([]byte, []int) {
 }
 
 type KillRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Token         string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
-	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	GraceMs       uint32                 `protobuf:"varint,3,opt,name=grace_ms,json=graceMs,proto3" json:"grace_ms,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Token string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
+	// Empty for the main container. With Config.Main its own name is good as well.
+	Name          string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	GraceMs       uint32 `protobuf:"varint,3,opt,name=grace_ms,json=graceMs,proto3" json:"grace_ms,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -540,7 +542,7 @@ func (x *EndRequest) GetGraceMs() uint32 {
 
 type EndAnswer struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The containers that had to be killed.
+	// The containers that had to be killed. The main one is there by its name in Config.Main, and empty without one.
 	Killed        []string `protobuf:"bytes,1,rep,name=killed,proto3" json:"killed,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -583,7 +585,7 @@ func (x *EndAnswer) GetKilled() []string {
 	return nil
 }
 
-// Run is one run of the main command.
+// Run is one run of a container's command.
 type Run struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	StartedUnixMs int64                  `protobuf:"varint,1,opt,name=started_unix_ms,json=startedUnixMs,proto3" json:"started_unix_ms,omitempty"`
@@ -592,8 +594,11 @@ type Run struct {
 	// 128 and the signal's number when a signal ended it.
 	ExitCode int32 `protobuf:"varint,3,opt,name=exit_code,json=exitCode,proto3" json:"exit_code,omitempty"`
 	Signal   int32 `protobuf:"varint,4,opt,name=signal,proto3" json:"signal,omitempty"`
-	// Why it could not be started.
-	Message       string `protobuf:"bytes,5,opt,name=message,proto3" json:"message,omitempty"`
+	// Why it could not be started, or the last word that it left.
+	Message string `protobuf:"bytes,5,opt,name=message,proto3" json:"message,omitempty"`
+	// The kernel killed a process of the container during the run because the container's memory, or the machine's,
+	// was used up. It is never set for the main container, which has no memory of its own.
+	OomKilled     bool `protobuf:"varint,6,opt,name=oom_killed,json=oomKilled,proto3" json:"oom_killed,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -661,6 +666,13 @@ func (x *Run) GetMessage() string {
 		return x.Message
 	}
 	return ""
+}
+
+func (x *Run) GetOomKilled() bool {
+	if x != nil {
+		return x.OomKilled
+	}
+	return false
 }
 
 type AwaitRunRequest struct {
@@ -2223,13 +2235,15 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12\x19\n" +
 	"\bgrace_ms\x18\x02 \x01(\rR\agraceMs\"#\n" +
 	"\tEndAnswer\x12\x16\n" +
-	"\x06killed\x18\x01 \x03(\tR\x06killed\"\xa0\x01\n" +
+	"\x06killed\x18\x01 \x03(\tR\x06killed\"\xbf\x01\n" +
 	"\x03Run\x12&\n" +
 	"\x0fstarted_unix_ms\x18\x01 \x01(\x03R\rstartedUnixMs\x12\"\n" +
 	"\rended_unix_ms\x18\x02 \x01(\x03R\vendedUnixMs\x12\x1b\n" +
 	"\texit_code\x18\x03 \x01(\x05R\bexitCode\x12\x16\n" +
 	"\x06signal\x18\x04 \x01(\x05R\x06signal\x12\x18\n" +
-	"\amessage\x18\x05 \x01(\tR\amessage\"~\n" +
+	"\amessage\x18\x05 \x01(\tR\amessage\x12\x1d\n" +
+	"\n" +
+	"oom_killed\x18\x06 \x01(\bR\toomKilled\"~\n" +
 	"\x0fAwaitRunRequest\x12&\n" +
 	"\x0fstarted_unix_ms\x18\x01 \x01(\x03R\rstartedUnixMs\x12\"\n" +
 	"\rended_unix_ms\x18\x02 \x01(\x03R\vendedUnixMs\x12\x1f\n" +

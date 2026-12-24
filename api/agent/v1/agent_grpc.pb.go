@@ -56,8 +56,9 @@ type AgentClient interface {
 	// Started tells the agent that a sidecar whose configuration has awaitsStart is up, so that what comes after it
 	// can start. It holds for the run that goes on now.
 	Started(ctx context.Context, in *ContainerRequest, opts ...grpc.CallOption) (*ContainerAnswer, error)
-	// Kill ends the run of one container that is not the main one: its stop signal, and a KILL when the grace is over.
-	// It answers once the run has ended. Whether the container starts again is for its restart policy.
+	// Kill ends the run of one container: its stop signal, and a KILL when the grace is over. It answers once the run
+	// has ended, and at once when none goes on. Whether the container starts again is for its restart policy, and for
+	// the main one it is as when it ends by itself.
 	Kill(ctx context.Context, in *KillRequest, opts ...grpc.CallOption) (*ContainerAnswer, error)
 	// End ends the pod's containers, the main one too, and none starts again: first the main one and the others of kind
 	// app at the same time, then the sidecars, the last one first. What still runs when the grace is over is killed.
@@ -196,8 +197,9 @@ type AgentServer interface {
 	// Started tells the agent that a sidecar whose configuration has awaitsStart is up, so that what comes after it
 	// can start. It holds for the run that goes on now.
 	Started(context.Context, *ContainerRequest) (*ContainerAnswer, error)
-	// Kill ends the run of one container that is not the main one: its stop signal, and a KILL when the grace is over.
-	// It answers once the run has ended. Whether the container starts again is for its restart policy.
+	// Kill ends the run of one container: its stop signal, and a KILL when the grace is over. It answers once the run
+	// has ended, and at once when none goes on. Whether the container starts again is for its restart policy, and for
+	// the main one it is as when it ends by itself.
 	Kill(context.Context, *KillRequest) (*ContainerAnswer, error)
 	// End ends the pod's containers, the main one too, and none starts again: first the main one and the others of kind
 	// app at the same time, then the sidecars, the last one first. What still runs when the grace is over is killed.

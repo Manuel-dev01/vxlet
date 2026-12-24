@@ -123,7 +123,10 @@ func terminated(run *agentv1.Run, id string) *corev1.ContainerStateTerminated {
 		ExitCode: run.ExitCode, Signal: run.Signal, Reason: "Completed", Message: run.Message,
 		StartedAt: second(run.StartedUnixMs), FinishedAt: second(run.EndedUnixMs), ContainerID: id,
 	}
-	if run.ExitCode != 0 {
+	switch {
+	case run.OomKilled && run.ExitCode != 0:
+		end.Reason = "OOMKilled"
+	case run.ExitCode != 0:
 		end.Reason = "Error"
 	}
 	return end
