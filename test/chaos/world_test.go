@@ -415,7 +415,7 @@ func (w *world) begin(crashAt string) *vxlet {
 	one := &vxlet{ended: make(chan struct{}), up: make(chan struct{}), file: filepath.Join(w.dir, fmt.Sprintf("vxlet-%d.log", len(w.all)))}
 	one.cmd = exec.Command(shared.vxlet, "up", "--debug", "--cluster="+clusterName, "--kubeconfig="+shared.api.Kubeconfig,
 		"--kubelet-address=127.0.0.1", "--kubelet-port="+port, "--listen="+w.listen, "--service-cidr="+kubeapi.ServiceCIDR,
-		"--dir="+filepath.Join(w.dir, "state"), "--csi-socket="+w.socket, "--debug-listen=")
+		"--dir="+filepath.Join(w.dir, "state"), "--csi-socket="+w.socket, "--debug-listen=", "--wake-listen=")
 	one.cmd.Env = append(w.environment(), chaos.Variable+"="+crashAt)
 	log, err := os.Create(one.file)
 	if err != nil {
