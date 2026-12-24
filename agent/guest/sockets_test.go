@@ -1,14 +1,13 @@
-package inside
+package guest
 
 import (
-	"errors"
 	"net/netip"
 	"testing"
 )
 
 const heading = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
 
-func TestVisitors(t *testing.T) {
+func TestVisitorsAmong(t *testing.T) {
 	const (
 		listens = "   0: 00000000:0050 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1\n"
 		client  = "   1: 0700400A:0050 0800400A:9C40 01 00000000:00000000 00:00000000 00000000     0        0 2\n" // 10.64.0.8 to 10.64.0.7:80
@@ -22,7 +21,7 @@ func TestVisitors(t *testing.T) {
 	)
 	for name, c := range map[string]struct {
 		text string
-		want int
+		want uint32
 	}{
 		"nobody":           {heading + listens, 0},
 		"its own":          {heading + listens + probe + tunnel + goesOut + over, 0},
@@ -30,13 +29,13 @@ func TestVisitors(t *testing.T) {
 		"IPv6 sockets":     {heading + six, 1},
 	} {
 		sockets, err := readSockets(c.text)
-		if got := visitors(sockets, netip.MustParseAddr("10.64.0.7")); err != nil || got != c.want {
+		if got := visitorsAmong(sockets, netip.MustParseAddr("10.64.0.7")); err != nil || got != c.want {
 			t.Errorf("%s: %d, %v; want %d", name, got, err, c.want)
 		}
 	}
 	for _, text := range []string{"", "nothing of the kind", heading + "  1: 07", heading + "  1: xx:0050 0800400A:9C40 01"} {
-		if _, err := readSockets(text); !errors.Is(err, ErrSockets) {
-			t.Errorf("%q gives %v", text, err)
+		if _, err := readSockets(text); err == nil {
+			t.Errorf("%q is taken for a table", text)
 		}
 	}
 }

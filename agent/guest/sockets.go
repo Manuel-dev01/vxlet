@@ -1,68 +1,39 @@
-package inside
+package guest
 
 import (
-	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"net/netip"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
-
-	"github.com/Manuel-dev01/vxlet/virtax-go/client"
-	fspb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/fs"
 )
 
-// maxSockets is the most that is read of a table of sockets. A machine with more is in use.
-const maxSockets = 1 << 20
-
-// ErrSockets says that the machine's table of sockets could not be read as one.
-var ErrSockets = errors.New("the machine's connections could not be read")
-
-// Visitors counts the TCP connections that others opened to servers in a machine and that are still open. own is
-// the machine's address: a connection from there is one of its own, such as a probe.
-//
-// It reads the kernel's files through the cluster. That Fs reads files of /proc, whose size is 0, is unverified.
-func (s *Streams) Visitors(ctx context.Context, machine string, own netip.Addr) (int, error) {
+// visitors counts the TCP connections that others opened to servers in the pod and that are still open. One from the
+// pod's own address is its own, such as a probe.
+func (s *Server) visitors() (uint32, error) {
+	own, err := s.system.Address()
+	if err != nil {
+		return 0, err
+	}
 	var sockets []socket
 	for _, path := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
-		text, err := s.read(ctx, machine, path)
-		if err != nil && path == "/proc/net/tcp6" { // a kernel without IPv6
+		text, err := os.ReadFile(s.path(path))
+		if errors.Is(err, os.ErrNotExist) && path == "/proc/net/tcp6" { // a kernel without IPv6
 			break
 		}
 		if err != nil {
-			return 0, fmt.Errorf("%w: %w", ErrSockets, err)
-		}
-		more, err := readSockets(text)
-		if err != nil {
 			return 0, err
+		}
+		more, err := readSockets(string(text))
+		if err != nil {
+			return 0, fmt.Errorf("%s: %w", path, err)
 		}
 		sockets = append(sockets, more...)
 	}
-	return visitors(sockets, own), nil
-}
-
-func (s *Streams) read(ctx context.Context, machine, path string) (string, error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stream, err := s.client.Fs.Read(ctx, &fspb.ReadRequest{Machine: machine, Path: []byte(path)})
-	if err != nil {
-		return "", client.FromError(err)
-	}
-	var text strings.Builder
-	for text.Len() < maxSockets {
-		part, err := stream.Recv()
-		if err == io.EOF || err == nil && part.GetEnd() != nil {
-			return text.String(), nil
-		}
-		if err != nil {
-			return "", client.FromError(err)
-		}
-		text.Write(part.GetBytes())
-	}
-	return "", fmt.Errorf("%s is too long", path)
+	return visitorsAmong(sockets, own), nil
 }
 
 // The states of a socket in /proc/net/tcp that matter here. In closeWait the client has ended its side, and the
@@ -82,18 +53,18 @@ type socket struct {
 func readSockets(text string) ([]socket, error) {
 	lines := strings.Split(strings.TrimSpace(text), "\n")
 	if !strings.Contains(lines[0], "local_address") {
-		return nil, fmt.Errorf("%w: the table has no heading", ErrSockets)
+		return nil, errors.New("the table has no heading")
 	}
 	var sockets []socket
 	for _, line := range lines[1:] {
 		words := strings.Fields(line)
 		if len(words) < 4 {
-			return nil, fmt.Errorf("%w: a line is cut off", ErrSockets)
+			return nil, errors.New("a line is cut off")
 		}
 		local, errLocal := hexAddrPort(words[1])
 		remote, errRemote := hexAddrPort(words[2])
 		if err := errors.Join(errLocal, errRemote); err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrSockets, err)
+			return nil, err
 		}
 		sockets = append(sockets, socket{local, remote, words[3]})
 	}
@@ -118,14 +89,13 @@ func hexAddrPort(text string) (netip.AddrPort, error) {
 	return netip.AddrPortFrom(ip.Unmap(), uint16(number)), nil
 }
 
-func visitors(sockets []socket, own netip.Addr) int {
+func visitorsAmong(sockets []socket, own netip.Addr) (n uint32) {
 	servers := map[uint16]bool{}
 	for _, one := range sockets {
 		if one.state == listening {
 			servers[one.local.Port()] = true
 		}
 	}
-	n := 0
 	for _, one := range sockets {
 		from := one.remote.Addr()
 		if (one.state == established || one.state == closeWait) && servers[one.local.Port()] && from != own && !from.IsLoopback() {

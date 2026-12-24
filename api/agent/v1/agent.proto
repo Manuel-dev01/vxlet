@@ -293,6 +293,9 @@ message PodStats {
   uint64 connections_accepted = 18;
   // The containers that are not the main one. What the pod uses besides is the main one's.
   repeated ContainerStats containers = 19;
+  // The TCP connections from outside to servers in the pod that are open now. It is not there when they cannot be
+  // counted.
+  optional uint32 connections_open = 20;
 }
 
 // ContainerStats is what one container uses, by its cgroup.
