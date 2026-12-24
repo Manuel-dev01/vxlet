@@ -38,6 +38,8 @@ const (
 	// resyncEvery is how often everything is looked at, in case an event was missed, and resyncAgain when
 	// that has failed.
 	resyncEvery, resyncAgain = 5 * time.Minute, 10 * time.Second
+	// workersEvery is how often it is asked how large the workers are.
+	workersEvery = time.Minute
 	// createsAtOnce bounds the pods that are being made at one time.
 	createsAtOnce = 32
 )
@@ -93,6 +95,7 @@ type Provider struct {
 	formTime, arriveTime  time.Duration // the constants, and shorter in tests
 
 	workers sync.WaitGroup // those that run
+	largest largest
 
 	mu       sync.Mutex
 	pods     map[types.UID]*worker
@@ -147,6 +150,35 @@ func (p *Provider) Run(ctx context.Context) error {
 		Event:  func(_ context.Context, event *clusterapi.Event) { p.event(event) },
 		Broke:  func(err error) { p.Log.Info("the event stream broke", "error", err) },
 	})
+}
+
+// largest is the memory of the largest worker, as it was a while ago.
+type largest struct {
+	mu     sync.Mutex
+	memory uint64
+	at     time.Time
+}
+
+// workerMemory is the memory of the largest worker, or 0 when that is not known.
+func (p *Provider) workerMemory(ctx context.Context) uint64 {
+	l := &p.largest
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.at.IsZero() && time.Since(l.at) < workersEvery {
+		return l.memory
+	}
+	nodes, err := p.Virtax.Cluster.Nodes(ctx, &clusterapi.NodesRequest{})
+	if err != nil {
+		p.Log.Warn("the size of the workers is not known", "error", err)
+		return l.memory
+	}
+	l.memory, l.at = 0, time.Now()
+	for _, member := range nodes.GetMembers() {
+		if member.GetNode().GetWorker() != nil {
+			l.memory = max(l.memory, member.GetMemoryTotal())
+		}
+	}
+	return l.memory
 }
 
 // Resync has everything looked at soon that vxlet has in the cluster.

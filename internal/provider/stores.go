@@ -95,6 +95,9 @@ func (p *Provider) fill(ctx context.Context, want mapping.Store) (string, error)
 	var id string
 	if there := list.GetStores(); len(there) > 0 {
 		id = there[0].GetId()
+		if len(want.Data) == 0 {
+			return id, p.empty(ctx, there[0])
+		}
 	} else {
 		made, err := p.Virtax.Secret.CreateStore(ctx, &secretpb.CreateStoreRequest{
 			Described: &modelpb.Described{Name: &want.Name, Labels: &modelpb.Labels{Labels: want.Labels}}, Secrets: want.Data,
@@ -114,6 +117,18 @@ func (p *Provider) fill(ctx context.Context, want mapping.Store) (string, error)
 		}
 	}
 	return id, nil
+}
+
+// empty removes all that is in a store. virtax sets a store to anything but nothing.
+func (p *Provider) empty(ctx context.Context, store *modelpb.SecretStore) error {
+	for _, name := range store.GetSecrets() {
+		ref := &modelpb.SecretRef{Store: store.GetId(), Name: name}
+		_, err := p.Virtax.Secret.Remove(ctx, &secretpb.RemoveRequest{Secret: ref})
+		if err != nil && !client.Is(err, "secret-in-use") && !client.Is(err, "no-such-secret") { // a pod may still have it
+			return err
+		}
+	}
+	return nil
 }
 
 // SecretChanged brings the files that pods have of a Secret up to date. A Secret that no pod uses has no

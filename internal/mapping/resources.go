@@ -18,7 +18,10 @@ const (
 
 // Resources is the size of a pod's machine: the limit when there is one, or else the request, in
 // whole processors and whole MiB.
-func Resources(pod *corev1.Pod) *modelpb.Size {
+//
+// workerMemory is that of the largest worker, or 0 when that is not known. A limit may be larger than the node, and
+// then the node's memory is the limit. No worker would take a machine of that size. A request stays as it is.
+func Resources(pod *corev1.Pod, workerMemory uint64) *modelpb.Size {
 	container := &pod.Spec.Containers[0]
 	cpus := uint32(1)
 	if cpu := amount(pod, corev1.ResourceCPU); cpu != nil {
@@ -27,6 +30,9 @@ func Resources(pod *corev1.Pod) *modelpb.Size {
 	memory := uint64(DefaultMemory)
 	if quantity := amount(pod, corev1.ResourceMemory); quantity != nil {
 		memory = max(MinMemory, (uint64(quantity.Value())+mib-1)/mib*mib)
+		if memory > workerMemory && workerMemory > 0 {
+			memory = max(MinMemory, workerMemory/mib*mib, requested(pod))
+		}
 	}
 	most := &modelpb.MostGiven{Cpus: proto.Uint32(cpus), Memory: proto.Uint64(memory)}
 	for _, policy := range container.ResizePolicy {
@@ -35,9 +41,21 @@ func Resources(pod *corev1.Pod) *modelpb.Size {
 			most.Cpus = proto.Uint32(2 * cpus)
 		case corev1.ResourceMemory:
 			most.Memory = proto.Uint64(2 * memory)
+			if workerMemory > 0 {
+				most.Memory = proto.Uint64(max(memory, min(2*memory, workerMemory/mib*mib)))
+			}
 		}
 	}
 	return &modelpb.Size{Cpus: cpus, Memory: memory, Most: most}
+}
+
+// requested is the memory that the pod asks for, in whole MiB.
+func requested(pod *corev1.Pod) uint64 {
+	quantity, there := pod.Spec.Containers[0].Resources.Requests[corev1.ResourceMemory]
+	if !there && pod.Spec.Resources != nil {
+		quantity = pod.Spec.Resources.Requests[corev1.ResourceMemory]
+	}
+	return (uint64(quantity.Value()) + mib - 1) / mib * mib
 }
 
 // amount is the container's limit, the pod's own limit, the container's request or the pod's own

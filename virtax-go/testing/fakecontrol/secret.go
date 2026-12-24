@@ -170,6 +170,9 @@ func (s secretServer) Set(_ context.Context, r *secretpb.SetRequest) (*modelpb.S
 // SetAll refuses to drop a secret that a machine refers to. The docs say that such a secret cannot be
 // removed, and not that this counts as removing it. Unverified until S3.
 func (s secretServer) SetAll(_ context.Context, r *secretpb.SetAllRequest) (*modelpb.SecretStore, error) {
+	if len(r.GetSecrets()) == 0 { // as a real cluster showed
+		return nil, notGiven("secrets")
+	}
 	return s.on(r.GetStore(), func(one *store) error {
 		var gone []string
 		for _, name := range one.Secrets {

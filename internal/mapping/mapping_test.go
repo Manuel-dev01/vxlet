@@ -187,11 +187,15 @@ func TestResources(t *testing.T) {
 		{"the pod's own limit", list("1", "300Mi"), nil, &corev1.ResourceRequirements{Limits: list("4", "1Gi")}, nil, 4, 1024 * mib, 4, 1024 * mib},
 		{"resize policy leaves room", nil, list("2", "512Mi"), nil, []corev1.ContainerResizePolicy{
 			{ResourceName: corev1.ResourceMemory, RestartPolicy: corev1.NotRequired}}, 2, 512 * mib, 2, 1024 * mib},
+		{"a limit larger than any worker", list("", "1Gi"), list("", "32Gi"), nil, nil, 1, 8192 * mib, 1, 8192 * mib},
+		{"a request larger than any worker", list("", "16Gi"), nil, nil, nil, 1, 16384 * mib, 1, 16384 * mib},
+		{"no room to grow into", nil, list("", "6Gi"), nil, []corev1.ContainerResizePolicy{
+			{ResourceName: corev1.ResourceMemory, RestartPolicy: corev1.NotRequired}}, 1, 6144 * mib, 1, 8192 * mib},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got := Resources(&corev1.Pod{Spec: corev1.PodSpec{Resources: c.pod, Containers: []corev1.Container{{
 				Resources: corev1.ResourceRequirements{Requests: c.requests, Limits: c.limits}, ResizePolicy: c.policy,
-			}}}})
+			}}}}, 8192*mib)
 			if got.GetCpus() != c.cpus || got.GetMemory() != c.memory || got.GetMost().GetCpus() != c.mostCPUs || got.GetMost().GetMemory() != c.mostMemory {
 				t.Errorf("got %v, want %d cpus, %d bytes, most %d and %d", got, c.cpus, c.memory, c.mostCPUs, c.mostMemory)
 			}
