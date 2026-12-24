@@ -113,13 +113,21 @@ func (Linux) MountEmpty(path, backing string, size int64) error {
 	return unix.Mount("tmpfs", path, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, options)
 }
 
-// Bind mounts from over path. A mount takes MS_RDONLY only once it is there.
+// Bind mounts from over path. The pod's processes are in another mount namespace than the agent: they are given a mount
+// when it is put in place, and nothing of what is changed about it later. So it is only to be read before that.
 func (Linux) Bind(from, path string, readOnly bool) error {
-	if err := unix.Mount(from, path, "", unix.MS_BIND, ""); err != nil || !readOnly {
-		return err
+	mount, err := unix.OpenTree(unix.AT_FDCWD, from, unix.OPEN_TREE_CLONE|unix.OPEN_TREE_CLOEXEC)
+	if err != nil {
+		return &os.PathError{Op: "open_tree", Path: from, Err: err}
 	}
-	if err := unix.Mount("", path, "", unix.MS_BIND|unix.MS_REMOUNT|unix.MS_RDONLY, ""); err != nil {
-		return errors.Join(err, unix.Unmount(path, unix.MNT_DETACH))
+	defer func() { _ = unix.Close(mount) }()
+	if readOnly {
+		if err := unix.MountSetattr(mount, "", unix.AT_EMPTY_PATH, &unix.MountAttr{Attr_set: unix.MOUNT_ATTR_RDONLY}); err != nil {
+			return &os.PathError{Op: "mount_setattr", Path: path, Err: err}
+		}
+	}
+	if err := unix.MoveMount(mount, "", unix.AT_FDCWD, path, unix.MOVE_MOUNT_F_EMPTY_PATH); err != nil {
+		return &os.PathError{Op: "move_mount", Path: path, Err: err}
 	}
 	return nil
 }
