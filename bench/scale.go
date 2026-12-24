@@ -317,9 +317,11 @@ func (b *bench) once(ctx context.Context, out *results, pods *watched, mode stri
 	if err := b.replicas(ctx, b.from); err != nil {
 		return err
 	}
-	err = b.until(ctx, "the new replicas are gone", func() (bool, error) {
-		machines, err := b.machines(ctx, fresh)
-		return len(machines) == 0 && len(pods.list()) == b.from, err
+	// Kubernetes chooses which stay, and that may be some of the new ones.
+	all := slices.Concat(before, fresh)
+	err = b.until(ctx, "there are as many replicas as before", func() (bool, error) {
+		machines, err := b.machines(ctx, all)
+		return len(machines) == b.from && len(pods.list()) == b.from, err
 	})
 	if err != nil {
 		return err

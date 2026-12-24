@@ -15,12 +15,13 @@ blocks = ["INGRESS_PUBLIC/32"]
 only = [{ from = 30000, to = 32767 }]
 
 # The relay runs on every worker, and vxlet on worker-0. So the target is worker-0's private address and not a
-# loopback, and `vxlet up` needs --listen WORKER_0_AT:10250 and --wake-listen WORKER_0_AT:10251.
+# loopback, and `vxlet up` needs --listen WORKER_0_AT:10250. vxlet takes connections for sleeping pods only from its own
+# host, so no pod sleeps here: the config has no wake_target.
 [[cluster.host_services]]
 name = "vxlet-kubelet"
 at = "10.64.255.250"
 image = "ghcr.io/manuel-dev01/vxlet-kubelet-relay:TAG"
-config = { target = "WORKER_0_AT:10250", wake_target = "WORKER_0_AT:10251", wake_ports = "20000-20511" }
+config = { target = "WORKER_0_AT:10250" }
 
 [[cluster.guest_services]]
 name = "vxlet-agent"

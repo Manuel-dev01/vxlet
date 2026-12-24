@@ -48,8 +48,7 @@ case_agent_gone() {
 }
 
 # What `nothing_left` looks for at the end of each script, made by hand.
-case_leak_seen() {
-  local disk
+case_leak_seen() { # disk is not local: the trap runs when the function has returned
   disk=$(vx disk create 1G --name leak --label "vxlet.dev/namespace=$NS" --json | jq -er .id)
   trap 'vx disk remove "$disk" >/dev/null' EXIT
   leaks | has -F "disk leak $disk"

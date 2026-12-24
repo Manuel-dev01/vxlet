@@ -121,10 +121,10 @@ func (w *world) want(n int) {
 	defer w.mu.Unlock()
 	kind := corev1.SchemeGroupVersion.WithResource("pods")
 	for len(w.pods) > n {
-		last := w.pods[len(w.pods)-1]
-		w.pods = w.pods[:len(w.pods)-1]
-		delete(w.worked, last.Name)
-		_ = w.tracker.Delete(kind, "default", last.Name)
+		first := w.pods[0] // Kubernetes may keep any of them, also a new one
+		w.pods = w.pods[1:]
+		delete(w.worked, first.Name)
+		_ = w.tracker.Delete(kind, "default", first.Name)
 	}
 	for i := 1; len(w.pods) < n; i++ {
 		w.next++
