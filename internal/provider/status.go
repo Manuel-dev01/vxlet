@@ -10,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	sleeping "github.com/Manuel-dev01/vxlet/internal/idle"
 	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 )
@@ -31,7 +32,8 @@ func conditions(status corev1.PodStatus, ours bool) []corev1.PodCondition {
 	var found []corev1.PodCondition
 	for _, c := range status.Conditions {
 		switch c.Type {
-		case corev1.PodScheduled, corev1.PodReadyToStartContainers, corev1.PodInitialized, corev1.ContainersReady, corev1.PodReady:
+		case corev1.PodScheduled, corev1.PodReadyToStartContainers, corev1.PodInitialized, corev1.ContainersReady, corev1.PodReady,
+			sleeping.Hibernated: // sleep.go
 			if ours {
 				found = append(found, c)
 			}
@@ -95,6 +97,8 @@ type sight struct {
 	// restarts is how often the container was started again since the last sight, other than after one that
 	// said again.
 	restarts int32
+	// asleep says that the pod is asleep, or not ready again since (sleep.go).
+	asleep bool
 }
 
 // ended says how the main command ended, or nil when it has not.
@@ -291,6 +295,9 @@ func podStatus(pod *corev1.Pod, hostIP string, now metav1.Time, seen sight) core
 		}
 	}
 	set(corev1.PodReady, ready, reason, message)
+	if seen.asleep || sleeping.Asleep(pod) { // sleep.go
+		set(sleeping.Hibernated, seen.asleep, "Awake", "")
+	}
 	return status
 }
 

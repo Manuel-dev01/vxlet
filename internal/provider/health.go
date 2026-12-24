@@ -139,7 +139,8 @@ func (w *worker) startProber(pod *corev1.Pod, machine *clusterpb.Placed) {
 			config.StartedAt = running.StartedAt.Time
 		}
 	}
-	if w.resume != nil { // otherwise the pods start at times of their own, and so do their probes
+	config.Probes = &w.probes                // sleep.go
+	if w.resume != nil && !w.slumber.slept { // sleep.go; otherwise the pods start at times of their own, and so do their probes
 		config.ControllerStarted = w.p.began
 	}
 	w.resume = nil
