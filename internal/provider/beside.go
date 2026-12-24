@@ -19,6 +19,7 @@ import (
 	"github.com/Manuel-dev01/vxlet/internal/inside"
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/internal/state"
+	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
 	diskpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/disk"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
@@ -48,6 +49,8 @@ type others struct {
 	killing atomic.Int64
 	// ended is closed once the sidecars have ended after all others; nil before they are told to.
 	ended chan struct{}
+	// parted says that their preStop hooks have run for that, or do.
+	parted bool
 }
 
 // besideSight is what there is to say of one of them.
@@ -396,7 +399,7 @@ func (w *worker) killOne(
 ) {
 	c.stop()
 	c.killing.Store(c.run)
-	w.kills(agent, token, c.container.Name, c.container, c.path, pod, machine, why, grace, inside.In(c.container.Name), func() {
+	w.kills(agent, token, c.container.Name, c.run, c.container, c.path, pod, machine, why, grace, inside.In(c.container.Name), func() {
 		c.killing.Store(0) // it is probed again, and fails again
 	})
 }
@@ -408,15 +411,17 @@ func (w *worker) killMain(pod *corev1.Pod, machine *clusterpb.Placed, why string
 		return 0, errors.New("the machine has no agent of vxlet's")
 	}
 	w.stopProber()
-	w.several.killing.Store(w.runAt)
+	run := w.runAt
+	w.several.killing.Store(run)
 	container := &pod.Spec.Containers[0]
 	agent := agentv1.NewAgentClient(w.p.Virtax.GuestConn(machine.GetId(), agentv1.ServiceName))
-	w.kills(agent, config.Token, "", container, "spec.containers{"+container.Name+"}", pod, machine, why, grace, execOptions(machine), func() { w.several.killing.Store(0) })
+	w.kills(agent, config.Token, "", run, container, "spec.containers{"+container.Name+"}", pod, machine, why, grace, execOptions(machine), func() { w.several.killing.Store(0) })
 	return idle, nil
 }
 
+// kills ends one run of a container, and not the one that may have followed it by then.
 func (w *worker) kills(
-	agent agentv1.AgentClient, token, name string, container *corev1.Container, path string, pod *corev1.Pod, machine *clusterpb.Placed,
+	agent agentv1.AgentClient, token, name string, run int64, container *corev1.Container, path string, pod *corev1.Pod, machine *clusterpb.Placed,
 	why string, given *int64, options inside.ExecOptions, failed func(),
 ) {
 	w.eventOf(path, corev1.EventTypeNormal, eventKilling, "Container %s failed: %s", container.Name, why)
@@ -436,7 +441,8 @@ func (w *worker) kills(
 		left := max(0, time.Until(until))
 		ctx, cancel := context.WithTimeout(w.p.ctx, left+killTime)
 		defer cancel()
-		if _, err := agent.Kill(ctx, &agentv1.KillRequest{Token: token, Name: name, GraceMs: uint32(left.Milliseconds())}); err != nil {
+		request := &agentv1.KillRequest{Token: token, Name: name, GraceMs: uint32(left.Milliseconds()), StartedUnixMs: run}
+		if _, err := agent.Kill(ctx, request); err != nil {
 			w.log.Warn("a container could not be ended", "container", container.Name, "error", err)
 			failed()
 		}
@@ -467,14 +473,31 @@ func (w *worker) preStops(pod *corev1.Pod, machine *clusterpb.Placed, grace time
 			}
 		}))
 	}
-	if last := w.farewell.now(); last != nil && last.EndedUnixMs == 0 {
+	// runs goes by what was told last when the agent says nothing: the hooks can do without it.
+	runs := func(name string, known runs) bool {
+		if last := known.now(); last != nil {
+			return last.EndedUnixMs == 0
+		}
+		was := statusOf(&pod.Status, name)
+		return was != nil && was.State.Running != nil
+	}
+	if runs(pod.Spec.Containers[0].Name, w.farewell) {
 		add(&pod.Spec.Containers[0], "spec.containers{"+pod.Spec.Containers[0].Name+"}", execOptions(machine))
 	}
 	for _, container := range mapping.Besides(pod) {
 		c := w.companion(pod, container)
-		if last := w.several.farewell[container.Name].runs.now(); last != nil && last.EndedUnixMs == 0 && !c.init {
-			add(container, c.path, inside.In(container.Name))
+		if c.init || c.sidecar && w.several.parted || !runs(container.Name, w.several.farewell[container.Name].runs) {
+			continue
 		}
+		add(container, c.path, inside.In(container.Name))
+	}
+	if ended := w.several.ended; ended != nil { // the sidecars end already, with their hooks
+		wait.Add(1)
+		cancels = append(cancels, func() {})
+		go func() {
+			defer wait.Done()
+			<-ended
+		}()
 	}
 	if len(cancels) == 0 {
 		return nil, nil
@@ -492,7 +515,11 @@ func (w *worker) preStops(pod *corev1.Pod, machine *clusterpb.Placed, grace time
 	}
 }
 
-// end has the agent end all containers in their order, and gives what is closed when it has.
+// endAgain is the wait before an agent is asked again to end the containers that did not answer.
+const endAgain = 200 * time.Millisecond
+
+// end has the agent end all containers in their order, and gives what is closed when it has. The agent can be away for
+// a moment, as when it is started again. Once it was for too long, the machine is to stop without it.
 func (w *worker) end(machine *clusterpb.Placed, grace time.Duration) chan struct{} {
 	ended := make(chan struct{})
 	config, _ := mapping.AgentConfig(machine)
@@ -500,21 +527,55 @@ func (w *worker) end(machine *clusterpb.Placed, grace time.Duration) chan struct
 	go func() {
 		defer w.wake()
 		defer close(ended)
+		began := time.Now()
 		ctx, cancel := context.WithTimeout(w.p.ctx, grace+killTime)
 		defer cancel()
-		answer, err := agent.End(ctx, &agentv1.EndRequest{Token: config.Token, GraceMs: uint32(grace.Milliseconds())})
-		if err != nil {
-			w.log.Warn("the pod's containers could not be ended in their order", "error", err)
-		} else if killed := answer.GetKilled(); len(killed) > 0 {
-			w.log.Info("containers did not end in time, and were killed", "containers", killed)
+		for {
+			left := max(0, grace-time.Since(began))
+			answer, err := agent.End(ctx, &agentv1.EndRequest{Token: config.Token, GraceMs: uint32(left.Milliseconds())})
+			if err == nil {
+				if killed := answer.GetKilled(); len(killed) > 0 {
+					w.log.Info("containers did not end in time, and were killed", "containers", killed)
+				}
+				return
+			}
+			away := time.Since(began)+endAgain < max(grace/2, grace-partingGrace)
+			if !away || client.IsClass(err, client.Missing) || client.Is(err, client.CodeNotInAPI) || !sleep(ctx, endAgain) {
+				w.log.Warn("the pod's containers could not be ended in their order", "error", err)
+				return
+			}
 		}
 	}()
 	return ended
 }
 
+// partSidecars runs the preStop hooks of the sidecars that go on, at the same time, and says whether there were any.
+func (w *worker) partSidecars(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed, beside map[string]besideSight) (func(), bool) {
+	var hooks []func()
+	for i := range pod.Spec.InitContainers {
+		container := &pod.Spec.InitContainers[i]
+		last := beside[container.Name].runs.now()
+		if !mapping.IsSidecar(container) || container.Lifecycle == nil || container.Lifecycle.PreStop == nil || last == nil || last.EndedUnixMs != 0 {
+			continue
+		}
+		hooks = append(hooks, func() {
+			if err := inside.Hook(ctx, w.p.Virtax, machine.GetId(), container, container.Lifecycle.PreStop, inside.In(container.Name)); err != nil {
+				w.eventOf("spec.initContainers{"+container.Name+"}", corev1.EventTypeWarning, eventPreStop, "PreStopHook failed: %v", err)
+			}
+		})
+	}
+	return func() {
+		var wait sync.WaitGroup
+		for _, hook := range hooks {
+			wait.Go(hook)
+		}
+		wait.Wait()
+	}, len(hooks) > 0
+}
+
 // allEnded says whether the pod's containers have all ended for good. Once the main ones have, the sidecars are told
 // to end too.
-func (w *worker) allEnded(pod *corev1.Pod, agent agentv1.AgentClient, token string, seen *sight) bool {
+func (w *worker) allEnded(pod *corev1.Pod, machine *clusterpb.Placed, agent agentv1.AgentClient, token string, seen *sight) bool {
 	switch done, sidecars := finished(pod, seen.runs, seen.beside); {
 	case !done:
 		return false
@@ -525,12 +586,23 @@ func (w *worker) allEnded(pod *corev1.Pod, agent agentv1.AgentClient, token stri
 		ended := make(chan struct{})
 		w.several.ended = ended
 		grace := graceOf(pod.Spec.TerminationGracePeriodSeconds)
+		until := time.Now().Add(grace)
+		hookCtx, cancelHooks := context.WithDeadline(w.p.ctx, until)
+		hooks, any := w.partSidecars(hookCtx, pod, machine, seen.beside)
+		any = any && grace > 0 && !w.several.parted
+		w.several.parted = true
 		go func() {
 			defer w.wake()
 			defer close(ended)
-			ctx, cancel := context.WithTimeout(w.p.ctx, grace+killTime)
+			defer cancelHooks()
+			if any {
+				hooks()
+				until = later(until, time.Now().Add(leastGrace))
+			}
+			left := max(0, time.Until(until))
+			ctx, cancel := context.WithTimeout(w.p.ctx, left+killTime)
 			defer cancel()
-			if _, err := agent.End(ctx, &agentv1.EndRequest{Token: token, GraceMs: uint32(grace.Milliseconds())}); err != nil {
+			if _, err := agent.End(ctx, &agentv1.EndRequest{Token: token, GraceMs: uint32(left.Milliseconds())}); err != nil {
 				w.log.Warn("the sidecars could not be ended", "error", err)
 			}
 		}()
@@ -585,7 +657,9 @@ func severalStatus(
 	if len(pod.Spec.InitContainers) > 0 {
 		waits = reasonInitializing // for all of them, as the kubelet has it
 	}
-	if known := seen.beside != nil; up && known && seen.runs.now() == nil && !seen.again {
+	// Without a word of the agent, the main container has begun only when that was told already.
+	begun := seen.beside == nil && (mainBefore.State.Running != nil || main.State.Running == nil)
+	if up && seen.runs.now() == nil && !seen.again && !begun {
 		// The machine is up, and the main container has not begun.
 		main.State = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: waits}}
 		main.Ready, main.Started = false, new(bool)
@@ -720,6 +794,14 @@ func besideStatus(container *corev1.Container, was corev1.ContainerStatus, podSt
 			waiting.Reason, waiting.Message = reasonCreateFailed, one.problem
 		}
 		is.State.Waiting = waiting
+		// It ran, so the machine was stopped, and starts again. That run is the one before the next.
+		switch {
+		case was.State.Terminated != nil:
+			is.LastTerminationState.Terminated = was.State.Terminated
+		case was.State.Running != nil:
+			is.LastTerminationState.Terminated = &corev1.ContainerStateTerminated{ExitCode: 137, Reason: reasonStopped, Message: "the machine was stopped",
+				StartedAt: was.State.Running.StartedAt, FinishedAt: now, ContainerID: was.ContainerID}
+		}
 		return is
 	}
 

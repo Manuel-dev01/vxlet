@@ -253,8 +253,8 @@ func TestStopSignalOfTheMainContainerOfSeveral(t *testing.T) {
 	r.create(pod)
 	r.shows(pod, allRun)
 	config, _ := mapping.AgentConfig(r.machines()[0])
-	if config.Main == nil || config.Main.StopSignal != "SIGQUIT" {
-		t.Errorf("the agent is told of the main container: %+v", config.Main)
+	if config.StopSignal != "SIGQUIT" {
+		t.Errorf("the agent is told to stop the main container with %q", config.StopSignal)
 	}
 }
 

@@ -28,13 +28,13 @@ func In(container string) ExecOptions {
 }
 
 // besideLines reads the log of a container that the agent runs. The agent's program writes it out.
-func (s *Streams) besideLines(ctx context.Context, machine string, follow bool, tail int, previous bool) (lines, error) {
+func (s *Streams) besideLines(ctx context.Context, machine string, follow bool, tail, back int) (lines, error) {
 	command := []string{mapping.AgentPath, agentv1.CommandLogs, "--container=" + s.container}
 	if tail > 0 {
 		command = append(command, "--tail="+strconv.Itoa(tail))
 	}
-	if previous {
-		command = append(command, "--run=-1")
+	if back > 0 {
+		command = append(command, "--run=-"+strconv.Itoa(back))
 	}
 	if follow {
 		command = append(command, "--follow")

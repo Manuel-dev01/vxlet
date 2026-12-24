@@ -77,7 +77,11 @@ func (s *Streams) Logs(ctx context.Context, machine string, opts api.ContainerLo
 	// The kubelet takes the tail first, and then drops from it what is older than since. With the
 	// cluster doing the tail and the reader doing the rest, so does this.
 	ctx, cancel := context.WithCancel(ctx)
-	stream, err := s.lines(ctx, machine, opts.Follow, opts.Tail, opts.Previous)
+	back := 0
+	if opts.Previous {
+		back = 1
+	}
+	stream, err := s.lines(ctx, machine, opts.Follow, opts.Tail, back)
 	if err != nil {
 		cancel()
 		return nil, logsError(err)
@@ -85,10 +89,11 @@ func (s *Streams) Logs(ctx context.Context, machine string, opts api.ContainerLo
 	return newLogReader(stream, cancel, opts), nil
 }
 
-// lines are those of the log, or its last ones when tail is more than 0.
-func (s *Streams) lines(ctx context.Context, machine string, follow bool, tail int, previous bool) (lines, error) {
+// lines are those of the log, or its last ones when tail is more than 0. The log of a container that the agent runs is
+// that of one run, by how many runs it is before the newest. For the main container it has all of them.
+func (s *Streams) lines(ctx context.Context, machine string, follow bool, tail, back int) (lines, error) {
 	if s.container != "" {
-		return s.besideLines(ctx, machine, follow, tail, previous)
+		return s.besideLines(ctx, machine, follow, tail, back)
 	}
 	request := &insidepb.LogsRequest{Machine: machine, Follow: &follow}
 	if tail > 0 {

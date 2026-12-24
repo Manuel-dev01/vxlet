@@ -112,7 +112,7 @@ What becomes of the fields of a Service is in [architecture.md](architecture.md#
 
 ## Security
 
-A pod's boundary is the virtual machine. The security context is about the inside of it. A process that runs as root in the pod is root in a guest of its own, and not on the worker.
+A pod's boundary is the virtual machine. The security context is about the inside of it. A process that runs as root in the pod is root in a guest of its own, and not on the worker. The containers of a pod share that guest: root in one of them can reach the agent, and so the others. Do not put containers in one pod that are to be kept from each other.
 
 | Field | Outcome | What happens |
 |---|---|---|

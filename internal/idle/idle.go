@@ -67,10 +67,13 @@ func After(pod *corev1.Pod) (time.Duration, error) {
 }
 
 // Sleeps says whether a pod is one of those that this package has sleep, or that it had sleep before the
-// annotation was taken away.
+// annotation was taken away, or its ReplicaSet let it go.
 func Sleeps(pod *corev1.Pod) bool {
-	return owner(pod) != nil && (pod.Annotations[AnnotationAfter] != "" || Asleep(pod))
+	return Asleep(pod) || owner(pod) != nil && pod.Annotations[AnnotationAfter] != ""
 }
+
+// Orphaned says whether a pod sleeps that belongs to no ReplicaSet any more. Nobody would wake it, so it is to wake now.
+func Orphaned(pod *corev1.Pod) bool { return Asleep(pod) && owner(pod) == nil }
 
 // Asleep says whether a pod sleeps, as Kubernetes knows it.
 func Asleep(pod *corev1.Pod) bool { return has(pod, Hibernated) }

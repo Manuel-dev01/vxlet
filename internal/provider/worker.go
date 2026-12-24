@@ -945,7 +945,7 @@ func (w *worker) watch(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 func (w *worker) startedAgain(machine *clusterpb.Placed) {
 	w.down, w.ended, w.halt, w.kill = false, time.Time{}, halt{}, nil
 	w.farewell, w.silent = runs{}, false
-	w.several.farewell = nil
+	w.several.farewell, w.several.parted = nil, false
 	w.several.killing.Store(0)
 	w.logAnew()
 	if w.p.Forks != nil {
@@ -1027,8 +1027,13 @@ func (w *worker) serve(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 			return soon("the pod has no identity of its own yet: %v", err)
 		}
 	} else if why := status.GetNotReady(); why != "" {
-		if several(pod) && w.allEnded(pod, agent, config.Token, seen) { // an init container has failed for good
-			return 0, nil
+		if several(pod) {
+			if w.allEnded(pod, machine, agent, config.Token, seen) { // an init container has failed for good
+				return 0, nil
+			}
+			if _, err := w.renew(ctx, pod); err != nil { // an init container can take hours
+				return 0, err
+			}
 		}
 		return soon("%s", why)
 	}
@@ -1036,7 +1041,7 @@ func (w *worker) serve(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 
 	last := seen.runs.now()
 	if several(pod) {
-		if w.allEnded(pod, agent, config.Token, seen) {
+		if w.allEnded(pod, machine, agent, config.Token, seen) {
 			return 0, nil // the machine is to be stopped
 		}
 		if last == nil || last.GetEndedUnixMs() != 0 || last.GetStartedUnixMs() == w.several.killing.Load() {

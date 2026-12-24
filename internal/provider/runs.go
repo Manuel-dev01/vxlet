@@ -99,14 +99,14 @@ func (w *worker) quoteOf(
 		return nil
 	}
 	quoted := map[int64]string{} // of these runs alone, so that it does not grow
-	for _, run := range last {
+	for i, run := range last {
 		if run.EndedUnixMs == 0 || run.ExitCode == 0 || run.Message != "" {
 			continue
 		}
 		text, known := before[run.StartedUnixMs]
 		if !known {
 			var err error
-			text, err = streams.LastLines(ctx, machine.GetId(), time.UnixMilli(run.StartedUnixMs), time.UnixMilli(run.EndedUnixMs))
+			text, err = streams.LastLines(ctx, machine.GetId(), len(last)-1-i, time.UnixMilli(run.StartedUnixMs), time.UnixMilli(run.EndedUnixMs))
 			if err != nil {
 				w.log.Warn("the end of the container's log could not be read", "error", err)
 				continue // the next look tries again

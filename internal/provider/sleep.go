@@ -93,6 +93,9 @@ func (w *worker) slumbers(ctx context.Context, pod *corev1.Pod, machine *cluster
 	if !sleeping.Sleeps(pod) {
 		return false, 0, nil
 	}
+	if sleeping.Orphaned(pod) {
+		w.toWake()
+	}
 	const running, paused, hibernated = modelpb.Phase_PHASE_RUNNING, modelpb.Phase_PHASE_PAUSED, modelpb.Phase_PHASE_HIBERNATED
 	s := &w.slumber
 	phase, wanted := machine.GetPhase(), machine.GetWanted()
