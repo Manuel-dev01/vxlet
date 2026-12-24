@@ -2,6 +2,9 @@
 //
 //	go test ./test/vk-e2e -v -count=1 -timeout 40m -args --kubeconfig ~/.kube/config-vxlet-dev
 //
+// TestPodLifecycleGracefulDelete fails now and then with nginx: its start script ignores SIGQUIT, the image's stop
+// signal, so a pod that is deleted while the script runs takes all of its grace. It does under podman too.
+//
 // No test is skipped. Without --kubeconfig there is nothing to run against, and the whole is.
 package vke2e
 
