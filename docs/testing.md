@@ -9,6 +9,7 @@ vxlet is tested at four levels: without a cluster, against a real Kubernetes API
 | [Service rules on a real kernel](#service-rules-on-a-real-kernel) | none | none | Linux, root, nftables |
 | [End to end](#end-to-end) | real | real | a cluster with vxlet |
 | [virtual-kubelet's suite](#virtual-kubelets-suite-for-providers) | real | real | a cluster with vxlet |
+| [Part of the conformance tests](#a-part-of-kubernetes-conformance-tests) | real | real | a cluster with vxlet, `e2e.test` |
 
 There is no workflow that runs the tests on each push. They are run by hand.
 
@@ -25,7 +26,7 @@ The controller, provider, fork scaler and CSI driver run against [a fake virtax]
 
 The CSI project's own suite, csi-sanity, is a part of them ([sanity_test.go](../internal/csi/sanity_test.go)). 40 of its 103 cases run and pass. The others are for a node part or for features that the driver does not have and does not declare.
 
-**What they do not prove:** that the fake behaves like virtax. That is what the last two suites are for.
+**What they do not prove:** that the fake behaves like virtax. That is what the last three suites are for.
 
 ## Crashes
 
@@ -97,6 +98,7 @@ These need a cluster where vxlet runs, with `kubectl`, `jq` and `curl`, and `vx`
 | [containers.sh](../test/e2e/containers.sh) | Pods with several containers: init containers in their order, the sidecar of a Job, restarts and probes of one container alone, `exec`, logs and usage of each, and grace for all. Also parts of volumes and security contexts. |
 | [storage.sh](../test/e2e/storage.sh) | Data outlives its pod, a disk in use can be snapshotted and cloned, and Postgres comes up from a snapshot. Needs the [CSI parts](../deploy/csi/README.md). |
 | [move.sh](../test/e2e/move.sh) | A pod moves to another worker and keeps its IP. Skipped with one worker. |
+| [controls.sh](../test/e2e/controls.sh) | The checks notice what they are there for: see [below](#tests-that-have-to-fail). |
 
 **Where it stands.** On 24 December 2026 all scripts but `containers.sh`, `idle.sh` and `move.sh` passed with v0.1.1 on one small server. The case `private_image` was skipped, since it needs a registry with a password. `move.sh` has never run: it needs two workers. On the same day all cases of `containers.sh` and `idle.sh` passed with builds of the next version, which is not released yet.
 
@@ -114,6 +116,26 @@ This is the suite that the virtual-kubelet project gives to those who write a pr
 - `TestGetStatsSummary` and `TestGetMetricsResource` ask for the provider's figures through a pod with the node's name, since they expect the provider to run in one. vxlet runs on the host, so these two cannot pass. `relay.sh` asks the node for the same figures.
 - `TestPodLifecycleGracefulDelete` passes at times. The start script of the nginx image can ignore the signal that asks it to stop, and then the pod is only gone after its grace. The same happens under plain podman.
 
+## A part of Kubernetes' conformance tests
+
+```sh
+E2E_TEST=~/e2e.test test/e2e/conformance.sh
+```
+
+[The script](../test/e2e/conformance.sh) runs the tests marked `[Conformance]` that are about pods, containers, probes, Services, DNS, ConfigMaps, Secrets and the volumes made of them, with Kubernetes' own test program for v1.37.4. It is a part and not the whole: vxlet is not certified, and does not claim to be. Left out are the other areas, tests marked serial, disruptive or slow, and those that need node ports, host ports, the host's network or privileged containers, which vxlet refuses.
+
+**Where it stands.** On 24 December 2026, on one small server, with builds of the next version, which is not released yet:
+
+| Area | Passed | Build |
+|---|---|---|
+| node | 66 of 67 | `v0.1.2-dev9` |
+| network | 18 of 18 | `v0.1.2-dev9` |
+| storage | 75 of 75 | `v0.1.2-dev10` |
+
+- `KubeletManagedEtcHosts` fails: it mounts a file of the host, and a pod on vxlet has no host to share.
+- Four of the storage tests failed with `dev9`, all for one fault: a running pod did not see an optional ConfigMap or Secret that was made after it. `dev10` has the fix. The other two areas have not been run again since.
+- With v0.1.1 it was 127 of the 160.
+
 ## Tests that have to fail
 
 A check that cannot fail proves nothing. So the important ones have a counterpart in which it must:
@@ -125,3 +147,9 @@ A check that cannot fail proves nothing. So the important ones have a counterpar
 | the crash suite's rules hold | each rule broken on purpose |
 | the Service rules carry connections | the same connections without them |
 | the kubelet API answers | a caller without rights |
+| a pod is Ready when its probe passes | a probe for a page that is not there; a machine whose agent was taken away |
+| nothing of a test is left on virtax | a disk that is left on purpose |
+| what belongs to no pod is removed | a disk of a pod that never was |
+| `exec` and logs go through vxlet | the same while vxlet is stopped; the pod runs on, and is not restarted |
+
+The last four are in [controls.sh](../test/e2e/controls.sh). All its cases passed on the real cluster on 24 December 2026.
