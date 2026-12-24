@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/Manuel-dev01/vxlet/internal/metrics"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	pointpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/point"
@@ -251,7 +252,9 @@ func (s *Scaler) remove(ctx context.Context, point *modelpb.Point) {
 	}
 	_, err := s.Virtax.Point.Remove(ctx, &pointpb.RemoveRequest{Point: point.GetId()})
 	s.points.forget()
-	if err != nil && !client.IsClass(err, client.Missing) {
+	if err == nil {
+		s.Metrics.Removed(metrics.KindPoint)
+	} else if !client.IsClass(err, client.Missing) {
 		s.Log.Warn("a ready-point could not be removed", "point", point.GetId(), "error", errors.Join(unpin, err))
 	}
 }

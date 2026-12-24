@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
+	"github.com/Manuel-dev01/vxlet/internal/metrics/metricstest"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	machinepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/machine"
@@ -37,6 +38,8 @@ func TestScaleOut(t *testing.T) {
 			t.Fatalf("while the point is written: %v", n)
 		}
 		told := r.changes(rsUID)
+		r.counted(metricstest.Values{"vxlet_forkscale_capture_seconds_count": 0})
+		time.Sleep(3 * time.Second)
 		r.cluster.AdvancePoint(r.one().GetId())
 		synctest.Wait()
 		point := r.one()
@@ -69,6 +72,9 @@ func TestScaleOut(t *testing.T) {
 		if reasons := r.reasons(); !slices.Equal(reasons, []string{EventCaptured}) {
 			t.Errorf("events %v", reasons)
 		}
+		r.counted(metricstest.Values{
+			"vxlet_forkscale_capture_seconds_count": 1, "vxlet_forkscale_capture_seconds_sum": 3, `vxlet_forkscale_forks_total{outcome="ok"}`: 1,
+		})
 	})
 }
 

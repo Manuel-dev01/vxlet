@@ -19,6 +19,7 @@ import (
 	corev1listers "k8s.io/client-go/listers/core/v1"
 	"k8s.io/client-go/tools/record"
 
+	"github.com/Manuel-dev01/vxlet/internal/metrics"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
@@ -76,6 +77,8 @@ type Config struct {
 	// and those that are ready call Ready. It is called from several goroutines, must not block, and can come
 	// while a call of Next is still under way.
 	Changed func(rs types.UID)
+	// Metrics may be nil.
+	Metrics *metrics.Metrics
 	Log     *slog.Logger
 }
 
@@ -437,17 +440,21 @@ func (s *Scaler) Forked(pod *corev1.Pod, point string, err error) {
 		return
 	}
 	var failed, changed bool
+	outcome := metrics.ForkFailed
 	s.mu.Lock()
 	delete(s.leases[point], pod.UID)
 	set := s.set(rs)
 	_, before := s.givenUp[point]
 	switch {
 	case err == nil:
+		outcome = metrics.ForkOK
 		delete(s.failures, point)
 		delete(set.pods, pod.UID)
 	case client.Is(err, "no-such-point"), client.Is(err, client.CodePointFailed):
+		outcome = metrics.ForkNoPoint
 		changed = true // the pod is not to blame, and no other may be sent the same way
 	case !tells(err):
+		outcome = metrics.ForkUnavailable
 	default:
 		if one := set.pods[pod.UID]; one != nil {
 			one.failed++
@@ -461,6 +468,7 @@ func (s *Scaler) Forked(pod *corev1.Pod, point string, err error) {
 		}
 	}
 	s.mu.Unlock()
+	s.Metrics.Forked(outcome)
 
 	if err != nil {
 		s.Log.Warn("a fork failed", "pod", pod.Namespace+"/"+pod.Name, "point", point, "error", said(err))

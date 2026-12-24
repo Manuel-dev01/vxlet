@@ -25,6 +25,8 @@ import (
 	"github.com/Manuel-dev01/vxlet/agent/guest/guesttest"
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
+	"github.com/Manuel-dev01/vxlet/internal/metrics"
+	"github.com/Manuel-dev01/vxlet/internal/metrics/metricstest"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
@@ -54,6 +56,7 @@ type rig struct {
 	pods    cache.Indexer
 	sets    cache.Indexer
 	stop    context.CancelFunc
+	metrics *metrics.Metrics // of all controllers together
 
 	mu      sync.Mutex
 	events  []told
@@ -99,6 +102,17 @@ func (r *rig) said() string {
 	return r.log.String() + fmt.Sprint(r.events)
 }
 
+// counted fails the test when one of the metrics has another value.
+func (r *rig) counted(want metricstest.Values) {
+	r.t.Helper()
+	got := metricstest.Read(r.t, r.metrics)
+	for name, value := range want {
+		if got[name] != value {
+			r.t.Errorf("%s is %v, want %v", name, got[name], value)
+		}
+	}
+}
+
 func (r *rig) changes(rs types.UID) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -117,7 +131,7 @@ func newRig(t *testing.T, options ...fakecontrol.Option) *rig {
 		return cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
 	}
 	r := &rig{
-		t: t, pods: index(), sets: index(), changed: map[types.UID]int{},
+		t: t, pods: index(), sets: index(), changed: map[types.UID]int{}, metrics: metrics.New("test"),
 		cluster: fakecontrol.New(t, append(options, guesttest.Agent(t))...),
 	}
 	r.api = r.cluster.Dial()
@@ -149,7 +163,7 @@ func (r *rig) restart() {
 	r.stop = stop
 	r.Scaler = New(ctx, Config{
 		Virtax: r.api, Cluster: "dev", Pods: corev1listers.NewPodLister(r.pods), ReplicaSets: appsv1listers.NewReplicaSetLister(r.sets),
-		Events: r, Log: slog.New(slog.NewTextHandler(r, nil)),
+		Events: r, Metrics: r.metrics, Log: slog.New(slog.NewTextHandler(r, nil)),
 		Changed: func(rs types.UID) {
 			r.mu.Lock()
 			r.changed[rs]++

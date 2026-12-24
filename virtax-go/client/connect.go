@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -39,6 +40,9 @@ type Config struct {
 	// RetryFor is how long to repeat a call that is safe to repeat: 10 seconds when 0, and not at all
 	// when negative.
 	RetryFor time.Duration
+	// Observe is told of each call once it is over, such as to measure them. It is called from the goroutines of the
+	// callers, several at a time, and has to be quick. It may be nil.
+	Observe func(Call) `json:"-"`
 }
 
 // FromEnv reads VIRTAX_API, VIRTAX_API_KEY and VIRTAX_CA.
@@ -108,11 +112,15 @@ func connect(cfg Config, t timing, extra ...grpc.DialOption) (*Client, error) {
 	if r.window == 0 {
 		r.window = defaultRetryFor
 	}
+	unary, stream := []grpc.UnaryClientInterceptor{r.unary}, []grpc.StreamClientInterceptor{r.stream}
+	if o := observer(cfg.Observe); o != nil { // around the other, so it comes first
+		unary, stream = slices.Insert(unary, 0, o.unary), slices.Insert(stream, 0, o.stream)
+	}
 	options := []grpc.DialOption{
 		grpc.WithTransportCredentials(transport),
 		grpc.WithUserAgent("virtax-go"),
-		grpc.WithUnaryInterceptor(r.unary),
-		grpc.WithStreamInterceptor(r.stream),
+		grpc.WithChainUnaryInterceptor(unary...),
+		grpc.WithChainStreamInterceptor(stream...),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxAnswer)),
 		// No retry policy from DNS: what is repeated is decided in retry.go alone.
 		grpc.WithDisableServiceConfig(),
@@ -137,7 +145,7 @@ func connect(cfg Config, t timing, extra ...grpc.DialOption) (*Client, error) {
 		return nil, configFailure(CodeBadConfig, hide(err.Error(), cfg.Key))
 	}
 	c := New(conn)
-	c.timing = t
+	c.timing, c.observe = t, cfg.Observe
 	c.close = conn.Close
 	return c, nil
 }

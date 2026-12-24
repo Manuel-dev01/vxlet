@@ -1,0 +1,20 @@
+# For a Prometheus that runs on vxlet's own host: vxlet serves its metrics on the loopback interface alone, without a
+# key. A pod or another host does not reach them. To have them elsewhere, let a Prometheus here pass them on
+# (remote_write), and do not open the port.
+#
+#   curl -s http://127.0.0.1:9464/metrics | grep ^vxlet_
+#   prometheus --config.file=deploy/prometheus/scrape.yml
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - rules.yml
+
+scrape_configs:
+  - job_name: vxlet
+    static_configs:
+      # One for each node: a second vxlet, for the other architecture, has a --debug-listen of its own.
+      - targets: ["127.0.0.1:9464"]
+        labels:
+          cluster: dev # as in vxlet up --cluster
