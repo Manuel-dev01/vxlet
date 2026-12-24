@@ -87,13 +87,24 @@ deploy/k3s-down.sh                             # then the k3s machine, its port 
 ```
 
 ## How it works
-<!-- TODO(Day 10): short sections with links into docs/. -->
-- Architecture: components and how they talk (`docs/architecture.md`).
-- The mapping from Kubernetes to virtax (table).
-- The agent: identity, Service networking, probes, stats, fork re-identity.
-- The fork-scaler: ready-points, pins, invalidation, depth-1 forks, the fork-safety check.
-- Storage: the CSI driver.
-- Live migration and drain.
+<!-- TODO(D10.6): links into docs/ once its public pages are there. -->
+**On the host** runs `vxlet`. To Kubernetes it is a node, one for each processor architecture of the virtax cluster. It makes, watches and removes one machine for each pod. The API server reaches it for logs, exec and metrics through a small relay, a virtax host service, because a machine reaches no port of its own host.
+
+**In each pod's machine** runs the agent, a virtax guest service. It gives the machine the pod's hostname, DNS settings and volumes, runs the probes, and counts CPU and memory. It also starts the pod's command, so that exit codes, restart counts and the waits between restarts are as Kubernetes users know them.
+
+| Kubernetes | virtax |
+|---|---|
+| Pod | A machine with a disk made from the image |
+| Memory limit | The machine's memory; 1 GiB for a pod that says nothing |
+| Secret, ConfigMap | A secret store, and files in the machine |
+| Service, its ClusterIP | nftables rules that the agent keeps in every machine |
+| PersistentVolumeClaim | A disk |
+| VolumeSnapshot, clone | A copy-on-write copy of a disk |
+| A new replica, with `vxlet.dev/scale: fork` | A start from a point of the first ready replica |
+
+**Scale-out by fork.** When the first replica of a ReplicaSet is Ready, vxlet captures a point of its memory and disk, the *ready-point*. Each further replica starts from that point, never from another fork. Before a fork becomes Ready, the agent gives it its own address, hostname and machine-id, and closes the sockets that are still bound to the old address. A rollout makes a new ReplicaSet and so a new point, and the old one goes five minutes after its ReplicaSet.
+
+**Not every pod may be forked.** A process that learnt its own name or address from a variable would keep the first replica's. vxlet checks the pod template for that, starts such pods cold, and says why in an event (`ForkUnsafe`). It cannot see an application that reads its hostname once at the start: only the user knows that.
 
 ## Figures
 <!-- TODO(M2): filled only from bench/results. For each figure: runs; median and slowest (below 100 samples) or p50/p90/p99 (100 or more); outliers over 3× the median left out and counted. -->
@@ -116,11 +127,30 @@ Hardware: <!-- CPU, cores, RAM, disk -->. virtax build: <!-- hash -->. vxlet com
 | Negative controls | | | | |
 
 ## Limits
-<!-- TODO(Day 10): every known limit, stated plainly. Candidates: -->
-- Not supported: <!-- e.g. kubectl attach, hostNetwork, hostPath, privileged host access, NetworkPolicy -->.
-- Forks are refused for pods that read the downward API or derive configuration from the hostname. vxlet starts those cold and says why.
-- Live migration needs two or more workers.
-- The controller runs on a host, because machines can't reach the virtax control API.
+A pod that asks for one of these is refused with a reason, and never run differently without a word:
+
+- more than one container, or init containers;
+- `hostNetwork`, `hostPID`, `hostIPC`, `hostPort`, and operating systems other than Linux;
+- `hostPath`, raw block volumes, `subPath` on a persistent volume, and an `emptyDir` or persistent volume mounted at two paths.
+
+These parts of a pod are not applied. The pod runs, and vxlet's log says so:
+
+- `securityContext`: `fsGroup`, `supplementalGroups`, `sysctls`, `readOnlyRootFilesystem` and `capabilities.drop`.
+
+These do not work:
+
+- `kubectl attach`, and `kubectl logs --previous`;
+- reaching a Service from outside the cluster: node ports, external IPs and load balancers. `kubectl port-forward` works;
+- `sessionAffinity: ClientIP` and `internalTrafficPolicy: Local` on a Service;
+- a size limit of an `emptyDir` at `/run`, where virtax's init keeps files of its own.
+
+And these follow from the design:
+
+- **A pod needs its whole memory limit free on a worker at the moment it starts**, although it then uses only what it touches. That is virtax's rule for new machines. Give pods a realistic limit.
+- A fork shares memory only until it writes to it, so what a replica costs grows as it works.
+- Live migration needs two or more workers. <!-- TODO(Day 9): nothing has been moved between two real workers yet. -->
+- `vxlet` runs on a host and not in a pod, because a machine cannot reach virtax's control API.
+- Every Kubernetes cluster needs its own `--cluster` name on a shared virtax cluster. Two with the same name would remove each other's machines.
 
 ## Prior art
 <!-- TODO(Day 10): fair comparison; see the kit's docs/11. -->
