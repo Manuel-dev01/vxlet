@@ -33,6 +33,10 @@ type machine struct {
 	life   context.Context   // ends when calls into the machine can no longer be answered
 	cut    context.CancelFunc
 	lines  []*insidepb.Line
+
+	left map[string]*modelpb.SecretRef // files that init wrote and that are not in its environment any more, by path
+	// removed are files in its environment that Fs.Remove took away.
+	removed []string
 }
 
 // end is how a main command ended.

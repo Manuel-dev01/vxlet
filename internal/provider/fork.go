@@ -244,7 +244,7 @@ func (w *worker) identify(ctx context.Context, pod *corev1.Pod, machine *cluster
 			return err
 		}
 		// The services come last: that they are the pod's says that all of this is done.
-		if _, err := w.p.Virtax.Inside.Environment(ctx, &insidepb.EnvironmentRequest{Machine: machine.GetId(), Environment: environment}); err != nil {
+		if err := w.setEnvironment(ctx, machine, environment); err != nil {
 			w.p.forgetStores(err, stores) // one may be gone
 			w.drop()
 			return fmt.Errorf("its variables and files: %w", err)
@@ -256,7 +256,7 @@ func (w *worker) identify(ctx context.Context, pod *corev1.Pod, machine *cluster
 		if machine.Inside == nil {
 			machine.Inside = &modelpb.Inside{}
 		}
-		machine.Inside.Services = services
+		machine.Inside.Environment, machine.Inside.Services = environment, services
 	}
 	config, ok := mapping.AgentConfig(machine)
 	if !ok {

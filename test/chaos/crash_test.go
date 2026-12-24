@@ -128,6 +128,39 @@ func noPointIsLeft(w *world) {
 	podRuns(w)
 }
 
+// showsSettings runs a pod with the files of a ConfigMap that has the keys old and stays.
+func showsSettings(w *world) {
+	if _, err := w.kube.CoreV1().ConfigMaps(w.namespace).Create(w.Context(), &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "settings"}, Data: map[string]string{"old": "1", "stays": "2"},
+	}, metav1.CreateOptions{}); err != nil {
+		w.Fatal(err)
+	}
+	w.pod("web", func(pod *corev1.Pod) {
+		pod.Spec.Volumes = []corev1.Volume{{Name: "settings", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "settings"}}}}}
+		pod.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "settings", MountPath: "/settings"}}
+	})
+	w.ready("web")
+	w.converges()
+}
+
+func otherKeys(w *world) {
+	patch := []byte(`{"data":{"old":null,"new":"3"}}`)
+	if _, err := w.kube.CoreV1().ConfigMaps(w.namespace).Patch(w.Context(), "settings", types.MergePatchType, patch, metav1.PatchOptions{}); err != nil {
+		w.Fatal(err)
+	}
+}
+
+func hasOtherFiles(w *world) {
+	w.Helper()
+	w.until("the pod has the files of the new keys only", func() bool {
+		files := w.fake.Files(w.machineOf("web").GetId())
+		_, old := files["/settings/old"]
+		return !old && files["/settings/stays"] == "2" && files["/settings/new"] == "3"
+	})
+	podRuns(w)
+}
+
 var twoWorkers = []fakecontrol.Option{fakecontrol.Workers("worker-1", "worker-2")}
 
 // elsewhere is the worker of the two that the pod web is asked to go to.
@@ -192,6 +225,8 @@ var crashes = []crash{
 			time.Sleep(50 * time.Millisecond)
 		}
 	}, after: webHasMoved},
+
+	{at: "files.before-set", first: showsSettings, drive: otherKeys, after: hasOtherFiles},
 
 	// Each of the five agents gets the table when vxlet starts, and then again when the endpoint is there. It dies
 	// after two of them have that one.

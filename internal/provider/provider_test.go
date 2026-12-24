@@ -695,6 +695,7 @@ func TestObjectChanges(t *testing.T) {
 	secret = secret.DeepCopy()
 	secret.Data["k"] = []byte("two")
 	other := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "unused", UID: "ab"}}
+	_ = r.secrets.Update(secret)
 	if err := errors.Join(r.SecretChanged(t.Context(), secret), r.SecretChanged(t.Context(), other)); err != nil {
 		t.Fatal(err)
 	}
@@ -705,6 +706,7 @@ func TestObjectChanges(t *testing.T) {
 	// A key that the pod uses is taken away, and another one is new.
 	secret = secret.DeepCopy()
 	secret.Data = map[string][]byte{"new": []byte("three")}
+	_ = r.secrets.Update(secret)
 	if err := r.SecretChanged(t.Context(), secret); err != nil {
 		t.Fatal(err)
 	}

@@ -206,7 +206,7 @@ vxlet keeps no database. What belongs to it in virtax carries labels ([state.go]
 - The disk of an image is removed when nothing has needed it for an hour ([clean.go](../internal/images/clean.go)): no pod of the node, no root disk and no ready-point. `--unused-images` changes the time. A controller that starts anew counts from its first look. A pod that finds the disk gone fetches the image again.
 - `vxlet gc --dry-run` lists what would be removed, and changes nothing. It does not list the disks of images, as it does not know when they were last needed.
 
-**Crash points.** The controller can be told to kill itself at 13 named places, each right after or before a call that changes something ([chaos.go](../internal/chaos/chaos.go)). The crash suite does that at every one of them, starts a new controller, and checks that the result is as if nothing had happened. See [testing.md](testing.md#crashes).
+**Crash points.** The controller can be told to kill itself at 14 named places, each right after or before a call that changes something ([chaos.go](../internal/chaos/chaos.go)). The crash suite does that at every one of them, starts a new controller, and checks that the result is as if nothing had happened. See [testing.md](testing.md#crashes).
 
 While the controller is away, pods run on, restarts included, and Services keep the endpoints they had. New pods wait. Probes are not made.
 
@@ -215,6 +215,6 @@ While the controller is away, pods run on, restarts included, and Services keep 
 - Two Kubernetes clusters with the same `--cluster` name on one virtax cluster would remove each other's machines.
 - The agent and the controller have to be the same version.
 - An on-fork command can run twice when the controller is killed at the wrong moment.
-- A Secret that is deleted and made again under the same name does not reach the files of pods that already run.
+- A key that is taken out of a Secret or ConfigMap and put back can leave a running pod without that file, if the controller is killed in between, right after it removed the file. Taking the key out and putting it back once more brings it back.
 - Only one controller may run. There is no leader election.
 - vxlet has no metrics endpoint of its own; the times of each pod's start are at `127.0.0.1:9464/debug/timeline`.

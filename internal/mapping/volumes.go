@@ -210,7 +210,7 @@ func (m *mounts) place(contents []content, mount placed, nth int, overlaid []str
 	inside := slices.ContainsFunc(overlaid, func(at string) bool {
 		return mount.MountPath != at && strings.HasPrefix(mount.MountPath, strings.TrimSuffix(at, "/")+"/")
 	})
-	if inside && len(contents) > 0 {
+	if inside && (len(contents) > 0 || mount.sub == "") { // it may get files later
 		bind := agentv1.ConfigBind{Path: mount.MountPath, From: agentv1.VolumesDir + "/" + mount.Name + "/" + strconv.Itoa(nth), ReadOnly: true}
 		if slices.ContainsFunc(contents, func(one content) bool { return one.path == mount.sub }) {
 			// One file, which is bound as a file.

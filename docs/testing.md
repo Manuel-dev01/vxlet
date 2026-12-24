@@ -39,7 +39,7 @@ It starts a real API server, the real `vxlet up` as a process of its own, and th
 
 | Test | What it breaks |
 |---|---|
-| `TestCrashes` | The controller kills itself at each of the 13 [crash points](architecture.md#when-something-crashes), one after the other. In some cases the pod is deleted or the Deployment scaled down while it is away. |
+| `TestCrashes` | The controller kills itself at each of the 14 [crash points](architecture.md#when-something-crashes), one after the other. In some cases the pod is deleted or the Deployment scaled down while it is away. |
 | `TestCrashesAreAll` | Nothing: it fails when a crash point has no case. |
 | `TestRandomKills` | The controller is killed ten times at random moments while pods come and go. The log prints a seed. With `VXLET_CHAOS_SEED` the test does the same steps again, though a fault that depends on timing may not show each time. |
 | `TestAgentRestarts` | The agent is killed inside its machine. |

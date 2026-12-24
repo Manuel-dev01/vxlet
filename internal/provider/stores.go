@@ -132,14 +132,16 @@ func (p *Provider) empty(ctx context.Context, store *modelpb.SecretStore) error 
 	return nil
 }
 
-// SecretChanged brings the files that pods have of a Secret up to date. A Secret that no pod uses has no
+// SecretChanged brings the files that pods have of a Secret up to date, also of a new one. A Secret that no pod uses has no
 // store, and is left alone.
 func (p *Provider) SecretChanged(ctx context.Context, secret *corev1.Secret) error {
+	defer p.lookFor(secret.Namespace, secret.Name, "")
 	return p.changed(ctx, mapping.SecretStore(p.Cluster.Name, secret))
 }
 
 // ConfigMapChanged is SecretChanged for a ConfigMap.
 func (p *Provider) ConfigMapChanged(ctx context.Context, configMap *corev1.ConfigMap) error {
+	defer p.lookFor(configMap.Namespace, "", configMap.Name)
 	return p.changed(ctx, mapping.ConfigMapStore(p.Cluster.Name, configMap))
 }
 
@@ -196,14 +198,11 @@ func (p *Provider) renewTokens(ctx context.Context, pod *corev1.Pod, tokens []ma
 
 // setOwn changes entries of the pod's own store. The machine's files follow.
 func (p *Provider) setOwn(ctx context.Context, pod *corev1.Pod, values map[string][]byte) error {
-	name := state.StoreName(string(pod.UID))
-	list, err := p.Virtax.Secret.ListStores(ctx, &secretpb.ListStoresRequest{
-		Matching: &modelpb.Matching{Name: &name, Labels: p.labels(pod.UID)},
-	})
+	stores, err := p.findOwn(ctx, pod)
 	if err != nil {
 		return err
 	}
-	for _, own := range list.GetStores() {
+	for _, own := range stores {
 		for _, entry := range slices.Sorted(maps.Keys(values)) {
 			ref := &modelpb.SecretRef{Store: own.GetId(), Name: entry}
 			if _, err := p.Virtax.Secret.Set(ctx, &secretpb.SetRequest{Secret: ref, Value: values[entry]}); err != nil {
@@ -212,6 +211,15 @@ func (p *Provider) setOwn(ctx context.Context, pod *corev1.Pod, values map[strin
 		}
 	}
 	return nil
+}
+
+// findOwn is the pod's own store; none for a pod that has none.
+func (p *Provider) findOwn(ctx context.Context, pod *corev1.Pod) ([]*modelpb.SecretStore, error) {
+	name := mapping.OwnStore(pod)
+	list, err := p.Virtax.Secret.ListStores(ctx, &secretpb.ListStoresRequest{
+		Matching: &modelpb.Matching{Name: &name, Labels: p.labels(pod.UID)},
+	})
+	return list.GetStores(), err
 }
 
 // takeUp brings the store of a Secret or ConfigMap up to date: one of an earlier controller, whose object may

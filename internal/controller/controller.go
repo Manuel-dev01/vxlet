@@ -478,24 +478,41 @@ func release(ctx context.Context, pods cache.SharedIndexInformer, kube kubernete
 
 // follow brings changes of Secrets and ConfigMaps to the pods that have them as files.
 func follow(ctx context.Context, secrets, configMaps cache.SharedIndexInformer, p *provider.Provider, log *slog.Logger) error {
-	on := func(change func(context.Context, any) error) cache.ResourceEventHandler {
-		return cache.ResourceEventHandlerFuncs{UpdateFunc: func(_, now any) {
+	on := func(change func(context.Context, any) error, gone func(any)) cache.ResourceEventHandler {
+		changed := func(now any) {
 			ctx, cancel := context.WithTimeout(ctx, changeTime)
 			defer cancel()
 			if err := change(ctx, now); err != nil && ctx.Err() != context.Canceled {
 				log.Warn("a change of a Secret or ConfigMap did not reach the pods, and will be tried again", "error", err)
 				p.Resync()
 			}
-		}}
+		}
+		return cache.ResourceEventHandlerFuncs{
+			AddFunc: changed, UpdateFunc: func(_, now any) { changed(now) },
+			DeleteFunc: func(was any) {
+				if unknown, ok := was.(cache.DeletedFinalStateUnknown); ok {
+					was = unknown.Obj
+				}
+				gone(was)
+			},
+		}
 	}
 	_, err := secrets.AddEventHandler(on(func(ctx context.Context, now any) error {
 		return p.SecretChanged(ctx, now.(*corev1.Secret))
+	}, func(was any) {
+		if secret, ok := was.(*corev1.Secret); ok {
+			p.SecretGone(secret)
+		}
 	}))
 	if err != nil {
 		return err
 	}
 	_, err = configMaps.AddEventHandler(on(func(ctx context.Context, now any) error {
 		return p.ConfigMapChanged(ctx, now.(*corev1.ConfigMap))
+	}, func(was any) {
+		if configMap, ok := was.(*corev1.ConfigMap); ok {
+			p.ConfigMapGone(configMap)
+		}
 	}))
 	return err
 }

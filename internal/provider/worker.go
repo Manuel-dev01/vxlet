@@ -90,6 +90,8 @@ type worker struct {
 	image   string            // the pod's image by digest, when this controller fetched it
 	renewAt time.Time
 	about   [sha256.Size]byte // of the labels and annotations that the pod's files have, as this controller wrote them
+	files   [sha256.Size]byte // of which files its volumes have, once the machine has them
+	gone    []string          // files that were removed from the machine, and that it was not yet told not to have
 	poll    time.Duration
 	waits   *Waiting  // what the pod waits for that has no machine yet
 	said    string    // why it cannot be as it is asked for, as an event told last
@@ -1035,7 +1037,7 @@ func (w *worker) serve(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 			if w.allEnded(pod, machine, agent, config.Token, seen) { // an init container has failed for good
 				return 0, nil
 			}
-			if _, err := w.renew(ctx, pod); err != nil { // an init container can take hours
+			if _, err := w.renew(ctx, pod, machine); err != nil { // an init container can take hours
 				return 0, err
 			}
 		}
@@ -1049,14 +1051,14 @@ func (w *worker) serve(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 			return 0, nil // the machine is to be stopped
 		}
 		if last == nil || last.GetEndedUnixMs() != 0 || last.GetStartedUnixMs() == w.several.killing.Load() {
-			return w.renew(ctx, pod)
+			return w.renew(ctx, pod, machine)
 		}
 	}
 	if last.GetEndedUnixMs() != 0 {
 		if seen.runs.held {
 			return 0, nil // the machine is to be stopped
 		}
-		return w.renew(ctx, pod)
+		return w.renew(ctx, pod, machine)
 	}
 	if w.prober == nil {
 		done, err := w.postStart(pod, machine)
@@ -1066,7 +1068,7 @@ func (w *worker) serve(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 		}
 		if !done {
 			seen.message = "the postStart hook has not ended yet"
-			return w.renew(ctx, pod)
+			return w.renew(ctx, pod, machine)
 		}
 		w.startProber(pod, machine)
 	}
@@ -1074,7 +1076,7 @@ func (w *worker) serve(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 	if seen.ready {
 		w.offer(pod, machine)
 	}
-	return w.renew(ctx, pod)
+	return w.renew(ctx, pod, machine)
 }
 
 // look sees whether the container's command runs anew or has ended, without this controller's doing. What the
@@ -1106,8 +1108,11 @@ func (w *worker) look(pod *corev1.Pod, status *agentv1.PodStatus, seen *sight) {
 
 // renew makes the pod's tokens anew when it is time, and says when to look again. After a restart of the
 // controller nobody knows how old they are, so it is time then. The files with the pod's labels and annotations
-// are written when those have changed, and after a restart as well.
-func (w *worker) renew(ctx context.Context, pod *corev1.Pod) (time.Duration, error) {
+// are written when those have changed, and after a restart as well. So is which files the volumes have.
+func (w *worker) renew(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed) (time.Duration, error) {
+	if err := w.refile(ctx, pod, machine); err != nil {
+		return 0, err
+	}
 	if values := mapping.Changing(pod); len(values) > 0 {
 		if now := sum(values); now != w.about {
 			if err := w.p.setOwn(ctx, pod, values); err != nil {

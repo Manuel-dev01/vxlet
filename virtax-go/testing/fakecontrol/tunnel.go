@@ -3,13 +3,16 @@ package fakecontrol
 import (
 	"context"
 	"io"
+	"maps"
 	"net"
+	"slices"
 
 	"google.golang.org/grpc/metadata"
 
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	fspb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/fs"
 	insidepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/inside"
+	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 )
 
 // OnTunnel says where Inside.Tunnel leads to: the host:port of a server of the test, for a port of a machine.
@@ -97,10 +100,58 @@ func (s insideServer) Tunnel(stream insidepb.Inside_TunnelServer) error {
 	}
 }
 
-// fsServer has Read alone, and only once the test gave OnRead.
+// fsServer has Read, once the test gave OnRead, and Remove for the files that init wrote.
 type fsServer struct {
 	fspb.UnimplementedFsServer
 	*Control
+}
+
+// Files are the values of the files that init wrote in a machine, by path.
+func (c *Control) Files(machine string) map[string]string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	files := map[string]string{}
+	m, err := c.machine(machine)
+	if err != nil {
+		return files
+	}
+	for path, ref := range m.files() {
+		if store, ok := c.stores.get(ref.GetStore()); ok {
+			files[path] = string(store.values[ref.GetName()])
+		} else {
+			files[path] = "" // what it held is not kept here
+		}
+	}
+	return files
+}
+
+func (m *machine) files() map[string]*modelpb.SecretRef {
+	files := maps.Clone(m.left)
+	if files == nil {
+		files = map[string]*modelpb.SecretRef{}
+	}
+	for _, file := range m.Inside.GetEnvironment().GetFiles() {
+		if !slices.Contains(m.removed, file.GetPath()) {
+			files[file.GetPath()] = file.GetSecret()
+		}
+	}
+	return files
+}
+
+func (s fsServer) Remove(_ context.Context, r *fspb.RemoveRequest) (*fspb.RemoveAnswer, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, err := insideServer{Control: s.Control}.running(r.GetMachine())
+	if err != nil {
+		return nil, err
+	}
+	path := string(r.GetPath())
+	if m.files()[path] == nil {
+		return nil, failure(client.Missing, "no such file or directory", &fspb.NotFound{Path: r.GetPath()})
+	}
+	delete(m.left, path)
+	m.removed = append(m.removed, path)
+	return &fspb.RemoveAnswer{Removed: r.GetPath()}, nil
 }
 
 func (s fsServer) Read(r *fspb.ReadRequest, stream fspb.Fs_ReadServer) error {

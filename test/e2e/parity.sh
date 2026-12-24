@@ -125,6 +125,56 @@ YAML
   eventually 90 sh -c '[ "$(kubectl -n "$NS" exec files -- cat /live/value)" = two ]'
 }
 
+# What files there are follows the objects: one that is optional comes later and goes, and keys come and go. Two
+# containers see it, and neither is started again.
+case_files_come_and_go() {
+  k create configmap must --from-literal=old=1 --from-literal=stays=2 >/dev/null
+  k apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: follows}
+spec:
+  terminationGracePeriodSeconds: 1
+  containers:
+  - name: main
+    image: $BUSYBOX
+    command: [sleep, infinity]
+    volumeMounts: [{name: must, mountPath: /must}, {name: may, mountPath: /may}]
+  - name: other
+    image: $BUSYBOX
+    command: [sleep, infinity]
+    volumeMounts: [{name: must, mountPath: /etc/must}, {name: may, mountPath: /etc/may}]
+  volumes:
+  - {name: must, configMap: {name: must}}
+  - name: may
+    projected: {sources: [{configMap: {name: later, optional: true}}, {secret: {name: hidden, optional: true}}]}
+YAML
+  ready follows
+  shows_files must "old=1 stays=2"
+  shows_files may ""
+  k create configmap later --from-literal=a=1 >/dev/null
+  k create secret generic hidden --from-literal=b=2 >/dev/null
+  k patch configmap must -p '{"data":{"old":null,"new":"3"}}' >/dev/null
+  shows_files may "a=1 b=2"
+  shows_files must "new=3 stays=2"
+  k delete configmap later >/dev/null
+  shows_files may "b=2"
+  same "0 0" "$(of follows '{.status.containerStatuses[*].restartCount}')" "the restarts"
+}
+
+# shows_files VOLUME "KEY=VALUE ...": both containers of the pod follows have these files in it, and no others.
+shows_files() {
+  local container dir
+  for container in main:/ other:/etc/; do
+    dir=${container#*:}$1
+    eventually 90 files_are "${container%%:*}" "$dir" "$2"
+  done
+}
+files_are() {
+  local got
+  got=$(k exec follows -c "$1" -- sh -c 'cd "$1" && for f in *; do [ -f "$f" ] && echo "$f=$(cat "$f")"; done; true' sh "$2") && [ "$(echo $got)" = "$3" ]
+}
+
 # A working directory that the image does not have, and one inside a volume.
 case_workdir() {
   local dir
@@ -358,5 +408,5 @@ case_private_image() {
 }
 
 EACH_ALONE=1 # no case needs the pods of another
-suite logs exec exec_tty copy port_forward variables files workdir scratch_volumes missing_secret restart_never restart_on_failure restart_always previous_log \
+suite logs exec exec_tty copy port_forward variables files files_come_and_go workdir scratch_volumes missing_secret restart_never restart_on_failure restart_always previous_log \
   grace liveness resources resize job statefulset refusal_told private_image

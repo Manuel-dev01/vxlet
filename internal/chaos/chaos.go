@@ -31,6 +31,7 @@ var Points = []string{
 	"table.mid-push",              // one agent took the Service table, and others may not have it
 	"csi.after-disk-create",       // the disk of a volume or a snapshot was asked for
 	"move.after-move-call",        // Machine.Move has answered
+	"files.before-set",            // files that a machine is to have no more are gone, and Inside.Environment was not called
 	"podfork.after-capture",       // Machine.Capture has answered, for a pod that starts from another that it names
 }
 

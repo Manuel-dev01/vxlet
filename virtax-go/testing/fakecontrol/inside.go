@@ -4,12 +4,14 @@ import (
 	"context"
 	"io"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
@@ -308,6 +310,25 @@ func (s insideServer) Environment(_ context.Context, r *insidepb.EnvironmentRequ
 		}
 		if err := s.environmentThere(r.GetEnvironment()); err != nil {
 			return err
+		}
+		// Init writes the new files and leaves the others there, as a real cluster showed.
+		if m.left == nil {
+			m.left = map[string]*modelpb.SecretRef{}
+		}
+		for _, file := range m.Inside.GetEnvironment().GetFiles() {
+			m.left[file.GetPath()] = file.GetSecret()
+		}
+		for _, path := range m.removed {
+			delete(m.left, path)
+		}
+		// One that was removed is not written again when nothing about it changed.
+		m.removed = slices.DeleteFunc(m.removed, func(path string) bool {
+			at := func(file *modelpb.SecretFile) bool { return file.GetPath() == path }
+			had, has := slices.IndexFunc(m.Inside.GetEnvironment().GetFiles(), at), slices.IndexFunc(r.GetEnvironment().GetFiles(), at)
+			return had < 0 || has < 0 || !proto.Equal(m.Inside.GetEnvironment().GetFiles()[had], r.GetEnvironment().GetFiles()[has])
+		})
+		for _, file := range r.GetEnvironment().GetFiles() {
+			delete(m.left, file.GetPath())
 		}
 		m.Inside.Environment = r.GetEnvironment()
 		return nil
