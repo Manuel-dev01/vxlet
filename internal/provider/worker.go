@@ -3,6 +3,7 @@ package provider
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -84,6 +85,7 @@ type worker struct {
 	last    *clusterpb.Placed // the machine as last seen
 	image   string            // the pod's image by digest, when this controller fetched it
 	renewAt time.Time
+	about   [sha256.Size]byte // of the labels and annotations that the pod's files have, as this controller wrote them
 	poll    time.Duration
 	waits   *Waiting  // what the pod waits for that has no machine yet
 	said    string    // why it cannot be as it is asked for, as an event told last
@@ -1052,8 +1054,17 @@ func (w *worker) look(pod *corev1.Pod, status *agentv1.PodStatus, seen *sight) {
 }
 
 // renew makes the pod's tokens anew when it is time, and says when to look again. After a restart of the
-// controller nobody knows how old they are, so it is time then.
+// controller nobody knows how old they are, so it is time then. The files with the pod's labels and annotations
+// are written when those have changed, and after a restart as well.
 func (w *worker) renew(ctx context.Context, pod *corev1.Pod) (time.Duration, error) {
+	if values := mapping.Changing(pod); len(values) > 0 {
+		if now := sum(values); now != w.about {
+			if err := w.p.setOwn(ctx, pod, values); err != nil {
+				return 0, fmt.Errorf("bring the files with the pod's labels and annotations up to date: %w", err)
+			}
+			w.about = now
+		}
+	}
 	tokens := mapping.Tokens(pod)
 	if len(tokens) == 0 {
 		return idle, nil

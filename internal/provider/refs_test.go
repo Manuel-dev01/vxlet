@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -8,6 +9,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	secretpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/secret"
 )
 
 func fromSecret(optional bool) func(*corev1.Pod) {
@@ -74,4 +77,58 @@ func TestAConfigMapThatIsEmptied(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// The files of a volume with the pod's labels and annotations follow them, also when they changed while no
+// controller ran. The other files of the pod's own store stay as they are.
+func TestLabelsAndAnnotationsInFiles(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	file := func(name, of string) corev1.DownwardAPIVolumeFile {
+		return corev1.DownwardAPIVolumeFile{Path: name, FieldRef: &corev1.ObjectFieldSelector{FieldPath: of}}
+	}
+	pod := podOf("web", func(p *corev1.Pod) {
+		p.Labels = map[string]string{"tier": "one"}
+		p.Spec.Volumes = []corev1.Volume{
+			{Name: "about", VolumeSource: corev1.VolumeSource{DownwardAPI: &corev1.DownwardAPIVolumeSource{
+				Items: []corev1.DownwardAPIVolumeFile{file("labels", "metadata.labels"), file("name", "metadata.name")}}}},
+			{Name: "all", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{
+				{DownwardAPI: &corev1.DownwardAPIProjection{Items: []corev1.DownwardAPIVolumeFile{file("note", "metadata.annotations['note']")}}}}}}},
+		}
+		p.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "about", MountPath: "/about"}, {Name: "all", MountPath: "/all"}}
+	})
+	r.create(pod)
+	r.ready(pod)
+	has := func(values ...string) func() bool {
+		return func() bool {
+			stores, _ := r.api.Secret.ListStores(t.Context(), &secretpb.ListStoresRequest{})
+			if len(stores.GetStores()) != 1 {
+				return false
+			}
+			var got []string
+			for _, name := range stores.GetStores()[0].GetSecrets() {
+				value, _ := r.cluster.SecretValue(stores.GetStores()[0].GetId(), name)
+				got = append(got, string(value))
+			}
+			slices.Sort(got)
+			slices.Sort(values)
+			return slices.Equal(got, values)
+		}
+	}
+	r.until("the files are as at first", has("", `tier="one"`, "web"))
+
+	changed := pod.DeepCopy()
+	changed.Labels["tier"], changed.Annotations = "two", map[string]string{"note": "new"}
+	_ = r.pods.Update(changed)
+	if err := r.UpdatePod(t.Context(), changed); err != nil {
+		t.Fatal(err)
+	}
+	r.until("the files follow", has("new", `tier="two"`, "web"))
+
+	r.stopNow()
+	changed = changed.DeepCopy()
+	changed.Labels["tier"] = "three"
+	_ = r.pods.Update(changed)
+	r.restart()
+	r.until("the change is made up for", has("new", `tier="three"`, "web"))
 }

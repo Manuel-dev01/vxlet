@@ -286,6 +286,39 @@ func (b *builder) projectedFiles(volume *corev1.Volume) ([]content, error) {
 	return files, nil
 }
 
+// Changing are the entries of a pod's own store that change while it runs: the files of its volumes that
+// have its labels or annotations. A variable keeps the value that its container started with.
+func Changing(pod *corev1.Pod) map[string][]byte {
+	plan := &Plan{PodStore: state.StoreName(string(pod.UID))}
+	b := &builder{pod: pod, stores: map[string]*Store{}, plan: plan}
+	add := func(volume string, items []corev1.DownwardAPIVolumeFile) {
+		for _, item := range items {
+			if item.FieldRef == nil {
+				continue
+			}
+			if of := item.FieldRef.FieldPath; strings.HasPrefix(of, "metadata.labels") || strings.HasPrefix(of, "metadata.annotations") {
+				_, _ = b.downwardFiles(volume, []corev1.DownwardAPIVolumeFile{item}, 0) // one that is wrong has kept the pod from being made
+			}
+		}
+	}
+	for _, volume := range pod.Spec.Volumes {
+		if volume.DownwardAPI != nil {
+			add(volume.Name, volume.DownwardAPI.Items)
+		}
+		if volume.Projected != nil {
+			for _, source := range volume.Projected.Sources {
+				if source.DownwardAPI != nil {
+					add(volume.Name, source.DownwardAPI.Items)
+				}
+			}
+		}
+	}
+	if own := b.stores[plan.PodStore]; own != nil {
+		return own.Data
+	}
+	return nil
+}
+
 // Tokens are the service-account tokens a pod's own store needs, as in its Plan. Renewing them takes
 // nothing else of the plan.
 func Tokens(pod *corev1.Pod) []Token {

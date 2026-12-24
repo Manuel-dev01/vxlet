@@ -183,6 +183,18 @@ func renewal(tokens []mapping.Token, now time.Time) time.Time {
 
 // renewTokens puts new tokens in the pod's own store.
 func (p *Provider) renewTokens(ctx context.Context, pod *corev1.Pod, tokens []mapping.Token) error {
+	values := map[string][]byte{}
+	for _, token := range tokens {
+		var err error
+		if values[token.Entry], err = p.token(ctx, pod, token); err != nil {
+			return err
+		}
+	}
+	return p.setOwn(ctx, pod, values)
+}
+
+// setOwn changes entries of the pod's own store. The machine's files follow.
+func (p *Provider) setOwn(ctx context.Context, pod *corev1.Pod, values map[string][]byte) error {
 	name := state.StoreName(string(pod.UID))
 	list, err := p.Virtax.Secret.ListStores(ctx, &secretpb.ListStoresRequest{
 		Matching: &modelpb.Matching{Name: &name, Labels: p.labels(pod.UID)},
@@ -191,13 +203,9 @@ func (p *Provider) renewTokens(ctx context.Context, pod *corev1.Pod, tokens []ma
 		return err
 	}
 	for _, own := range list.GetStores() {
-		for _, token := range tokens {
-			value, err := p.token(ctx, pod, token)
-			if err != nil {
-				return err
-			}
-			ref := &modelpb.SecretRef{Store: own.GetId(), Name: token.Entry}
-			if _, err := p.Virtax.Secret.Set(ctx, &secretpb.SetRequest{Secret: ref, Value: value}); err != nil {
+		for _, entry := range slices.Sorted(maps.Keys(values)) {
+			ref := &modelpb.SecretRef{Store: own.GetId(), Name: entry}
+			if _, err := p.Virtax.Secret.Set(ctx, &secretpb.SetRequest{Secret: ref, Value: values[entry]}); err != nil {
 				return err
 			}
 		}
