@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
+	"github.com/Manuel-dev01/vxlet/internal/metrics"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	diskpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/disk"
@@ -233,6 +234,8 @@ func (p *Provider) takeUp(ctx context.Context, there *modelpb.SecretStore) error
 		return nil
 	case err != nil && !client.Is(err, "no-such-store"):
 		return err
+	case err == nil:
+		p.Metrics.Removed(metrics.KindStore)
 	}
 	p.stores.forget(there.GetName())
 	return nil

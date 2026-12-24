@@ -62,6 +62,7 @@ func (w *worker) wasReady(pod *corev1.Pod, forked bool) {
 		return
 	}
 	w.kept = true
+	w.p.Metrics.PodReady(forked, w.times.Ready.Sub(w.times.Taken))
 	s := w.times
 	s.Namespace, s.Pod, s.UID, s.Forked = pod.Namespace, pod.Name, string(pod.UID), forked
 	w.p.mu.Lock()
