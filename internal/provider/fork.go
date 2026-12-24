@@ -282,7 +282,7 @@ const fillTime = time.Minute
 // make plans the pod's machine, and begins to fill the secret stores that it needs.
 func (w *worker) make(ctx context.Context, pod *corev1.Pod, in mapping.Input) (*made, error) {
 	in.Pod, in.Cluster, in.AgentToken = pod, w.p.Cluster, rand.Text()
-	in.WorkerMemory = w.p.workerMemory(ctx)
+	in.Largest = w.p.largestWorker(ctx)
 	var err error
 	if in.ClaimDisks, err = w.p.claimDisks(ctx, pod); err != nil {
 		return nil, err

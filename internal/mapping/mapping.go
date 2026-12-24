@@ -114,8 +114,8 @@ type Input struct {
 	// fork, and empty for any other. The machine is labelled with it, since a point of the machine is
 	// good for as long as new pods have the same.
 	InputsHash string
-	// WorkerMemory is the memory of the largest worker, and 0 when it is not known.
-	WorkerMemory uint64
+	// Largest is the largest worker.
+	Largest Worker
 }
 
 // Store is a secret store a plan needs. The caller makes it, or brings it up to date.
@@ -172,7 +172,7 @@ func New(in Input) (*Plan, error) {
 		in:        in,
 		pod:       in.Pod,
 		container: &in.Pod.Spec.Containers[0],
-		size:      Resources(in.Pod, in.WorkerMemory),
+		size:      Resources(in.Pod, in.Largest),
 		stores:    map[string]*Store{},
 		plan:      &Plan{PodStore: state.StoreName(string(in.Pod.UID))},
 	}
@@ -310,7 +310,7 @@ func (b *builder) warnings() {
 	}
 	if limit := amount(b.pod, corev1.ResourceMemory); limit != nil && uint64(limit.Value()) > b.size.GetMemory() {
 		b.plan.Skipped = append(b.plan.Skipped, Skipped{"MemoryLimitCapped",
-			fmt.Sprintf("The memory limit %s is more than a worker has, so the machine gets %d MiB", limit, b.size.GetMemory()/mib)})
+			fmt.Sprintf("The memory limit %s is more than any worker has, so the machine gets %d MiB", limit, b.size.GetMemory()/mib)})
 	}
 	if s := b.pod.Spec.SecurityContext; s != nil {
 		if s.FSGroup != nil {

@@ -16,22 +16,34 @@ const (
 	DefaultMemory = 1024 * mib
 )
 
+// Worker is the size of the largest worker. The zero value says that it is not known.
+type Worker struct {
+	CPUs   uint32
+	Memory uint64
+}
+
 // Resources is the size of a pod's machine: the limit when there is one, or else the request, in
 // whole processors and whole MiB.
 //
-// workerMemory is that of the largest worker, or 0 when that is not known. A limit may be larger than the node, and
-// then the node's memory is the limit. No worker would take a machine of that size. A request stays as it is.
-func Resources(pod *corev1.Pod, workerMemory uint64) *modelpb.Size {
+// A limit can be larger than any worker, as some charts have it, and no worker would take such a machine. For
+// memory it then says no more than no limit does. For processors it means all that the worker has.
+func Resources(pod *corev1.Pod, largest Worker) *modelpb.Size {
 	container := &pod.Spec.Containers[0]
 	cpus := uint32(1)
 	if cpu := amount(pod, corev1.ResourceCPU); cpu != nil {
 		cpus = max(1, uint32(cpu.Value())) // Value rounds up
+		if largest.CPUs > 0 {
+			cpus = max(min(cpus, largest.CPUs), uint32(asked(pod, corev1.ResourceCPU)))
+		}
 	}
 	memory := uint64(DefaultMemory)
 	if quantity := amount(pod, corev1.ResourceMemory); quantity != nil {
-		memory = max(MinMemory, (uint64(quantity.Value())+mib-1)/mib*mib)
-		if memory > workerMemory && workerMemory > 0 {
-			memory = max(MinMemory, workerMemory/mib*mib, requested(pod, *quantity))
+		memory = max(MinMemory, wholeMiB(quantity.Value()))
+		if largest.Memory > 0 && memory > largest.Memory {
+			memory = max(MinMemory, wholeMiB(asked(pod, corev1.ResourceMemory)))
+			if asked(pod, corev1.ResourceMemory) == 0 {
+				memory = DefaultMemory
+			}
 		}
 	}
 	most := &modelpb.MostGiven{Cpus: proto.Uint32(cpus), Memory: proto.Uint64(memory)}
@@ -41,32 +53,27 @@ func Resources(pod *corev1.Pod, workerMemory uint64) *modelpb.Size {
 			most.Cpus = proto.Uint32(2 * cpus)
 		case corev1.ResourceMemory:
 			most.Memory = proto.Uint64(2 * memory)
-			if workerMemory > 0 {
-				most.Memory = proto.Uint64(max(memory, min(2*memory, workerMemory/mib*mib)))
-			}
 		}
 	}
 	return &modelpb.Size{Cpus: cpus, Memory: memory, Most: most}
 }
 
-// requested is the memory that the pod asks for, in whole MiB. A request that equals the limit says nothing:
-// Kubernetes gives it to every pod that has a limit alone.
-func requested(pod *corev1.Pod, limit resource.Quantity) uint64 {
-	quantity, there := pod.Spec.Containers[0].Resources.Requests[corev1.ResourceMemory]
-	if !there && pod.Spec.Resources != nil {
-		quantity = pod.Spec.Resources.Requests[corev1.ResourceMemory]
-	}
-	if quantity.Cmp(limit) == 0 && len(pod.Spec.Containers[0].Resources.Limits)+len(limitsOf(pod)) > 0 {
-		return 0
-	}
-	return (uint64(quantity.Value()) + mib - 1) / mib * mib
-}
+func wholeMiB(bytes int64) uint64 { return (uint64(bytes) + mib - 1) / mib * mib }
 
-func limitsOf(pod *corev1.Pod) corev1.ResourceList {
-	if pod.Spec.Resources == nil {
-		return nil
+// asked is what the pod requests by itself, or 0. Kubernetes gives a pod that has a limit alone a request of the
+// same size, which says nothing.
+func asked(pod *corev1.Pod, name corev1.ResourceName) int64 {
+	of := func(r *corev1.ResourceRequirements) int64 {
+		request, there := r.Requests[name]
+		if limit, limited := r.Limits[name]; !there || limited && request.Cmp(limit) == 0 {
+			return 0
+		}
+		return request.Value()
 	}
-	return pod.Spec.Resources.Limits
+	if own := of(&pod.Spec.Containers[0].Resources); own != 0 || pod.Spec.Resources == nil {
+		return own
+	}
+	return of(pod.Spec.Resources)
 }
 
 // amount is the container's limit, the pod's own limit, the container's request or the pod's own

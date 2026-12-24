@@ -1,7 +1,6 @@
 package provider
 
 import (
-	"cmp"
 	"context"
 	"io"
 	"os"
@@ -61,9 +60,10 @@ func (p *Provider) GetContainerLogs(
 	if err != nil {
 		return nil, err
 	}
-	if machine.GetPhase() == modelpb.Phase_PHASE_STOPPED {
-		uid := types.UID(machine.GetLabels()[state.LabelPodUID])
-		return inside.KeptLog(cmp.Or(p.logPath(uid), os.DevNull), opts)
+	// Once the log is kept it is complete, and the machine may be about to stop.
+	kept := p.logPath(types.UID(machine.GetLabels()[state.LabelPodUID]))
+	if _, err := os.Stat(kept); err == nil || machine.GetPhase() == modelpb.Phase_PHASE_STOPPED {
+		return inside.KeptLog(kept, opts)
 	}
 	return p.streams.Logs(ctx, machine.GetId(), opts)
 }

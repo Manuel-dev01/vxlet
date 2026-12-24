@@ -152,33 +152,34 @@ func (p *Provider) Run(ctx context.Context) error {
 	})
 }
 
-// largest is the memory of the largest worker, as it was a while ago.
+// largest is the largest worker, as it was a while ago.
 type largest struct {
 	mu     sync.Mutex
-	memory uint64
+	worker mapping.Worker
 	at     time.Time
 }
 
-// workerMemory is the memory of the largest worker, or 0 when that is not known.
-func (p *Provider) workerMemory(ctx context.Context) uint64 {
+// largestWorker is the size of the largest worker, or nothing when that is not known.
+func (p *Provider) largestWorker(ctx context.Context) mapping.Worker {
 	l := &p.largest
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if !l.at.IsZero() && time.Since(l.at) < workersEvery {
-		return l.memory
+		return l.worker
 	}
 	nodes, err := p.Virtax.Cluster.Nodes(ctx, &clusterapi.NodesRequest{})
 	if err != nil {
 		p.Log.Warn("the size of the workers is not known", "error", err)
-		return l.memory
+		return l.worker
 	}
-	l.memory, l.at = 0, time.Now()
+	l.worker, l.at = mapping.Worker{}, time.Now()
 	for _, member := range nodes.GetMembers() {
 		if member.GetNode().GetWorker() != nil {
-			l.memory = max(l.memory, member.GetMemoryTotal())
+			l.worker.CPUs = max(l.worker.CPUs, member.GetCpus())
+			l.worker.Memory = max(l.worker.Memory, member.GetMemoryTotal())
 		}
 	}
-	return l.memory
+	return l.worker
 }
 
 // Resync has everything looked at soon that vxlet has in the cluster.
