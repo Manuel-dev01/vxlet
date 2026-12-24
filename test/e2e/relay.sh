@@ -30,7 +30,9 @@ case_stranger() {
   ready stranger
   local at said
   at=$(kubectl get node "$NODE" -o json | jq -r '(.status.addresses[] | select(.type == "InternalIP") | .address) + ":" + (.status.daemonEndpoints.kubeletEndpoint.Port | tostring)')
-  said=$(k run curl --image="$CURL" --restart=Never --rm -i -q --command -- curl -sk -m 10 -o /dev/null -w '%{http_code}' "https://$at/pods" || true)
+  k run curl --image="$CURL" --restart=Never --command -- curl -sk -m 10 -o /dev/null -w '%{http_code}' "https://$at/pods" >/dev/null
+  k wait --for=jsonpath='{.status.phase}'=Succeeded pod/curl --timeout=60s >/dev/null || fail "curl did not end well: $(k logs curl)"
+  said=$(k logs curl)
   same 401 "$said" "what a stranger gets from the kubelet API at $at"
 }
 

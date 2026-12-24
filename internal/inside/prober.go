@@ -33,6 +33,8 @@ const (
 	// answerMargin is what the way to the agent and back may take on top of the probe's timeout, which
 	// the agent itself keeps.
 	answerMargin = 2 * time.Second
+	// deadlineSlack is how much earlier than here a deadline may pass at the other side.
+	deadlineSlack = 100 * time.Millisecond
 	// maxProbeOutput is what is kept of a command's output, as in the kubelet.
 	maxProbeOutput = 10 << 10
 	// maxProbeMessage keeps a message fit for a condition and an event.
@@ -507,6 +509,9 @@ func (p *Prober) probeExec(ctx context.Context, command []string, timeout time.D
 		// so later: a command that it ended just before this side's deadline could still exit with 0.
 		Timeout: timeout + time.Second, MaxOutput: maxProbeOutput,
 	})
+	if until, _ := ctx.Deadline(); err != nil && time.Until(until) < deadlineSlack {
+		<-ctx.Done() // the other side knows the deadline as well, and its clock can be ahead
+	}
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		// The command may be slow, or the way to it. If the agent does not answer either, it is the way or the
