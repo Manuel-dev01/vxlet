@@ -37,8 +37,10 @@ spec:
               port: http
             periodSeconds: 1
           resources:
+            # Little of a processor, so that Kubernetes puts 50 replicas on one node: a replica that waits for requests uses
+            # next to none.
             requests:
-              cpu: "2"
+              cpu: 200m
               memory: 2Gi
             limits:
               cpu: "2"
