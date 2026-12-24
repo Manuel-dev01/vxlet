@@ -1,6 +1,6 @@
 # Measuring vxlet
 
-Each scenario runs on the server, with `VIRTAX_API`, `VIRTAX_API_KEY` and `KUBECONFIG` set, and writes to a directory that `bench figures` prints tables of. **None of these has been run on a real cluster yet.** What has is the smaller comparison of a fork with a cold start in [s2](s2).
+Each scenario runs on the server, with `VIRTAX_API`, `VIRTAX_API_KEY` and `KUBECONFIG` set, and writes to a directory that `bench figures` prints tables of. `scale`, `snapshot` and `primitives` have been tried on a small real cluster, and `move` and `hpa` have not. No figure of these is published yet. The smaller comparison of a fork with a cold start is in [s2](s2).
 
 ## Scale-out
 
