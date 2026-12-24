@@ -44,7 +44,7 @@ type Ran struct {
 	Signal         string // such as "KILL", in place of Code
 }
 
-// insideServer has no Join or Tunnel: vxlet does not call them yet.
+// insideServer has no Join: vxlet does not call it.
 type insideServer struct {
 	insidepb.UnimplementedInsideServer
 	*Control
