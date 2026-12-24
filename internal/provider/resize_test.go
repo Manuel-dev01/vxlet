@@ -280,7 +280,7 @@ func TestResizeWhileStopped(t *testing.T) {
 	pod := podOf("web", limited("1", "1Gi"), func(p *corev1.Pod) { p.Spec.Containers[0].LivenessProbe = probeBy("live") })
 	r.create(pod)
 	r.ready(pod)
-	r.crashFirst, r.crashMost = 2*time.Second, 2*time.Second
+	r.cluster.FailNext("Machine.Start", fakecontrol.NoLeader(), 4) // so that it stays stopped for a while
 	ask.codes["live"].Store(1)
 	r.until("it is stopped", func() bool { return r.machineOf(pod).GetPhase() == modelpb.Phase_PHASE_STOPPED })
 	ask.codes["live"].Store(0)
