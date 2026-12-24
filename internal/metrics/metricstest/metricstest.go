@@ -22,22 +22,38 @@ type Values map[string]float64
 // Read gives the metrics as they are now.
 func Read(t testing.TB, m *metrics.Metrics) Values {
 	t.Helper()
+	return valuesOf(t, Families(t, m))
+}
+
+// Families gives the metrics with their types and help. A metric that has no value yet is not among them.
+func Families(t testing.TB, m *metrics.Metrics) map[string]*dto.MetricFamily {
+	t.Helper()
 	answer := httptest.NewRecorder()
 	m.Handler().ServeHTTP(answer, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	if answer.Code != http.StatusOK {
 		t.Fatalf("/metrics gives %d: %s", answer.Code, answer.Body)
 	}
-	return Parse(t, answer.Body)
+	return parse(t, answer.Body)
 }
 
 // Parse reads the text format, and fails the test when it is not in it.
 func Parse(t testing.TB, text io.Reader) Values {
+	t.Helper()
+	return valuesOf(t, parse(t, text))
+}
+
+func parse(t testing.TB, text io.Reader) map[string]*dto.MetricFamily {
 	t.Helper()
 	parser := expfmt.NewTextParser(model.LegacyValidation)
 	families, err := parser.TextToMetricFamilies(text)
 	if err != nil {
 		t.Fatalf("the metrics cannot be read: %v", err)
 	}
+	return families
+}
+
+func valuesOf(t testing.TB, families map[string]*dto.MetricFamily) Values {
+	t.Helper()
 	values := Values{}
 	for name, family := range families {
 		for _, one := range family.GetMetric() {
