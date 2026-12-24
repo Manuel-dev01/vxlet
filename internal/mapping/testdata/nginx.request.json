@@ -103,6 +103,7 @@
           "run": {
             "args": [
               "exec",
+              "--cwd=/",
               "--",
               "/entry",
               "serve"
@@ -110,11 +111,12 @@
             "command": [
               "/virtax/services/vxlet-agent/agent"
             ],
-            "whenItEnds": "WHEN_IT_ENDS_RESTART"
+            "whenItEnds": "WHEN_IT_ENDS_RESTART",
+            "workdir": "/"
           },
           "services": [
             {
-              "config": "{\"v\":1,\"token\":\"dG9rZW4=\",\"pod\":{\"namespace\":\"shop\",\"name\":\"nginx\",\"uid\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"hostname\":\"nginx\"},\"cluster\":{\"domain\":\"cluster.local\",\"dns\":\"10.43.0.10\",\"serviceCIDR\":\"10.43.0.0/16\"},\"dns\":{\"nameservers\":[\"10.43.0.10\"],\"search\":[\"shop.svc.cluster.local\",\"svc.cluster.local\",\"cluster.local\"],\"options\":[\"ndots:5\"]},\"generation\":1}",
+              "config": "{\"v\":1,\"token\":\"dG9rZW4=\",\"pod\":{\"namespace\":\"shop\",\"name\":\"nginx\",\"uid\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"hostname\":\"nginx\"},\"cluster\":{\"domain\":\"cluster.local\",\"dns\":\"10.43.0.10\",\"serviceCIDR\":\"10.43.0.0/16\"},\"dns\":{\"nameservers\":[\"10.43.0.10\"],\"search\":[\"shop.svc.cluster.local\",\"svc.cluster.local\",\"cluster.local\"],\"options\":[\"ndots:5\"]},\"workdir\":\"/\",\"generation\":1}",
               "service": "vxlet-agent"
             }
           ]

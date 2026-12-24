@@ -268,6 +268,7 @@ func (s *Server) makeVolumes() {
 	err := s.makeEmptyDirs(s.config.EmptyDirs)
 	if err == nil {
 		s.missing = ""
+		s.makeWorkdir(s.config.Workdir) // it can be in a volume
 		return
 	}
 	s.missing = "a volume could not be made: " + err.Error()
@@ -670,5 +671,8 @@ func (s *Server) Status(context.Context, *agentv1.StatusRequest) (*agentv1.PodSt
 		NotReady:     s.notReady(),
 	}
 	s.tellRuns(answer)
+	if answer.NotReady == "" && len(answer.Runs) == 0 && s.config.Workdir != "" {
+		answer.NotReady = "the main command has not started"
+	}
 	return answer, nil
 }

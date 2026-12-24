@@ -125,6 +125,33 @@ YAML
   eventually 90 sh -c '[ "$(kubectl -n "$NS" exec files -- cat /live/value)" = two ]'
 }
 
+# A working directory that the image does not have, and one inside a volume.
+case_workdir() {
+  local dir
+  for dir in none/such volume/app; do
+    k apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: in-${dir%%/*}}
+spec:
+  nodeName: $NODE
+  terminationGracePeriodSeconds: 1
+  volumes: [{name: v, emptyDir: {medium: Memory}}]
+  containers:
+    - name: main
+      image: $BUSYBOX
+      workingDir: /$dir
+      command: [sh, -c, "echo in > file; pwd; exec sleep infinity"]
+      volumeMounts: [{name: v, mountPath: /volume}]
+YAML
+  done
+  for dir in none/such volume/app; do
+    ready "in-${dir%%/*}"
+    k logs "in-${dir%%/*}" | has "^/$dir\$" || fail "the command is not in /$dir: $(k logs "in-${dir%%/*}")"
+    k exec "in-${dir%%/*}" -- cat file | has '^in$' || fail "exec does not see the file in /$dir"
+  done
+}
+
 case_missing_secret() {
   sleeper lacks "    env: [{name: P, valueFrom: {secretKeyRef: {name: later, key: p}}}]"
   eventually 30 sh -c '[ "$(kubectl -n "$NS" get pod lacks -o "jsonpath={.status.containerStatuses[0].state.waiting.reason}")" = CreateContainerConfigError ]'
@@ -283,5 +310,5 @@ case_private_image() {
   eventually 120 sh -c '[ -n "$(kubectl -n "$NS" get pod private -o "jsonpath={.status.containerStatuses[0].imageID}")" ]'
 }
 
-suite logs exec exec_tty copy port_forward variables files missing_secret restart_never restart_on_failure restart_always \
+suite logs exec exec_tty copy port_forward variables files workdir missing_secret restart_never restart_on_failure restart_always \
   grace liveness resources job statefulset refusal_told private_image

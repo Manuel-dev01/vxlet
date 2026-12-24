@@ -52,6 +52,27 @@ func TestShimKeepsHowTheCommandEnds(t *testing.T) {
 	}
 }
 
+func TestShimGoesIntoTheDirectory(t *testing.T) {
+	was, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(was) }()
+	runs, dir := inPod(t), t.TempDir()
+	if code := shim([]string{"--cwd=" + dir, "--", "sh", "-c", "echo here > file"}); code != 0 {
+		t.Errorf("exits with %d", code)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "file")); err != nil {
+		t.Error(err)
+	}
+	if code := shim([]string{"--cwd=" + dir + "/none", "--", "true"}); code != 127 {
+		t.Errorf("exits with %d without the directory", code)
+	}
+	if last := runs().Last[1]; last.Code != 127 || last.Message == "" {
+		t.Errorf("kept %+v", last)
+	}
+}
+
 func TestShimHoldsTheMachine(t *testing.T) {
 	for _, args := range [][]string{{"--hold=ended", "--", "sh", "-c", "exit 3"}, {"--hold=succeeded", "--", "true"}} {
 		runs := inPod(t)

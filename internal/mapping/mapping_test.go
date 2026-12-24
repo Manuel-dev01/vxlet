@@ -12,12 +12,14 @@ import (
 	"testing"
 
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/yaml"
 
+	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 )
 
@@ -397,10 +399,10 @@ func TestTheCommandRunsThroughTheAgent(t *testing.T) {
 		messages      string
 		want          []string
 	}{
-		{[]string{"sleep", "300"}, nil, "", "", []string{"exec", "--", "sleep", "300"}},
-		{[]string{"/app"}, nil, corev1.RestartPolicyAlways, "", []string{"exec", "--", "/app"}}, // without the image's arguments
-		{[]string{"/app", "-v"}, []string{"x"}, corev1.RestartPolicyNever, "/dev/termination-log", []string{"exec", "--hold=ended", "--message=/dev/termination-log", "--", "/app", "-v", "x"}},
-		{nil, nil, corev1.RestartPolicyOnFailure, "", []string{"exec", "--hold=succeeded", "--", "/entry", "serve"}},
+		{[]string{"sleep", "300"}, nil, "", "", []string{"exec", "--cwd=/", "--", "sleep", "300"}},
+		{[]string{"/app"}, nil, corev1.RestartPolicyAlways, "", []string{"exec", "--cwd=/", "--", "/app"}}, // without the image's arguments
+		{[]string{"/app", "-v"}, []string{"x"}, corev1.RestartPolicyNever, "/dev/termination-log", []string{"exec", "--cwd=/", "--hold=ended", "--message=/dev/termination-log", "--", "/app", "-v", "x"}},
+		{nil, nil, corev1.RestartPolicyOnFailure, "", []string{"exec", "--cwd=/", "--hold=succeeded", "--", "/entry", "serve"}},
 	} {
 		in := input(func(pod *corev1.Pod, container *corev1.Container) {
 			pod.Spec.RestartPolicy, container.Command, container.Args = c.policy, c.command, c.args
@@ -414,12 +416,32 @@ func TestTheCommandRunsThroughTheAgent(t *testing.T) {
 	}
 }
 
+func TestWorkdir(t *testing.T) {
+	for _, c := range []struct{ own, image, want string }{
+		{"", "", "/"}, {"", "/data", "/data"}, {"/srv/", "/data", "/srv"}, {"app", "", "/app"},
+	} {
+		in := input(func(_ *corev1.Pod, container *corev1.Container) { container.WorkingDir = c.own })
+		in.Image = &modelpb.ImageSays{Command: []string{"/entry", "--cwd=/no"}, Workdir: &c.image}
+		machine := inside(mustPlan(t, in))
+		if run := machine.GetRun(); run.GetWorkdir() != "/" || Workdir(run) != c.want {
+			t.Errorf("%+v: init goes to %q and the agent to %q", c, run.GetWorkdir(), Workdir(run))
+		}
+		if config, ok := AgentConfig(&clusterpb.Placed{Inside: machine}); !ok || config.Workdir != c.want {
+			t.Errorf("%+v: the agent makes %q", c, config.Workdir)
+		}
+	}
+	old := &modelpb.Run{Command: []string{"/entry"}, Args: []string{"--cwd=/no"}, Workdir: proto.String("/srv")}
+	if got := Workdir(old); got != "/srv" {
+		t.Errorf("a command that does not run through the agent is in %q", got)
+	}
+}
+
 func TestSecretInTheCommandIsWarnedOf(t *testing.T) {
 	plan := mustPlan(t, input(func(_ *corev1.Pod, c *corev1.Container) {
 		c.EnvFrom = []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "db"}}}}
 		c.Args = []string{"--password=$(PASSWORD)"}
 	}))
-	if got := inside(plan).GetRun().GetArgs(); !reflect.DeepEqual(got, []string{"exec", "--", "/entry", "--password=hunter2"}) {
+	if got := inside(plan).GetRun().GetArgs(); !reflect.DeepEqual(got, []string{"exec", "--cwd=/", "--", "/entry", "--password=hunter2"}) {
 		t.Errorf("args = %q", got)
 	}
 	if text := strings.Join(plan.Warnings, "\n"); !strings.Contains(text, "PASSWORD") || strings.Contains(text, "hunter2") {

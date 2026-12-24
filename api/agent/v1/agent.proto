@@ -44,7 +44,8 @@ message PodStatus {
   uint32 main_restarts = 6;
   // What the agent cannot do in this guest, such as "sock_destroy unavailable".
   repeated string warnings = 7;
-  // Why the pod cannot be ready whatever its probes say, and empty when it can.
+  // Why the pod cannot be ready whatever its probes say, such as a main command that has not started. Empty when
+  // it can.
   string not_ready = 8;
   // The last runs of the main command, the newest at the end. None before it has started.
   repeated Run runs = 9;

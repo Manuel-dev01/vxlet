@@ -128,7 +128,8 @@ type PodStatus struct {
 	MainRestarts uint32 `protobuf:"varint,6,opt,name=main_restarts,json=mainRestarts,proto3" json:"main_restarts,omitempty"`
 	// What the agent cannot do in this guest, such as "sock_destroy unavailable".
 	Warnings []string `protobuf:"bytes,7,rep,name=warnings,proto3" json:"warnings,omitempty"`
-	// Why the pod cannot be ready whatever its probes say, and empty when it can.
+	// Why the pod cannot be ready whatever its probes say, such as a main command that has not started. Empty when
+	// it can.
 	NotReady string `protobuf:"bytes,8,opt,name=not_ready,json=notReady,proto3" json:"not_ready,omitempty"`
 	// The last runs of the main command, the newest at the end. None before it has started.
 	Runs []*Run `protobuf:"bytes,9,rep,name=runs,proto3" json:"runs,omitempty"`

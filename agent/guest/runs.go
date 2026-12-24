@@ -143,6 +143,16 @@ func (s *Server) makeTerminationLog(path string) {
 	}
 }
 
+// makeWorkdir makes the main command's directory where it is missing, as a container runtime does.
+func (s *Server) makeWorkdir(path string) {
+	if path == "" {
+		return
+	}
+	if err := os.MkdirAll(s.path(path), 0o755); err != nil {
+		s.warn("the working directory could not be made", err)
+	}
+}
+
 func (s *Server) runs() Runs { return ReadRuns(s.root, s.system.BootID()) }
 
 // AwaitRun waits until the last run of the main command is another than the one given, or has ended since.

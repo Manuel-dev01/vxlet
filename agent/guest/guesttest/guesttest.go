@@ -58,6 +58,8 @@ type Machine struct {
 
 	mu   sync.Mutex
 	last *initpb.ConfigureRequest
+	// began says that the main command runs since the boot, and that the test has not said otherwise.
+	began bool
 }
 
 // kernel can also say that the machine has its source's address, while the agent of a fork is brought to where
@@ -118,6 +120,8 @@ func Boots(t testing.TB) func(host fakecontrol.Host, from any) *Machine {
 		if from == nil {
 			m.kernel.Boot = fmt.Sprint("boot-", boots.Add(1))
 			m.Server = guest.New(guest.Options{Root: m.root, System: m.kernel})
+			m.Runs(func(runs *guest.Runs) { runs.Begin(time.Now()) })
+			m.began = true
 			return m
 		}
 		had := from.(memory)
@@ -168,9 +172,15 @@ func (m *Machine) Register(to grpc.ServiceRegistrar) {
 	agentv1.RegisterAgentServer(to, m.Server)
 }
 
-// Runs has the shim say something of the machine's main command.
+// Runs has the shim say something of the machine's main command. The first time it begins with no run at all.
+// Until then the command runs since the boot.
 func (m *Machine) Runs(change func(*guest.Runs)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	runs := guest.ReadRuns(m.root, m.kernel.Boot)
+	if m.began {
+		runs, m.began = guest.Runs{Boot: m.kernel.Boot}, false
+	}
 	change(&runs)
 	if err := runs.Keep(m.root); err != nil {
 		m.t.Error(err)

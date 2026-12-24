@@ -10,6 +10,7 @@ import (
 
 	"github.com/Manuel-dev01/vxlet/internal/chaos"
 	"github.com/Manuel-dev01/vxlet/internal/inside"
+	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
 	machinepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/machine"
@@ -90,7 +91,7 @@ func (w *worker) event(kind, reason, format string, args ...any) {
 // execOptions have a command run as the machine's own.
 func execOptions(machine *clusterpb.Placed) inside.ExecOptions {
 	run := machine.GetInside().GetRun()
-	return inside.ExecOptions{User: run.GetUser(), Cwd: run.GetWorkdir()}
+	return inside.ExecOptions{User: run.GetUser(), Cwd: mapping.Workdir(run)}
 }
 
 // known is what an earlier controller said last of the pod's container, when it ran.

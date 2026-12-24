@@ -95,6 +95,7 @@
           "run": {
             "args": [
               "exec",
+              "--cwd=/srv",
               "--hold=succeeded",
               "--",
               "/bin/worker",
@@ -106,11 +107,11 @@
             ],
             "user": "1000",
             "whenItEnds": "WHEN_IT_ENDS_RESTART_ON_FAILURE",
-            "workdir": "/srv"
+            "workdir": "/"
           },
           "services": [
             {
-              "config": "{\"v\":1,\"token\":\"dG9rZW4=\",\"pod\":{\"namespace\":\"shop\",\"name\":\"worker-0\",\"uid\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"hostname\":\"worker\",\"subdomain\":\"workers\"},\"cluster\":{\"domain\":\"cluster.local\",\"dns\":\"10.43.0.10\",\"serviceCIDR\":\"10.43.0.0/16\"},\"dns\":{\"nameservers\":[\"10.43.0.10\"],\"search\":[\"shop.svc.cluster.local\",\"svc.cluster.local\",\"cluster.local\"],\"options\":[\"ndots:2\"]},\"hostAliases\":[{\"ip\":\"10.0.0.1\",\"hostnames\":[\"legacy\"]}],\"emptyDirs\":[{\"path\":\"/dev/shm\",\"memory\":true,\"sizeBytes\":67108864}],\"onFork\":\"kill -HUP 1\",\"generation\":1}",
+              "config": "{\"v\":1,\"token\":\"dG9rZW4=\",\"pod\":{\"namespace\":\"shop\",\"name\":\"worker-0\",\"uid\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"hostname\":\"worker\",\"subdomain\":\"workers\"},\"cluster\":{\"domain\":\"cluster.local\",\"dns\":\"10.43.0.10\",\"serviceCIDR\":\"10.43.0.0/16\"},\"dns\":{\"nameservers\":[\"10.43.0.10\"],\"search\":[\"shop.svc.cluster.local\",\"svc.cluster.local\",\"cluster.local\"],\"options\":[\"ndots:2\"]},\"hostAliases\":[{\"ip\":\"10.0.0.1\",\"hostnames\":[\"legacy\"]}],\"emptyDirs\":[{\"path\":\"/dev/shm\",\"memory\":true,\"sizeBytes\":67108864}],\"workdir\":\"/srv\",\"onFork\":\"kill -HUP 1\",\"generation\":1}",
               "service": "vxlet-agent"
             }
           ]

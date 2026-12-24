@@ -124,3 +124,28 @@ func TestTerminationLog(t *testing.T) {
 		t.Errorf("warned of %q", s.warnings)
 	}
 }
+
+// A command that init cannot start, or that has not been started yet, leaves no run. Its pod is not ready.
+func TestNotReadyBeforeTheCommandHasStarted(t *testing.T) {
+	p := newPod(t)
+	config := configOf("source", sourceUID, "a", 1)
+	config.Workdir = "/data/app"
+	p.configure(config)
+	if info, err := os.Stat(filepath.Join(p.root, "data", "app")); err != nil || !info.IsDir() {
+		t.Errorf("the working directory: %v", err)
+	}
+	if why := p.status().GetNotReady(); why == "" {
+		t.Error("ready with a command that has not started")
+	}
+	if Held(p.root, p.kernel.boot) {
+		t.Error("the command is held back for having not started")
+	}
+	runs := Runs{Boot: p.kernel.boot}
+	runs.Begin(time.Now())
+	if err := runs.Keep(p.root); err != nil {
+		t.Fatal(err)
+	}
+	if why := p.status().GetNotReady(); why != "" {
+		t.Errorf("with the command started: %q", why)
+	}
+}

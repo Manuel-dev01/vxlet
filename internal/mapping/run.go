@@ -1,6 +1,8 @@
 package mapping
 
 import (
+	"cmp"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,14 +30,39 @@ func ResolveCommand(container *corev1.Container, image *modelpb.ImageSays, vars 
 // agentPath is where the worker puts the agent in a pod's machine.
 const agentPath = "/virtax/services/vxlet-agent/agent"
 
+const cwdFlag = "--cwd="
+
+// Workdir is the directory that a machine's command runs in, by what throughShim gave it.
+func Workdir(run *modelpb.Run) string {
+	if len(run.GetCommand()) == 1 && run.GetCommand()[0] == agentPath {
+		for _, arg := range run.GetArgs() {
+			if arg == "--" {
+				break
+			}
+			if dir, is := strings.CutPrefix(arg, cwdFlag); is {
+				return dir
+			}
+		}
+	}
+	return run.GetWorkdir()
+}
+
+// workdir is the container's working directory: its own, the image's or else the root.
+func (b *builder) workdir() string {
+	return path.Join("/", cmp.Or(b.container.WorkingDir, b.in.Image.GetWorkdir()))
+}
+
 // throughShim has the agent run the command. The agent waits for the pod's DNS and Services first, and keeps how
 // the command ended, which virtax does not say. When the command is not started again, the agent holds the machine
 // until the controller knows of it.
 //
 // It also has virtax not add the image's arguments, as it does to a command without any of its own. Kubernetes
 // drops them when a pod has a command.
-func throughShim(command, args []string, policy corev1.RestartPolicy, messages string) (_, _ []string) {
-	shim := []string{"exec"}
+//
+// The agent goes into the working directory too. Init cannot do it: it comes before the pod's volumes are there, and
+// an image can name a directory that it does not have, which a container runtime makes.
+func throughShim(command, args []string, policy corev1.RestartPolicy, messages, workdir string) (_, _ []string) {
+	shim := []string{"exec", cwdFlag + workdir}
 	switch policy {
 	case corev1.RestartPolicyNever:
 		shim = append(shim, "--hold=ended")
@@ -120,16 +147,12 @@ func (b *builder) run() (*modelpb.Run, error) {
 		b.plan.Warnings = append(b.plan.Warnings, "the command names the secret variable "+name+
 			", so its value is part of the machine's command, which virtax shows")
 	}
-	command, args = throughShim(command, args, b.pod.Spec.RestartPolicy, b.container.TerminationMessagePath)
+	command, args = throughShim(command, args, b.pod.Spec.RestartPolicy, b.container.TerminationMessagePath, b.workdir())
 	run := &modelpb.Run{
 		Command:    command,
 		Args:       args,
 		WhenItEnds: WhenItEnds(b.pod.Spec.RestartPolicy).Enum(),
-	}
-	if workdir := b.container.WorkingDir; workdir != "" {
-		run.Workdir = proto.String(workdir)
-	} else if b.in.Image.GetWorkdir() != "" {
-		run.Workdir = proto.String(b.in.Image.GetWorkdir())
+		Workdir:    proto.String("/"), // without it, virtax takes the image's
 	}
 	user, err := User(b.pod, b.in.Image)
 	if err != nil {

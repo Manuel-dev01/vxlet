@@ -90,7 +90,7 @@ func TestMetricsServerRunsOnVxlet(t *testing.T) {
 	}
 	inside := request.GetStart().GetOci().GetInside()
 	if got := inside.GetRun(); got.GetUser() != "1000" ||
-		!slices.Equal(got.GetArgs(), append([]string{"exec", "--", "/metrics-server"}, pod.Spec.Containers[0].Args...)) {
+		!slices.Equal(got.GetArgs(), append([]string{"exec", "--cwd=/", "--", "/metrics-server"}, pod.Spec.Containers[0].Args...)) {
 		t.Errorf("it runs %v", got)
 	}
 	if !slices.ContainsFunc(inside.GetEnvironment().GetFiles(), func(file *modelpb.SecretFile) bool {

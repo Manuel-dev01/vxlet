@@ -356,6 +356,7 @@ func (b *builder) agentConfig(dirs []agentv1.ConfigEmptyDir) agentv1.Config {
 		OnFork:    b.pod.Annotations[AnnotationOnFork],
 
 		TerminationLog: b.container.TerminationMessagePath,
+		Workdir:        b.workdir(),
 		Generation:     1,
 	}
 	for _, alias := range b.pod.Spec.HostAliases {

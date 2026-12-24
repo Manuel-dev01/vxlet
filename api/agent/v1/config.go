@@ -20,6 +20,9 @@ type Config struct {
 	EmptyDirs []ConfigEmptyDir `json:"emptyDirs,omitempty"`
 	// TerminationLog is the file that the main command may leave a last word in. The agent makes it.
 	TerminationLog string `json:"terminationLog,omitempty"`
+	// Workdir is the main command's working directory. The agent makes it when neither the image nor a volume has
+	// it. When it is given, the command runs through the agent, which then knows whether it has started.
+	Workdir string `json:"workdir,omitempty"`
 	// OnFork is the vxlet.dev/on-fork command.
 	OnFork string `json:"onFork,omitempty"`
 	// Generation counts the identities a machine's memory has had: 1 for a pod started cold, and

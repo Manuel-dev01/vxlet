@@ -39,14 +39,16 @@ var root = ""
 // not end while the command is not to be started again: hold is "ended" for a pod that is never restarted, and
 // "succeeded" for one that is only restarted on a failure. The controller stops the machine.
 //
-// messages is the file that the command can leave a last word in, for the pod's status.
+// messages is the file that the command can leave a last word in, for the pod's status. dir is where it runs.
 func shim(args []string) int {
-	hold, messages := "", ""
+	hold, messages, dir := "", "", ""
 	for len(args) > 0 {
 		if value, is := strings.CutPrefix(args[0], "--hold="); is {
 			hold = value
 		} else if value, is := strings.CutPrefix(args[0], "--message="); is {
 			messages = value
+		} else if value, is := strings.CutPrefix(args[0], "--cwd="); is {
+			dir = value
 		} else {
 			break
 		}
@@ -56,7 +58,7 @@ func shim(args []string) int {
 		args = args[1:]
 	}
 	if len(args) == 0 || hold != "" && hold != "ended" && hold != "succeeded" {
-		fmt.Fprintln(os.Stderr, "usage: agent exec [--hold=ended|succeeded] [--message=FILE] -- COMMAND ARGS...")
+		fmt.Fprintln(os.Stderr, "usage: agent exec [--hold=ended|succeeded] [--message=FILE] [--cwd=DIR] -- COMMAND ARGS...")
 		return 2
 	}
 	boot := guest.Linux{}.BootID()
@@ -74,7 +76,7 @@ func shim(args []string) int {
 	}
 	runs.Held = false
 	runs.Begin(time.Now())
-	command, err := start(args)
+	command, err := start(args, dir)
 	keep(&runs)
 	told := false
 	var code, by int32
@@ -153,7 +155,12 @@ func awaitPod(boot string) {
 	}
 }
 
-func start(args []string) (*exec.Cmd, error) {
+func start(args []string, dir string) (*exec.Cmd, error) {
+	if dir != "" {
+		if err := os.Chdir(dir); err != nil {
+			return nil, err
+		}
+	}
 	path, err := exec.LookPath(args[0])
 	if err != nil {
 		return nil, err
