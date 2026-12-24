@@ -15,7 +15,7 @@ import (
 // inPod makes the files of a pod that is ready.
 func inPod(t *testing.T) (runs func() guest.Runs) {
 	t.Helper()
-	root = t.TempDir()
+	root, letGo = t.TempDir(), func() {}
 	t.Cleanup(func() { root = "" })
 	boot := guest.Linux{}.BootID()
 	dir := filepath.Join(root, guest.RunDir)

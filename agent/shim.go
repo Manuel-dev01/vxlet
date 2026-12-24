@@ -107,6 +107,8 @@ func shim(args []string) int {
 	if !keep(&runs) || !runs.Held {
 		return int(code) // nobody would know what it is held for
 	}
+	// The log gets a last line without a newline only once nobody can write to it any more.
+	letGo()
 	var late <-chan time.Time
 	if told {
 		late = time.After(partingHold)
@@ -161,6 +163,15 @@ func start(args []string) (*exec.Cmd, error) {
 		SysProcAttr: &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL},
 	}
 	return command, command.Start()
+}
+
+// letGo closes the outputs. It is a variable for the tests, which need theirs.
+var letGo = func() {
+	if file, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0); err == nil {
+		_ = unix.Dup2(int(file.Fd()), 1)
+		_ = unix.Dup2(int(file.Fd()), 2)
+		_ = file.Close()
+	}
 }
 
 func keep(runs *guest.Runs) bool {

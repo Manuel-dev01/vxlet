@@ -159,6 +159,10 @@ case_restart_never() {
   eventually 60 is_phase ends Failed
   same 3 "$(of ends '{.status.containerStatuses[0].state.terminated.exitCode}')" "the exit code"
   same bye "$(k logs ends)" "the log of a pod that has ended"
+  once word Never 'printf no-newline; printf last-word >/dev/termination-log; exit 1'
+  eventually 60 is_phase word Failed
+  same no-newline "$(k logs word)" "a log without a newline at its end"
+  same last-word "$(of word '{.status.containerStatuses[0].state.terminated.message}')" "the termination message"
   once works Never 'exit 0'
   eventually 60 is_phase works Succeeded
 }
