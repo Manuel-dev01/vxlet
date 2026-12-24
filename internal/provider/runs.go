@@ -141,6 +141,8 @@ func (r runs) reckon(container *corev1.ContainerStatus, before corev1.ContainerS
 	now := r.now()
 	since, seen := podStarted, true
 	switch {
+	case !forked && before.RestartCount == 0 && before.LastTerminationState.Terminated == nil:
+		// Nothing was told of any run but the first, also when that was told to run before the agent could say more.
 	case before.State.Running != nil:
 		since = before.State.Running.StartedAt
 	case before.LastTerminationState.Terminated != nil:

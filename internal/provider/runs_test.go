@@ -178,6 +178,24 @@ func TestRestartsBeforeTheFirstLook(t *testing.T) {
 	}
 }
 
+// The container is told to run before the agent has said a word.
+func TestRestartsWhileTheAgentIsSilent(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.hangs.Store(true)
+	pod := podOf("web")
+	r.create(pod)
+	r.until("it is told to run", func() bool { return r.status(pod).Phase == corev1.PodRunning })
+	r.runs(ran(1, 2, 7, 0))
+	r.runs(func(runs *guest.Runs) { runs.Begin(time.Now().Add(3 * time.Second)) })
+	r.hangs.Store(false)
+	r.ready(pod)
+	r.until("the restart is told", func() bool { return r.container(pod).RestartCount == 1 })
+	if last := r.container(pod).LastTerminationState.Terminated; last == nil || last.ExitCode != 7 {
+		t.Errorf("the run before ended as %+v", last)
+	}
+}
+
 func TestLogOfAStoppedMachineThatWasNotKept(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
