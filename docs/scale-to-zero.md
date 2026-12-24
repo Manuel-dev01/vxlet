@@ -17,7 +17,7 @@ A machine of another network could reach these ports too. So vxlet takes connect
 
 ## When a pod is idle
 
-A ReplicaSet sleeps as a whole, when for the whole window each of its pods was ready, accepted no connection, used less than 2% of a core, and had no exec, port-forward or `logs` in progress. vxlet looks at them five times in a window, and at least once a minute.
+A ReplicaSet sleeps as a whole, when for the whole window each of its pods was ready, accepted no connection, used less than 2% of a core, and had no exec, port-forward or `logs` in progress. vxlet looks at them five times in a window, and at least once a minute. A window under 10 s is refused: the pods stay awake, and an event says so.
 
 The kubelet's probes connect too. The agent makes them from inside the pod, one connection each, so vxlet counts those that got through and takes them off. A look that a probe falls into is done again. What cannot be told apart counts as use: a probe that is redirected, and an exec probe that connects over TCP, keep a pod awake.
 

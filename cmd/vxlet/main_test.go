@@ -88,6 +88,25 @@ func TestReadUpDebugListen(t *testing.T) {
 	}
 }
 
+func TestReadUpWake(t *testing.T) {
+	cfg, _, err := readUp(nil, io.Discard)
+	if err != nil || cfg.WakeListen != "127.0.0.1:10251" || cfg.WakePorts.String() != "20000-20511" {
+		t.Errorf("by default %q, %v, %v", cfg.WakeListen, cfg.WakePorts, err)
+	}
+	for _, c := range []struct {
+		args []string
+		good bool
+	}{
+		{[]string{"--wake-listen="}, true}, {[]string{"--wake-ports="}, true}, {[]string{"--wake-listen=[::1]:9"}, true},
+		{[]string{"--wake-listen=0.0.0.0:10251"}, false}, {[]string{"--wake-listen=:10251"}, false},
+		{[]string{"--wake-ports=20000"}, false}, {[]string{"--wake-ports=10000-11000"}, false},
+	} {
+		if _, _, err := readUp(c.args, io.Discard); (err == nil) != c.good {
+			t.Errorf("%v: %v", c.args, err)
+		}
+	}
+}
+
 func TestListenAddress(t *testing.T) {
 	for _, c := range []struct{ at, want string }{
 		{"10.64.255.250", "10.64.255.250:10250"},

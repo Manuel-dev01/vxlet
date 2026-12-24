@@ -63,6 +63,8 @@ kubectl get --raw /readyz
 
 On a server with 8 GB, add `--memory 2G` to `k3s-up.sh`. Waking a hibernated machine brings all of its memory back at once, used or not, and virtax starts a machine only when its whole memory is free right now. To get memory back after a wake, stop the machine and start it again with `vx machine stop` and `vx machine start`: k3s keeps its data on a disk.
 
+The relay also brings vxlet the connections to pods that sleep (`docs/scale-to-zero.md`). That needs `wake_target` and `wake_ports` in its config (the comment in `cluster.toml.example` has the line), and an image that knows them. With an older image or config all else works, and pods with `vxlet.dev/idle-after` stay awake and have an event `CannotSleep` that says so.
+
 **6. vxlet.** Try it in the terminal first: `make build && bin/vxlet up`. It logs `the node is up`, and Ctrl-C ends it. Then run it as a service:
 
 ```bash

@@ -23,6 +23,7 @@ import (
 
 	"github.com/Manuel-dev01/vxlet/internal/chaos"
 	"github.com/Manuel-dev01/vxlet/internal/controller"
+	"github.com/Manuel-dev01/vxlet/internal/relay"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 )
@@ -57,6 +58,8 @@ func readUp(args []string, stderr io.Writer) (cfg controller.Config, kubeconfig 
 	flags.StringVar(&cfg.Dir, "dir", "", "the `directory` for the node's certificate (~/.local/state/vxlet/<cluster>)")
 	flags.StringVar(&cfg.CSISocket, "csi-socket", "", "the `file` where the CSI driver listens, for PersistentVolumeClaims (none when empty)")
 	flags.StringVar(&cfg.Debug, "debug-listen", "127.0.0.1:9464", "where to serve the timeline of the pods' starts, on this host alone (nowhere when empty)")
+	flags.StringVar(&cfg.WakeListen, "wake-listen", "127.0.0.1:10251", "where to take connections to pods that sleep: the relay's wake_target (no pod sleeps when empty)")
+	wake := flags.String("wake-ports", "20000-20511", "the `ports` that the relay takes them on: its wake_ports")
 	debug := flags.Bool("debug", false, "log every step")
 	if err := parse(flags, args, stderr); err != nil {
 		return cfg, "", err
@@ -82,6 +85,18 @@ func readUp(args []string, stderr io.Writer) (cfg controller.Config, kubeconfig 
 	cfg.Port = int32(*port)
 	if _, _, err := net.SplitHostPort(cfg.Listen); err != nil {
 		return bad("--listen: %v", err)
+	}
+	if cfg.WakeListen != "" {
+		// What comes there is believed when it says who it is.
+		if at, err := netip.ParseAddrPort(cfg.WakeListen); err != nil || !at.Addr().IsLoopback() {
+			return bad("--wake-listen %q has to be an address of this host alone, such as 127.0.0.1:10251", cfg.WakeListen)
+		}
+	}
+	if cfg.WakePorts, err = relay.ParsePortRange(*wake); err != nil {
+		return bad("--wake-ports: %v", err)
+	}
+	if cfg.WakePorts.Has(uint16(*port)) {
+		return bad("--wake-ports %s has the kubelet's port in it", cfg.WakePorts)
 	}
 	if cfg.Debug != "" {
 		at, err := netip.ParseAddrPort(cfg.Debug)
