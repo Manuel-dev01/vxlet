@@ -101,8 +101,10 @@ type rig struct {
 	stopNow    context.CancelFunc
 	// hangs has every agent answer nothing, and probeHangs only no probe.
 	hangs, probeHangs atomic.Bool
-	agents            sync.Map // inGuest by machine
-	logs              string
+	// guestMemory is what every guest says it has, when that is not 0.
+	guestMemory atomic.Uint64
+	agents      sync.Map // inGuest by machine
+	logs        string
 	// script is what the agents say of the containers of a pod with several.
 	script *script
 	// reidentify answers in the place of the agents, when it is set and gives something.

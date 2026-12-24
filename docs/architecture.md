@@ -86,6 +86,8 @@ The status is written as a patch of the pod's `status` that also tests the pod's
 
 virtax has one log for the machine, and not one for each run of the command. `kubectl logs --previous` cuts the last run out of it by the times that the agent tells ([previous.go](../internal/provider/previous.go)). When the machine itself was stopped and started again, as after a failed liveness probe, the log of the run before was kept on the host. A run whose lines virtax no longer has gives a shorter log or an empty one. A machine that something other than vxlet stopped leaves no log, and the command then says so.
 
+**When the pod's resources change**, vxlet works out the size of the machine anew and has virtax grow it ([resize.go](../internal/provider/resize.go)). The condition `PodResizeInProgress` stays until the agent says that the guest has the memory. The agent does not say how many CPUs the guest sees, so for those virtax's answer has to do. The status of the containers has the resources that they were given last, and a controller that starts anew goes on from there. A replica that was resized is no longer a source for the ready-point of its ReplicaSet.
+
 **When the pod is deleted**, vxlet runs `preStop`, stops the machine with the pod's grace period, forces it when that is over, and removes the machine, its root disk and its secret store. The pod stays in the Kubernetes API until the machine is gone. So a StatefulSet's next pod cannot start on a disk that the last one still writes to.
 
 ## Networking

@@ -54,7 +54,8 @@ A machine has one size, so requests and limits become one number: the container'
 | `resources` for `memory` | Applied | In whole MiB, at least 256 MiB; 1 GiB when nothing is said. It is the size of the whole guest, whose kernel and agent use a part of it. **The machine is as large as the limit, not the request, and virtax asks for that much free memory on a worker when it starts.** |
 | a CPU limit above the largest worker | No notice | Lowered to that worker's CPUs, but not below what the pod requests. |
 | a memory limit above the largest worker | Warning | The pod gets its request, or 1 GiB if it has none of its own. Event `MemoryLimitCapped`. |
-| `resizePolicy` | Applied in part | The machine reserves room to grow to twice its size. Resizing a running pod is not built. |
+| `resizePolicy` | Applied in part | A machine whose first container has one can grow to twice its size, for `cpu` and `memory` each on its own. No container is started again for a resize, not even with `RestartContainer`. |
+| `resources` changed while the pod runs (`kubectl patch --subresource resize`) | Applied in part | The machine grows without a restart, within the room that it got when it was made. Its memory grows in steps of 128 MiB. **It never gets smaller**: the pod then keeps what it has, and its condition `PodResizePending` has the reason `Infeasible` and says why. So it does for more than twice the size, and for the limits of a container other than the first. While a worker has no room the reason is `Deferred`, and vxlet asks again every minute. |
 | `resources` for `ephemeral-storage`, huge pages, devices, and `claims` | No notice | |
 | `overhead`, `runtimeClassName` | No notice | |
 

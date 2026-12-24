@@ -14,6 +14,8 @@ const (
 	MinMemory = 256 * mib
 	// DefaultMemory is for a container that says nothing of memory.
 	DefaultMemory = 1024 * mib
+	// MemoryStep is what the memory of a machine that runs changes by, from what it has.
+	MemoryStep = 128 * mib
 )
 
 // Worker is the size of the largest worker. The zero value says that it is not known.
@@ -63,11 +65,14 @@ func Resources(pod *corev1.Pod, largest Worker) *modelpb.Size {
 		case corev1.ResourceCPU:
 			most.Cpus = proto.Uint32(2 * cpus)
 		case corev1.ResourceMemory:
-			most.Memory = proto.Uint64(2 * memory)
+			most.Memory = proto.Uint64(memory + MemorySteps(memory))
 		}
 	}
 	return &modelpb.Size{Cpus: cpus, Memory: memory, Most: most}
 }
+
+// MemorySteps is this much memory or a little more, in whole steps.
+func MemorySteps(bytes uint64) uint64 { return (bytes + MemoryStep - 1) / MemoryStep * MemoryStep }
 
 func wholeMiB(bytes int64) uint64 { return (uint64(bytes) + mib - 1) / mib * mib }
 

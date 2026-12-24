@@ -127,6 +127,7 @@ type worker struct {
 	kill     *kill // set while the container is stopped to be started again
 	down     bool  // the machine was seen stopped, and not since to be on its way up
 	several  others
+	sizing   sizing
 	// ended is when it ended, while it waits to be started again.
 	ended     time.Time
 	crashes   crashes
@@ -208,7 +209,8 @@ func (w *worker) drifted() bool {
 func (w *worker) seen(pod *corev1.Pod) {
 	w.mu.Lock()
 	news := !equality.Semantic.DeepEqual(conditions(pod.Status, false), conditions(w.latest.Status, false)) ||
-		pod.Annotations[state.AnnotationMoveTo] != w.latest.Annotations[state.AnnotationMoveTo]
+		pod.Annotations[state.AnnotationMoveTo] != w.latest.Annotations[state.AnnotationMoveTo] ||
+		!resourcesOf(pod).equal(resourcesOf(w.latest))
 	differs := !sameStatus(pod.Status, w.latest.Status)
 	if pod.Annotations[state.AnnotationMoveTo] == "" {
 		w.unaskedAt = time.Now()
@@ -283,7 +285,7 @@ func (w *worker) tell(seen sight) {
 		w.mu.Unlock()
 		return
 	}
-	seen.image, seen.images = w.image, w.several.images
+	seen.image, seen.images, seen.sizing = w.image, w.several.images, &w.sizing
 	status := podStatus(w.latest, w.p.Cluster.HostIP, metav1.Now().Rfc3339Copy(), seen) // as exact as Kubernetes keeps it
 	if w.told && !drifted && equality.Semantic.DeepEqual(status, w.latest.Status) {
 		w.mu.Unlock()
@@ -478,11 +480,12 @@ func (w *worker) live(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 			return after, err
 		}
 	}
+	again, failed := w.resize(ctx, pod, machine) // first, since the status that watch tells has what came of it
 	after, err := w.watch(ctx, pod, machine)
 	if err == nil {
 		err = w.settled(ctx, pod, machine)
 	}
-	return after, err
+	return min(after, again), errors.Join(err, failed)
 }
 
 // hadMachine says whether the pod's status names a machine.
@@ -702,6 +705,7 @@ func (w *worker) start(
 		w.event(corev1.EventTypeNormal, eventCreated, "Created machine %s", machine.GetId())
 	}
 	w.has(machine.GetId())
+	w.sizing = sizing{given: resourcesOf(pod), seen: resourcesOf(pod)}
 	return nil
 }
 

@@ -31,7 +31,8 @@ func conditions(status corev1.PodStatus, ours bool) []corev1.PodCondition {
 	var found []corev1.PodCondition
 	for _, c := range status.Conditions {
 		switch c.Type {
-		case corev1.PodScheduled, corev1.PodReadyToStartContainers, corev1.PodInitialized, corev1.ContainersReady, corev1.PodReady:
+		case corev1.PodScheduled, corev1.PodReadyToStartContainers, corev1.PodInitialized, corev1.ContainersReady, corev1.PodReady,
+			corev1.PodResizePending, corev1.PodResizeInProgress:
 			if ours {
 				found = append(found, c)
 			}
@@ -60,7 +61,7 @@ func sameStatus(a, b corev1.PodStatus) bool {
 		}
 		return is
 	}
-	return equality.Semantic.DeepEqual(own(a), own(b))
+	return equality.Semantic.DeepEqual(own(a), own(b)) && sameResources(a, b)
 }
 
 // containerScheme is in front of the machine's id in a container's id.
@@ -101,6 +102,8 @@ type sight struct {
 	// restarts is how often the container was started again since the last sight, other than after one that
 	// said again.
 	restarts int32
+	// sizing is nil when nothing is known of the pod's size.
+	sizing *sizing
 }
 
 // ended says how the main command ended, or nil when it has not.
@@ -304,6 +307,7 @@ func podStatus(pod *corev1.Pod, hostIP string, now metav1.Time, seen sight) core
 		}
 	}
 	set(corev1.PodReady, ready, reason, message)
+	seen.sizing.tell(pod, &pod.Status, &status, now)
 	return status
 }
 
