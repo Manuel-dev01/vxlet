@@ -332,5 +332,6 @@ case_private_image() {
   eventually 120 sh -c '[ -n "$(kubectl -n "$NS" get pod private -o "jsonpath={.status.containerStatuses[0].imageID}")" ]'
 }
 
+EACH_ALONE=1 # no case needs the pods of another
 suite logs exec exec_tty copy port_forward variables files workdir scratch_volumes missing_secret restart_never restart_on_failure restart_always \
   grace liveness resources job statefulset refusal_told private_image

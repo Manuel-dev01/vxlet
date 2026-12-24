@@ -226,6 +226,12 @@ func graceOf(seconds *int64) time.Duration {
 	return max(0, time.Duration(*seconds)*time.Second)
 }
 
+// inSeconds is a grace as virtax takes it: in whole seconds, though the API does not say so. A part of one counts
+// as all of it. The worker ends the stop no sooner than the pod may expect, and vxlet does on time.
+func inSeconds(grace time.Duration) *uint64 {
+	return proto.Uint64(uint64((grace + time.Second - 1) / time.Second))
+}
+
 // stop asks the machine to stop once the container's preStop hook has run, and forces it when its time is
 // over. The hook counts against the grace.
 //
@@ -278,7 +284,7 @@ func (w *worker) stop(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 		}
 		if !h.asked {
 			_, err := w.p.Virtax.Machine.Stop(ctx, &machinepb.StopRequest{
-				Machine: machine.GetId(), Grace: proto.Uint64(uint64(left.Milliseconds())),
+				Machine: machine.GetId(), Grace: inSeconds(left),
 			})
 			if err != nil && !client.Is(err, "no-such-machine") {
 				return 0, fmt.Errorf("stop the machine: %w", err)

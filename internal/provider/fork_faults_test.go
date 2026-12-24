@@ -139,7 +139,7 @@ func TestForkDeletedBeforeItHasAnIdentity(t *testing.T) {
 		t.Errorf("the preStop hook ran in the fork of %s, which was never the pod", first.Name)
 	}
 	if stop := r.cluster.Calls("Machine.Stop")[0].Request.(*machinepb.StopRequest); !stop.GetForce() {
-		t.Errorf("the application got %d ms to shut down as its source", stop.GetGrace())
+		t.Errorf("the application got %d s to shut down as its source", stop.GetGrace())
 	}
 }
 

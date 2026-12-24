@@ -134,7 +134,7 @@ func TestLivenessProbe(t *testing.T) {
 	ask.codes["live"].Store(1)
 	r.happened("Normal Killing Container main will be restarted: Liveness probe failed: the command exited with code 1")
 	r.until("it was started again", func() bool { return r.container(pod).RestartCount == 1 })
-	if got := r.cluster.Calls("Machine.Stop")[0].Request.(*machinepb.StopRequest); got.GetGrace() > 4000 || got.GetGrace() < 3000 || got.GetForce() {
+	if got := r.cluster.Calls("Machine.Stop")[0].Request.(*machinepb.StopRequest); got.GetGrace() != 4 || got.GetForce() {
 		t.Errorf("stopped with %v, and the probe gives it 4 s", got)
 	}
 	end := r.container(pod).LastTerminationState.Terminated
@@ -319,7 +319,7 @@ func TestHooksThatFail(t *testing.T) {
 		t.Errorf("%d restarts", got)
 	}
 	// The hook took all of the grace, and the command still gets a moment to stop.
-	if stop := r.cluster.Calls("Machine.Stop")[0].Request.(*machinepb.StopRequest); stop.GetForce() || stop.GetGrace() != uint64(leastGrace.Milliseconds()) {
+	if stop := r.cluster.Calls("Machine.Stop")[0].Request.(*machinepb.StopRequest); stop.GetForce() || stop.GetGrace() != uint64(leastGrace.Seconds()) {
 		t.Errorf("stopped with %v", stop)
 	}
 }

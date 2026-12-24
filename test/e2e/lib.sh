@@ -134,6 +134,8 @@ suite() {
   for name in "$@"; do
     [ -z "${ONLY:-}" ] || [[ " $ONLY " == *" $name "* ]] || continue
     try "$name"
+    # Each pod holds a machine's memory. A small server has no room for those of all cases at once.
+    [ -z "${EACH_ALONE:-}" ] || k delete deployments,statefulsets,jobs,pods --all --wait=false >/dev/null 2>&1
   done
   if command -v vx >/dev/null; then try nothing_left; else result "skip nothing_left vx is not installed here"; fi
   [ $FAILED -eq 0 ] || { echo "$FAILED failed; more in $RESULTS" >&2; exit 1; }

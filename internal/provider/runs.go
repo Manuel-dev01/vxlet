@@ -231,7 +231,7 @@ func (w *worker) finish(ctx context.Context, machine *clusterpb.Placed) (time.Du
 		}
 		h.since, now = time.Now(), time.Now()
 	}
-	request := &machinepb.StopRequest{Machine: machine.GetId(), Grace: proto.Uint64(uint64(partingGrace.Milliseconds()))}
+	request := &machinepb.StopRequest{Machine: machine.GetId(), Grace: inSeconds(partingGrace)}
 	after := partingGrace + forceAgain
 	if now.Sub(h.since) >= after {
 		request = &machinepb.StopRequest{Machine: machine.GetId(), Force: proto.Bool(true)}
