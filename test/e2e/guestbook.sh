@@ -14,15 +14,18 @@ case_comes_up() {
 
 ask() { k exec client -- wget -T 5 -qO- "http://frontend/guestbook.php?cmd=$1&key=messages${2:+&value=$2}"; }
 
+# The front ends have no readiness probe, so they count as ready a moment before Apache listens.
+kept() { eventually 15 sh -c 'kubectl -n "$NS" exec client -- wget -T 5 -qO- "http://frontend/guestbook.php?cmd=get&key=messages" | grep -q "kept-'"$RUN"'"'; }
+
 case_entry() {
   ask set ",kept-$RUN" | has Updated || fail "the entry is not taken: $(ask set ",kept-$RUN")"
-  eventually 15 sh -c 'kubectl -n "$NS" exec client -- wget -T 5 -qO- "http://frontend/guestbook.php?cmd=get&key=messages" | grep -q "kept-'"$RUN"'"'
+  kept
 }
 
 case_front_ends_replaced() {
   k delete pods -l app=guestbook,tier=frontend >/dev/null
   k rollout status deployment/frontend --timeout=120s >/dev/null || fail "the front ends do not come back"
-  ask get | has "kept-$RUN" || fail "the entry is gone: $(ask get)"
+  kept || fail "the entry is gone: $(ask get)"
 }
 
 suite comes_up entry front_ends_replaced
