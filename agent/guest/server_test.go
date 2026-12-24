@@ -230,7 +230,7 @@ func TestReadyWithoutServices(t *testing.T) {
 
 func TestConfigureRefuses(t *testing.T) {
 	p := newPod(t)
-	for _, text := range []string{"", "[]", `{"v":3,"generation":1}`, `{"v":1}`, `{"v":1,"token":"very-secret","generation":"x"}`} {
+	for _, text := range []string{"", "[]", `{"v":4,"generation":1}`, `{"v":1}`, `{"v":1,"token":"very-secret","generation":"x"}`} {
 		_, err := p.Configure(t.Context(), &initpb.ConfigureRequest{Config: text})
 		wantCode(t, err, codes.InvalidArgument)
 		if strings.Contains(err.Error(), "very-secret") {

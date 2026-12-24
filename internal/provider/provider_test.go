@@ -58,7 +58,11 @@ func (g inGuest) Status(ctx context.Context, r *agentv1.StatusRequest) (*agentv1
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
-	return g.Machine.Status(ctx, r)
+	status, err := g.Machine.Status(ctx, r)
+	if g.r.script != nil && err == nil {
+		g.r.script.tell(status)
+	}
+	return status, err
 }
 
 func (g inGuest) Probe(ctx context.Context, r *agentv1.ProbeRequest) (*agentv1.ProbeResult, error) {
@@ -102,6 +106,8 @@ type rig struct {
 	hangs, probeHangs atomic.Bool
 	agents            sync.Map // inGuest by machine
 	logs              string
+	// script is what the agents say of the containers of a pod with several.
+	script *script
 	// reidentify answers in the place of the agents, when it is set and gives something.
 	reidentify atomic.Pointer[func(*agentv1.Identity) (*agentv1.Reidentified, error)]
 	nap        atomic.Pointer[nap] // sleep_test.go

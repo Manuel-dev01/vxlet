@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -31,6 +32,15 @@ type guestConn struct {
 // message, as the TypeScript SDK does. Whether a large answer comes in several chunks is to be seen
 // in spike S1; joined, both are read right.
 func (g *guestConn) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
+	began := time.Now()
+	err := g.invoke(ctx, method, args, reply, opts...)
+	if g.client.observe != nil {
+		g.client.observe(Call{Method: method, Guest: g.service, Took: time.Since(began), Err: err})
+	}
+	return err
+}
+
+func (g *guestConn) invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
 	request, ok := args.(proto.Message)
 	if !ok {
 		return internal(fmt.Sprintf("the request of %s is a %T, not a protobuf message", method, args))

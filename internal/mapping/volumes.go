@@ -35,33 +35,19 @@ type mounts struct {
 	binds   []agentv1.ConfigBind
 }
 
-// placed is a mount of the container with its subPath worked out.
+// placed is a mount of a container with its subPath worked out.
 type placed struct {
 	corev1.VolumeMount
 	sub string
+	// in is the container that has it, and nil for the main one.
+	in *beside
 }
 
-// volumes works out the pod's mounts. An emptyDir or a disk that the container has whole, once and to write is
-// mounted right there. Any other is in agentv1.VolumesDir, and the agent binds it to its places.
-func (b *builder) volumes() (*mounts, error) {
-	volumes := map[string]*corev1.Volume{}
-	contents := map[string][]content{}
-	for i := range b.pod.Spec.Volumes {
-		volume := &b.pod.Spec.Volumes[i]
-		volumes[volume.Name] = volume
-		files, err := b.contents(volume)
-		if err != nil {
-			return nil, err
-		}
-		contents[volume.Name] = files
-	}
-
-	of := map[string][]placed{}
-	var names []string    // of the volumes, in the order in which the container has them
-	var overlaid []string // where the agent mounts something, which hides what init wrote there
+// mountsOf are the container's mounts, by volume.
+func (b *builder) mountsOf(volumes map[string]*corev1.Volume, in *beside) ([]placed, error) {
+	var all []placed
 	for _, mount := range b.container.VolumeMounts {
-		volume := volumes[mount.Name]
-		if volume == nil {
+		if volumes[mount.Name] == nil {
 			return nil, badConfig("volume mount %q names no volume of the pod", mount.Name)
 		}
 		if !path.IsAbs(mount.MountPath) {
@@ -75,11 +61,46 @@ func (b *builder) volumes() (*mounts, error) {
 			sub = ""
 		}
 		mount.MountPath = path.Clean(mount.MountPath)
+		all = append(all, placed{mount, sub, in})
+	}
+	return all, nil
+}
+
+// volumes works out the pod's mounts. An emptyDir or a disk that only the main container has, whole, once and to
+// write, is mounted right there. Any other is in agentv1.VolumesDir, and the agent binds it to its places.
+func (b *builder) volumes(others []*beside) (*mounts, error) {
+	volumes := map[string]*corev1.Volume{}
+	contents := map[string][]content{}
+	for i := range b.pod.Spec.Volumes {
+		volume := &b.pod.Spec.Volumes[i]
+		volumes[volume.Name] = volume
+		files, err := b.contents(volume)
+		if err != nil {
+			return nil, err
+		}
+		contents[volume.Name] = files
+	}
+
+	all, err := b.mountsOf(volumes, nil)
+	if err != nil {
+		return nil, err
+	}
+	for _, one := range others {
+		more, err := one.mountsOf(volumes, one)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, more...)
+	}
+	of := map[string][]placed{}
+	var names []string    // of the volumes, in the order in which the containers have them
+	var overlaid []string // where the agent mounts something in the machine, which hides what init wrote there
+	for _, mount := range all {
 		if of[mount.Name] == nil {
 			names = append(names, mount.Name)
 		}
-		of[mount.Name] = append(of[mount.Name], placed{mount, sub})
-		if volume.EmptyDir != nil || ClaimName(b.pod, volume) != "" {
+		of[mount.Name] = append(of[mount.Name], mount)
+		if mount.in == nil && (volumes[mount.Name].EmptyDir != nil || ClaimName(b.pod, volumes[mount.Name]) != "") {
 			overlaid = append(overlaid, mount.MountPath)
 		}
 	}
@@ -89,20 +110,18 @@ func (b *builder) volumes() (*mounts, error) {
 		volume, at := volumes[name], of[name]
 		claim := ClaimName(b.pod, volume)
 		if volume.EmptyDir == nil && claim == "" {
-			for i, mount := range at {
-				if err := m.place(contents[name], mount, i, overlaid); err != nil {
-					return nil, err
-				}
+			if err := m.placeAll(name, contents[name], at, overlaid); err != nil {
+				return nil, err
 			}
 			continue
 		}
 
 		readOnly := volume.PersistentVolumeClaim != nil && volume.PersistentVolumeClaim.ReadOnly
 		where := at[0].MountPath
-		if len(at) > 1 || at[0].sub != "" || at[0].ReadOnly || readOnly {
+		if len(at) > 1 || at[0].in != nil || at[0].sub != "" || at[0].ReadOnly || readOnly {
 			where = agentv1.VolumesDir + "/" + name
 			for _, mount := range at {
-				if err := m.bind(agentv1.ConfigBind{
+				if err := m.bind(mount.in, agentv1.ConfigBind{
 					Path: mount.MountPath, From: where, SubPath: mount.sub, Disk: claim != "", ReadOnly: readOnly || mount.ReadOnly,
 				}); err != nil {
 					return nil, err
@@ -128,16 +147,59 @@ func (b *builder) volumes() (*mounts, error) {
 		}
 		m.dirs = append(m.dirs, dir)
 	}
+	if s := b.pod.Spec.SecurityContext; s != nil && s.FSGroup != nil {
+		// As the kubelet does it: the files are the group's too, whatever the mode that was asked for.
+		for _, file := range m.files {
+			file.User = proto.String("0:" + strconv.FormatInt(*s.FSGroup, 10))
+			file.Mode = proto.Uint32(file.GetMode() | 0o440)
+		}
+	}
 	return m, nil
 }
 
-func (m *mounts) bind(bind agentv1.ConfigBind) error {
+func (m *mounts) bind(in *beside, bind agentv1.ConfigBind) error {
+	if in != nil {
+		in.config.Binds = append(in.config.Binds, bind)
+		return nil
+	}
 	switch bind.Path {
 	case "/", "/run", "/var/run":
 		// Init and the agent have their own files at /run.
-		return unsupported("a volume at %s can only be mounted whole, once and to write", bind.Path)
+		return unsupported("a volume at %s of the pod's first container can only be mounted whole, once and to write", bind.Path)
 	}
 	m.binds = append(m.binds, bind)
+	return nil
+}
+
+// placeAll puts the files of a volume where the containers have them. The main container has them right there. The
+// others share a copy that is bound to their places.
+func (m *mounts) placeAll(name string, contents []content, at []placed, overlaid []string) error {
+	shared := agentv1.VolumesDir + "/" + name
+	made := false
+	for i, mount := range at {
+		if mount.in == nil {
+			if err := m.place(contents, mount, i, overlaid); err != nil {
+				return err
+			}
+			continue
+		}
+		if mount.sub != "" && !slices.ContainsFunc(contents, func(one content) bool {
+			return one.path == mount.sub || strings.HasPrefix(one.path, mount.sub+"/")
+		}) {
+			return badConfig("the subPath %q is not in volume %q", mount.sub, name)
+		}
+		if !made {
+			made = true
+			files, err := place(contents, corev1.VolumeMount{Name: name, MountPath: shared + "/all"}, "")
+			if err != nil {
+				return err
+			}
+			m.files = append(m.files, files...)
+		}
+		if err := m.bind(mount.in, agentv1.ConfigBind{Path: mount.MountPath, From: shared + "/all", SubPath: mount.sub, ReadOnly: true}); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -156,7 +218,7 @@ func (m *mounts) place(contents []content, mount placed, nth int, overlaid []str
 		} else {
 			mount.MountPath = bind.From
 		}
-		if err := m.bind(bind); err != nil {
+		if err := m.bind(nil, bind); err != nil {
 			return err
 		}
 	}

@@ -15,21 +15,21 @@ Writing rules for this file:
 
 vxlet is a [virtual-kubelet](https://github.com/virtual-kubelet/virtual-kubelet) provider and an in-guest agent that run every Kubernetes pod as a [virtax](https://virtax.dev) machine. Standard Kubernetes objects work unchanged: Deployments, Services, ConfigMaps, Secrets, PVCs and VolumeSnapshots. So do `kubectl logs`, `exec`, `port-forward` and `top`.
 
-On top of that, vxlet uses virtax's copy-on-write memory and points to do things Kubernetes can't do elsewhere:
+On top of that, vxlet uses virtax's copy-on-write memory and points for what a normal node does not do:
 
 - **Scale-out by fork.** With `vxlet.dev/scale: "fork"` on a Deployment, new replicas start from a point of the ReplicaSet's first Ready replica. They are warm at once and share its memory until they write to it. <!-- TODO(M2): headline figure with link to Figures -->
-- **Live pod migration.** `kubectl vxlet move pod/x --to <worker>` moves a running pod to another worker. It keeps its IP and open connections. <!-- TODO(Day 9): measured pause -->
+- **Live pod migration.** `kubectl vxlet move pod/x --to <worker>` moves a running pod to another worker. It is meant to keep its IP and open connections; this has been tested only against a fake virtax so far. <!-- TODO(Day 9): measured pause, on two real workers -->
 - **Pod fork.** `kubectl vxlet fork pod/x` makes a copy of a running pod with the same memory, for debugging. No Service selects it.
 - **Fast volume snapshots.** CSI snapshots and clones are copy-on-write disk copies. <!-- TODO(Day 7): measured time -->
-- **Scale-to-zero that keeps memory.** <!-- TODO(Day 8): if shipped -->
+<!-- TODO(Day 8): scale-to-zero that keeps memory, when it is merged and measured -->
 - **Per-pod metrics.** The agent serves CPU and memory, so `kubectl top` and the HorizontalPodAutoscaler work.
 
 ## What is new
 <!-- TODO(Day 10): tighten. Each claim gets a link to its evidence (figures, tests, docs). -->
-- Scale-out of ordinary Deployments by starting VMs from a memory point of a ready replica, with re-identity inside the guest. Each fork gets its own IP, hostname and machine-id, and sockets still bound to the old address are closed.
-- Live migration of ordinary pods (not VM custom resources) between workers, invisible to Kubernetes.
+- Scale-out of ordinary Deployments by starting VMs from a memory point of a ready replica, so that the replicas share its memory, with re-identity inside the guest. Each fork gets its own IP, hostname and machine-id, and sockets still bound to the old address are closed.
+- Live migration of the VM under an ordinary pod: the pod object stays the same one, with its name and IP. <!-- main session: link the evidence of a move between two real workers, or take this out -->
 - Kubernetes Service networking (ClusterIP and DNS) done inside each pod VM by the agent, with nftables.
-- `virtax-go`: a Go SDK for the virtax API, with typed errors, leader following and waits. No Go SDK existed.
+- `virtax-go`: a Go SDK for the virtax API, with typed errors, leader following and waits. We found no other Go SDK for it.
 - A CSI driver on virtax copy-on-write disks.
 
 ## Built during the hackathon
@@ -87,10 +87,11 @@ deploy/k3s-down.sh                             # then the k3s machine, its port 
 ```
 
 ## How it works
-<!-- TODO(D10.6): links into docs/ once its public pages are there. -->
+[docs/architecture.md](docs/architecture.md) has the details, and [docs/mapping.md](docs/mapping.md) says what becomes of each field of a pod.
+
 **On the host** runs `vxlet`. To Kubernetes it is a node, one for each processor architecture of the virtax cluster. It makes, watches and removes one machine for each pod. The API server reaches it for logs, exec and metrics through a small relay, a virtax host service, because a machine reaches no port of its own host.
 
-**In each pod's machine** runs the agent, a virtax guest service. It gives the machine the pod's hostname, DNS settings and volumes, runs the probes, and counts CPU and memory. It also starts the pod's command, so that exit codes, restart counts and the waits between restarts are as Kubernetes users know them.
+**In each pod's machine** runs the agent, a virtax guest service. It gives the machine the pod's hostname, DNS settings and volumes, makes the HTTP, TCP and gRPC requests of probes, and counts CPU and memory. It also starts the pod's command, so that exit codes, restart counts and the waits between restarts are as Kubernetes users know them.
 
 | Kubernetes | virtax |
 |---|---|
@@ -102,7 +103,7 @@ deploy/k3s-down.sh                             # then the k3s machine, its port 
 | VolumeSnapshot, clone | A copy-on-write copy of a disk |
 | A new replica, with `vxlet.dev/scale: fork` | A start from a point of the first ready replica |
 
-**Scale-out by fork.** When the first replica of a ReplicaSet is Ready, vxlet captures a point of its memory and disk, the *ready-point*. Each further replica starts from that point, never from another fork. Before a fork becomes Ready, the agent gives it its own address, hostname and machine-id, and closes the sockets that are still bound to the old address. A rollout makes a new ReplicaSet and so a new point, and the old one goes five minutes after its ReplicaSet.
+**Scale-out by fork.** When the first replica of a ReplicaSet is Ready, vxlet captures a point of its memory and disk, the *ready-point*. Each further replica starts from that point, never from another fork. The fork gets an address of its own from virtax. Before it becomes Ready, the agent gives it its own hostname and machine-id, and closes the sockets that are still bound to the old address. A rollout makes a new ReplicaSet and so a new point, and the old one goes ten minutes after its ReplicaSet has no replicas any more.
 
 **Not every pod may be forked.** A process that learnt its own name or address from a variable would keep the first replica's. vxlet checks the pod template for that, starts such pods cold, and says why in an event (`ForkUnsafe`). It cannot see an application that reads its hostname once at the start: only the user knows that.
 
@@ -127,21 +128,26 @@ Hardware: <!-- CPU, cores, RAM, disk -->. virtax build: <!-- hash -->. vxlet com
 | Negative controls | | | | |
 
 ## Limits
-A pod that asks for one of these is refused with a reason, and never run differently without a word:
+A pod that asks for one of these is refused with a reason:
 
 - more than one container, or init containers;
 - `hostNetwork`, `hostPID`, `hostIPC`, `hostPort`, and operating systems other than Linux;
-- `hostPath` and raw block volumes, and a part of a volume mounted at `/run`.
+- `hostPath`, raw block volumes, and volumes of other CSI drivers;
+- an `emptyDir` or a claim at `/`, `/run` or `/var/run`, unless it is there whole, once and to write.
 
 These parts of a pod are not applied. The pod runs, and vxlet's log says so:
 
-- `securityContext`: `fsGroup`, `supplementalGroups`, `sysctls`, `readOnlyRootFilesystem` and `capabilities.drop`.
+- `securityContext`: `fsGroup`, `supplementalGroups`, `sysctls`, `readOnlyRootFilesystem` and `capabilities.drop`;
+- the `sizeLimit` of an `emptyDir` that is not in memory.
+
+These are not applied either, and nothing says so yet: `privileged`, `capabilities.add`, `allowPrivilegeEscalation`, and seccomp, AppArmor and SELinux settings. [docs/mapping.md](docs/mapping.md#left-out-without-notice) has the whole list.
 
 These do not work:
 
 - `kubectl attach`, and `kubectl logs --previous`;
 - reaching a Service from outside the cluster: node ports, external IPs and load balancers. `kubectl port-forward` works;
-- `internalTrafficPolicy: Local` on a Service;
+- `internalTrafficPolicy: Local` on a Service, and Services over SCTP or IPv6;
+- NetworkPolicies, which are not enforced;
 - a size limit of an `emptyDir` at `/run`, where virtax's init keeps files of its own.
 
 And these follow from the design:
@@ -153,15 +159,22 @@ And these follow from the design:
 - Every Kubernetes cluster needs its own `--cluster` name on a shared virtax cluster. Two with the same name would remove each other's machines.
 
 ## Prior art
-<!-- TODO(Day 10): fair comparison; see the kit's docs/11. -->
+Pods in virtual machines, copies of running machines and live migration all existed before vxlet. The table is from each project's own documentation, read in December 2026. We ran none of these systems. "Not described" means that we did not find it there, not that it cannot be done.
+
 | System | What it shares with vxlet | What differs |
 |---|---|---|
-| vk-cocoon | | |
-| Kata Containers | | |
-| AWS Fargate | | |
-| KubeVirt | | |
-| Kubernetes checkpoint/restore (KEP-2008, KEP-5823) | | |
-| AWS Lambda SnapStart | | |
+| [vk-cocoon](https://github.com/cocoonstack/vk-cocoon) | The closest in design: a virtual-kubelet provider that runs pods as micro-VMs. It clones VMs from snapshots, forks a running one, and repairs the clone's network afterwards. | It scales out through [a resource of its own](https://github.com/cocoonstack/cocoon-operator/blob/main/docs/cocoonset.md), `CocoonSet`; forking the replicas of a Deployment is not described. A pod changes nodes by a snapshot and a new pod, not live. Services and volume claims are not described. It has Windows and macOS guests, hibernation and `kubectl attach`, which vxlet has not. |
+| [GKE Pod snapshots](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/pod-snapshots) | The closest in purpose: pods start from a snapshot that includes memory, to scale out faster. | A managed service that needs GKE Sandbox (gVisor) and not a VM for each pod. Snapshots are in Cloud Storage, and can be restored on another node with the same kind of processor. Memory shared between replicas is not described. |
+| [Kata Containers](https://github.com/kata-containers/kata-containers) | Each pod in a light VM. [VM templating](https://github.com/kata-containers/kata-containers/blob/main/docs/how-to/what-is-vm-templating-and-how-do-I-use-it.md) starts VMs as clones that share memory. | A container runtime under the normal kubelet, and not a node of its own. What the clones share is the kernel, the initramfs and the agent's memory; a running application in the template is not described. [No checkpoint or restore](https://github.com/kata-containers/kata-containers/blob/main/docs/Limitations.md). |
+| [AWS Fargate on EKS](https://docs.aws.amazon.com/eks/latest/userguide/fargate.html) | Each pod in a VM of its own, with no nodes to look after. | A managed service. Pods with several containers work. A start from memory and live migration are not described. |
+| [KubeVirt](https://github.com/kubevirt/user-guide/blob/main/docs/compute/live_migration.md) | Live migration of running VMs under Kubernetes. | The VMs are custom resources with their own disks and guest systems, not ordinary pods. The migrated VM runs in a new pod on the target node. |
+| [Cast AI live migration](https://docs.cast.ai/docs/clm-overview) | Moves ordinary running pods to another node. | It uses CRIU on containers, not VMs. A Deployment's pod gets a new name. Whether the IP stays depends on the cluster's network. |
+| [Kubelet checkpoint API (KEP-2008)](https://www.kubernetes.dev/resources/keps/2008/) | Saves the memory of a running container. | One container and not a pod, meant for forensic analysis. Kubernetes has no call to restore it. |
+| [Pod checkpoint and restore (KEP-5823)](https://www.kubernetes.dev/resources/keps/5823/) | A Kubernetes API to save a pod with its memory and restore it. | Planned as alpha. At first it restores on the same node only. Many replicas from one checkpoint, and live migration, are named as out of its scope. |
+| [AWS Lambda SnapStart](https://docs.aws.amazon.com/lambda/latest/dg/snapstart.html) | New instances start from a Firecracker snapshot of an initialized one. The application has to renew what must be unique, as with vxlet. | Functions and not pods. The snapshot is taken when a version is published, not from a replica that serves. |
+| [Modal memory snapshots](https://modal.com/docs/guide/memory-snapshots) | New containers start from the saved memory of an earlier one. | Functions on Modal's own platform, without Kubernetes. |
+| [Mitos](https://pkg.go.dev/github.com/paperclipinc/mitos) | Forks running Firecracker VMs copy-on-write, on Kubernetes. | Sandboxes for agents, as custom resources and by its own words not pods. |
+| [CodeSandbox](https://dev.to/codesandboxio/how-we-clone-a-running-vm-in-2-seconds-39m3) | Clones running Firecracker VMs whose memory is shared copy-on-write. | Development environments on its own platform, without Kubernetes. |
 
 ## License
 Apache-2.0. See `LICENSE`.

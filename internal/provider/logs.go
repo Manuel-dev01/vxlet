@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/Manuel-dev01/vxlet/internal/inside"
+	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 )
@@ -26,17 +27,21 @@ const (
 	maxKeeping = 4
 )
 
-// logPath is where the log of a pod is kept once its container has ended for good, or empty when none are.
-func (p *Provider) logPath(uid types.UID) string {
+// logPath is where the log of a container is kept once it has ended for good, or empty when none are. The main
+// container has no name here.
+func (p *Provider) logPath(uid types.UID, container string) string {
 	if p.LogDir == "" || uid == "" || filepath.Base(string(uid)) != string(uid) {
 		return ""
 	}
-	return filepath.Join(p.LogDir, string(uid)+logSuffix)
+	if container != "" {
+		container = "." + filepath.Base(container)
+	}
+	return filepath.Join(p.LogDir, string(uid)+container+logSuffix)
 }
 
 // keepLog keeps the log of a machine that is about to be stopped, once, and says whether there is no more to do for it.
 func (w *worker) keepLog(ctx context.Context, machine *clusterpb.Placed, most time.Duration) (done bool) {
-	path := w.p.logPath(w.uid)
+	path := w.p.logPath(w.uid, "")
 	if w.logged || path == "" || machine.GetPhase() != modelpb.Phase_PHASE_RUNNING {
 		return true
 	}
@@ -52,6 +57,13 @@ func (w *worker) keepLog(ctx context.Context, machine *clusterpb.Placed, most ti
 		w.log.Warn("the container's log could not be kept", "error", err)
 		return false
 	}
+	if pod := w.pod(); several(pod) {
+		for _, container := range mapping.Besides(pod) {
+			if err := w.p.streams.Of(container.Name).KeepLog(ctx, machine.GetId(), w.p.logPath(w.uid, container.Name)); err != nil {
+				w.log.Warn("a container's log could not be kept", "container", container.Name, "error", err) // it may never have run
+			}
+		}
+	}
 	w.logged = true
 	return true
 }
@@ -62,9 +74,14 @@ func (w *worker) logAnew() {
 	w.p.dropLog(w.uid)
 }
 
-// dropLog removes the log of a pod that is gone.
+// dropLog removes the logs of a pod that is gone.
 func (p *Provider) dropLog(uid types.UID) {
-	if path := p.logPath(uid); path != "" {
+	path := p.logPath(uid, "")
+	if path == "" {
+		return
+	}
+	more, _ := filepath.Glob(p.logPath(uid, "*"))
+	for _, path := range append(more, path) {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			p.Log.Warn("the log of a pod that is gone could not be removed", "uid", uid, "error", err)
 		}
@@ -91,6 +108,7 @@ func (p *Provider) dropLogs() {
 			continue
 		}
 		uid, is := strings.CutSuffix(one.Name(), logSuffix)
+		uid, _, _ = strings.Cut(uid, ".")
 		if !is {
 			continue
 		}

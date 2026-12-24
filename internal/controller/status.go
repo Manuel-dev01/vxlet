@@ -37,6 +37,7 @@ func tell(cfg Config, pods corev1listers.PodLister, p *provider.Provider, forks 
 		for i := range status.Points {
 			status.Points[i].Forks = started[status.Points[i].ID]
 		}
+		cfg.Metrics.Points(status.Points)
 		all, err := pods.List(labels.Everything())
 		if err != nil {
 			return status, err

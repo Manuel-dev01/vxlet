@@ -54,7 +54,7 @@ func sameStatus(a, b corev1.PodStatus) bool {
 			is.Conditions = append(is.Conditions, corev1.PodCondition{Type: c.Type, Status: c.Status, Reason: c.Reason, Message: c.Message})
 		}
 		slices.SortFunc(is.Conditions, func(a, b corev1.PodCondition) int { return cmp.Compare(a.Type, b.Type) })
-		for _, c := range s.ContainerStatuses {
+		for _, c := range slices.Concat(s.InitContainerStatuses, s.ContainerStatuses) {
 			is.ContainerStatuses = append(is.ContainerStatuses, corev1.ContainerStatus{
 				Name: c.Name, State: c.State, LastTerminationState: c.LastTerminationState, Ready: c.Ready, RestartCount: c.RestartCount,
 				Image: c.Image, ImageID: c.ImageID, ContainerID: c.ContainerID, Started: c.Started,
@@ -79,8 +79,12 @@ type sight struct {
 	machine *clusterpb.Placed
 	// image is what the container's image is, by digest, when it was fetched just now.
 	image string
-	// waiting is why there is none yet, or why it does not start.
-	waiting *Waiting
+	// images is the same for the containers besides the main one.
+	images map[string]string
+	// waiting is why there is none yet, or why it does not start, and waitingOf the container that it is about;
+	// empty for all.
+	waiting   *Waiting
+	waitingOf string
 	// gone says that there is no machine any more. machine is then as last seen, when it was seen.
 	gone, removing bool
 	// again says that the container has ended and will be started again, and why is why it was killed.
@@ -94,6 +98,8 @@ type sight struct {
 	// runs is what the agent says of the main command, and forked that the machine came out of another pod's.
 	runs   runs
 	forked bool
+	// beside is the same for the containers besides the main one; nil when nothing is known of them.
+	beside map[string]besideSight
 	// restarts is how often the container was started again since the last sight, other than after one that
 	// said again.
 	restarts int32
@@ -142,6 +148,7 @@ func (s sight) ended() *corev1.ContainerStateTerminated {
 // holds, comes from the status before.
 func podStatus(pod *corev1.Pod, hostIP string, now metav1.Time, seen sight) corev1.PodStatus {
 	status := *pod.Status.DeepCopy() // the API server's own fields, such as the QoS class, stay
+	status.ObservedGeneration = pod.Generation
 	spec := &pod.Spec.Containers[0]
 	var before corev1.ContainerStatus
 	if len(status.ContainerStatuses) > 0 {
@@ -254,10 +261,16 @@ func podStatus(pod *corev1.Pod, hostIP string, now metav1.Time, seen sight) core
 			status.Phase = corev1.PodPending
 		}
 	}
+	status.ContainerStatuses = []corev1.ContainerStatus{container}
+	unready, uninitialized := []string{spec.Name}, []string(nil)
+	if several(pod) {
+		unready, uninitialized = severalStatus(pod, &status, before, now, up, seen)
+		container = status.ContainerStatuses[0]
+		container.Ready = len(unready) == 0
+	}
 	if seen.expired {
 		status.Phase, status.Reason, status.Message = corev1.PodFailed, reasonExpired, seen.why
 	}
-	status.ContainerStatuses = []corev1.ContainerStatus{container}
 
 	set := func(kind corev1.PodConditionType, is bool, reason, message string) {
 		want := corev1.PodCondition{Type: kind, Status: corev1.ConditionFalse, Reason: reason, Message: message,
@@ -275,7 +288,7 @@ func podStatus(pod *corev1.Pod, hostIP string, now metav1.Time, seen sight) core
 		}
 		status.Conditions[i] = want
 	}
-	reason, message := "ContainersNotReady", fmt.Sprintf("containers with unready status: [%s]", spec.Name)
+	reason, message := "ContainersNotReady", fmt.Sprintf("containers with unready status: %s", unready)
 	if seen.message != "" {
 		message += ": " + seen.message
 	}
@@ -283,8 +296,8 @@ func podStatus(pod *corev1.Pod, hostIP string, now metav1.Time, seen sight) core
 		reason, message = "PodCompleted", ""
 	}
 	set(corev1.PodScheduled, true, "", "")
-	set(corev1.PodReadyToStartContainers, container.State.Running != nil, "", "")
-	set(corev1.PodInitialized, true, "", "")
+	set(corev1.PodReadyToStartContainers, container.State.Running != nil || several(pod) && up, "", "")
+	set(corev1.PodInitialized, len(uninitialized) == 0, "ContainersNotInitialized", fmt.Sprintf("containers with incomplete status: %s", uninitialized))
 	set(corev1.ContainersReady, container.Ready, reason, message)
 
 	ready := container.Ready

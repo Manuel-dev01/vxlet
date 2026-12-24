@@ -689,6 +689,67 @@ func TestRestartsAndSleep(t *testing.T) {
 	})
 }
 
+// The containers besides the main one sleep with it: nobody probes them, or kills them for a probe that fails, and
+// what they did at their start is not done again.
+func TestSeveralContainersSleep(t *testing.T) {
+	n := newNap(t)
+	s := n.plays("migrate", "proxy", "log")
+	pod := sleepy("web", withOthers, func(pod *corev1.Pod) {
+		probe := pod.Spec.Containers[0].LivenessProbe.DeepCopy()
+		probe.FailureThreshold = 1
+		pod.Spec.InitContainers[1].LivenessProbe, pod.Spec.Containers[1].LivenessProbe = probe, probe
+	})
+	go func() {
+		n.until("the machine runs", func() bool { return slices.Contains(n.phases(), modelpb.Phase_PHASE_RUNNING) })
+		s.begin("migrate")
+		s.end("migrate", 0, true)
+		s.begin("proxy")
+		s.begin("", "log")
+	}()
+	n.deploy(pod)
+	n.sleeps(pod)
+	id := n.machines()[0].GetId()
+	n.until("the table leads to the relay", n.leadsToRelay)
+	probed := n.count(id).Load()
+	time.Sleep(1500 * time.Millisecond) // more than the period of the probes
+	if now := n.count(id).Load(); now != probed {
+		t.Errorf("%d probes came while it slept", now-probed)
+	}
+	// The pod is not ready, by its main container. Of the others the last that is known is told.
+	n.shows(pod, "Running: migrate ended 0 ready, proxy runs ready, main runs, log runs ready")
+
+	if answer, err := visit(n.endpoint(), "hello"); err != nil || answer != id+" hello" {
+		t.Errorf("got %q, %v", answer, err)
+	}
+	n.sleeps(pod)
+	if s.called("kill proxy")+s.called("kill log") != 0 || s.called("started proxy") != 1 {
+		t.Errorf("the agent was called for %q", s.calls)
+	}
+}
+
+// A pod is ready with all of its containers, and only then is it one that may sleep.
+func TestAllReady(t *testing.T) {
+	ready := besideSight{ready: true}
+	for name, c := range map[string]struct {
+		main   bool
+		beside map[string]besideSight
+		want   bool
+	}{
+		"all":              {true, map[string]besideSight{"proxy": ready, "log": ready}, true},
+		"not the main one": {false, map[string]besideSight{"proxy": ready, "log": ready}, false},
+		"not the sidecar":  {true, map[string]besideSight{"log": ready}, false},
+		"not the second":   {true, map[string]besideSight{"proxy": ready}, false},
+		"nobody knows":     {true, nil, false},
+	} {
+		if got := allReady(podOf("web", withOthers), &sight{ready: c.main, beside: c.beside}); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	if !allReady(podOf("web"), &sight{ready: true}) {
+		t.Error("a pod with one container")
+	}
+}
+
 func TestDeleteWhileAsleep(t *testing.T) {
 	n := newNap(t)
 	pod := sleepy("web")

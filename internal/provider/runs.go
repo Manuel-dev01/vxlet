@@ -10,6 +10,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
+	"github.com/Manuel-dev01/vxlet/internal/inside"
+	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
 	machinepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/machine"
@@ -83,18 +85,28 @@ func (r runs) ended(end int, moment metav1.Time) *agentv1.Run {
 
 // quote gives each run that failed without a last word the end of its log for one, when the pod asks for that.
 func (w *worker) quote(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed, last []*agentv1.Run) {
-	if len(pod.Spec.Containers) == 0 || pod.Spec.Containers[0].TerminationMessagePolicy != corev1.TerminationMessageFallbackToLogsOnError {
-		return
+	if len(pod.Spec.Containers) > 0 {
+		w.quoted = w.quoteOf(ctx, &pod.Spec.Containers[0], w.p.streams, machine, last, w.quoted)
+	}
+}
+
+// quoteOf is quote for one container, whose log streams gives. It knows the ends of logs that were read before, and
+// gives those that it has now.
+func (w *worker) quoteOf(
+	ctx context.Context, container *corev1.Container, streams *inside.Streams, machine *clusterpb.Placed, last []*agentv1.Run, before map[int64]string,
+) map[int64]string {
+	if container.TerminationMessagePolicy != corev1.TerminationMessageFallbackToLogsOnError {
+		return nil
 	}
 	quoted := map[int64]string{} // of these runs alone, so that it does not grow
 	for _, run := range last {
 		if run.EndedUnixMs == 0 || run.ExitCode == 0 || run.Message != "" {
 			continue
 		}
-		text, known := w.quoted[run.StartedUnixMs]
+		text, known := before[run.StartedUnixMs]
 		if !known {
 			var err error
-			text, err = w.p.streams.LastLines(ctx, machine.GetId(), time.UnixMilli(run.StartedUnixMs), time.UnixMilli(run.EndedUnixMs))
+			text, err = streams.LastLines(ctx, machine.GetId(), time.UnixMilli(run.StartedUnixMs), time.UnixMilli(run.EndedUnixMs))
 			if err != nil {
 				w.log.Warn("the end of the container's log could not be read", "error", err)
 				continue // the next look tries again
@@ -102,7 +114,7 @@ func (w *worker) quote(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 		}
 		quoted[run.StartedUnixMs], run.Message = text, text
 	}
-	w.quoted = quoted
+	return quoted
 }
 
 // terminated is what Kubernetes says of a run that has ended.
@@ -153,25 +165,30 @@ func (r runs) reckon(container *corev1.ContainerStatus, before corev1.ContainerS
 
 // follower waits in the background for the main command to end or to start again, and wakes the worker then.
 type follower struct {
-	started, ended int64 // the run it began with
+	started, ended int64  // the run it began with, or
+	digest         string // the runs of a pod with several containers
 	stop           context.CancelFunc
 }
 
-// await has the worker woken when the run that it knows of is over.
-func (w *worker) await(agent agentv1.AgentClient, run *agentv1.Run) {
+// await has the worker woken when the run that it knows of is over. In a pod with several containers digest tells
+// their runs apart.
+func (w *worker) await(agent agentv1.AgentClient, run *agentv1.Run, digest string) {
 	started, ended := run.GetStartedUnixMs(), run.GetEndedUnixMs()
+	if !several(w.pod()) {
+		digest = ""
+	}
 	if f := w.follower; f != nil {
-		if f.started == started && f.ended == ended {
+		if f.started == started && f.ended == ended && f.digest == digest {
 			return
 		}
 		f.stop()
 	}
 	ctx, stop := context.WithCancel(w.p.ctx)
-	w.follower = &follower{started, ended, stop}
+	w.follower = &follower{started, ended, digest, stop}
 	go func() {
 		for ctx.Err() == nil {
 			call, cancel := context.WithTimeout(ctx, followTime)
-			answer, err := agent.AwaitRun(call, &agentv1.AwaitRunRequest{StartedUnixMs: started, EndedUnixMs: ended})
+			answer, err := agent.AwaitRun(call, &agentv1.AwaitRunRequest{StartedUnixMs: started, EndedUnixMs: ended, RunsDigest: digest})
 			cancel()
 			switch {
 			case answer.GetChanged():
@@ -231,8 +248,14 @@ func (w *worker) lastWords(ctx context.Context, machine *clusterpb.Placed) {
 		w.quote(call, w.pod(), machine, runs.last)
 		w.farewell = runs
 	}
+	if pod := w.pod(); several(pod) {
+		w.several.farewell = map[string]besideSight{}
+		for _, container := range mapping.Besides(pod) {
+			w.several.farewell[container.Name] = w.heard(call, container, machine, status)
+		}
+	}
 	if last := w.farewell.now(); last != nil && last.EndedUnixMs == 0 {
-		w.await(agent, last)
+		w.await(agent, last, status.GetRunsDigest())
 	}
 }
 

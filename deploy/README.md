@@ -102,3 +102,27 @@ kubectl vxlet help                        # kubectl finds it when ~/.local/bin i
 `fork` reads those lists to leave out of the new pod every label that one of them selects on. It makes no pod when one of the lists cannot be read.
 
 `deploy/k3s-down.sh` removes the k3s port, machine and disks, and `--keep-data` leaves the data disk. The API on port 7400 is plaintext with a bearer key: close it to the outside in the provider's firewall.
+
+## Metrics
+
+`vxlet up` serves metrics for Prometheus at `http://127.0.0.1:9464/metrics`, next to the timeline of the pods' starts. `--debug-listen` puts both elsewhere, and takes only a loopback address, as neither asks for a key. So Prometheus runs on the same host: [prometheus/scrape.yml](prometheus/scrape.yml) is a configuration to start from, and [prometheus/rules.yml](prometheus/rules.yml) has alerts.
+
+```bash
+curl -s http://127.0.0.1:9464/metrics | grep ^vxlet_
+```
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `vxlet_virtax_call_seconds` | histogram | `rpc`, `outcome` | How long calls of the virtax API took, with their retries. `rpc` is such as `Machine.Create`. `outcome` is `ok`, the code of virtax's error such as `no-room`, or `other` for a code that the client does not list. A stream counts once it ends, with the time that it was open: `Cluster.Events`, `Inside.Exec` and `Inside.Logs` can take hours, and are `cancelled` when their caller has had enough |
+| `vxlet_pod_create_seconds` | histogram | `mode` | From when vxlet got a pod until it was ready for the first time. `mode` is `fork` for a pod that started from another's memory, and `cold` for one that started from its image, also after forks that failed. Pods that were made before this vxlet started are not in it |
+| `vxlet_pods` | gauge | `phase` | The pods of this node in Kubernetes: `Pending`, `Running`, `Succeeded`, `Failed` or `Unknown` |
+| `vxlet_forkscale_points` | gauge | `state` | The ready-points of ReplicaSets, looked at every 5 s: `capturing`, `ready`, `pinned` (every worker has all of it) or `invalid` (to be removed). While virtax does not answer it stays as it was |
+| `vxlet_forkscale_capture_seconds` | histogram | | From asking for a ready-point until pods could be forked from it. Captures that failed, or that another vxlet asked for, are not in it |
+| `vxlet_forkscale_forks_total` | counter | `outcome` | Tries to start a pod from a ready-point: `ok`, `failed`, `no-point` (it was gone or broken) or `unavailable` (no room, no leader, or the pod was deleted meanwhile). Forks by `kubectl vxlet fork` are not in it |
+| `vxlet_agent_call_errors_total` | counter | `rpc` | Calls of the agent in a pod's machine that failed, such as `Status` or `ApplyServices`. Some are usual: a machine that starts is asked before its agent is there. Those that vxlet cancelled are not in it |
+| `vxlet_service_table_version` | gauge | | The version of the newest table of Services. It is the time that the table was made, in milliseconds since 1970 |
+| `vxlet_service_table_push_seconds` | histogram | | How long it took to give one pod that table |
+| `vxlet_gc_removed_total` | counter | `kind` | What was removed because it belonged to nothing any more: `pod` (all that was left of a pod that Kubernetes no longer has), `store` (of a Secret or ConfigMap that is gone) or `point` (a ready-point of no more use). What goes with a pod that is deleted in the usual way is not in it |
+| `vxlet_build_info` | gauge | `version` | Always 1, with the version of vxlet that runs |
+
+No label has the name of a pod, an object or an image, or the text of an error. The kubelet API is another listener and does not have these metrics; the CPU and memory of the pods are there, for metrics-server.

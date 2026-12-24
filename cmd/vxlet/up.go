@@ -23,6 +23,7 @@ import (
 
 	"github.com/Manuel-dev01/vxlet/internal/chaos"
 	"github.com/Manuel-dev01/vxlet/internal/controller"
+	"github.com/Manuel-dev01/vxlet/internal/metrics"
 	"github.com/Manuel-dev01/vxlet/internal/relay"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
@@ -57,7 +58,7 @@ func readUp(args []string, stderr io.Writer) (cfg controller.Config, kubeconfig 
 	flags.StringVar(&cfg.ClientCAFile, "client-ca", "", "a `file` with the CA of the kubelet API's callers (read from the cluster when empty)")
 	flags.StringVar(&cfg.Dir, "dir", "", "the `directory` for the node's certificate (~/.local/state/vxlet/<cluster>)")
 	flags.StringVar(&cfg.CSISocket, "csi-socket", "", "the `file` where the CSI driver listens, for PersistentVolumeClaims (none when empty)")
-	flags.StringVar(&cfg.Debug, "debug-listen", "127.0.0.1:9464", "where to serve the timeline of the pods' starts, on this host alone (nowhere when empty)")
+	flags.StringVar(&cfg.Debug, "debug-listen", "127.0.0.1:9464", "where to serve /metrics for Prometheus and the timeline of the pods' starts, on this host alone (nowhere when empty)")
 	flags.StringVar(&cfg.WakeListen, "wake-listen", "127.0.0.1:10251", "where to take connections to pods that sleep: the relay's wake_target (no pod sleeps when empty)")
 	wake := flags.String("wake-ports", "20000-20511", "the `ports` that the relay takes them on: its wake_ports")
 	debug := flags.Bool("debug", false, "log every step")
@@ -140,6 +141,7 @@ func runUp(args []string, _, stderr io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	cfg.Metrics = metrics.New(cfg.Version)
 	kube, err := connect(&cfg, kubeconfig)
 	if err != nil {
 		return err
@@ -157,7 +159,9 @@ func runUp(args []string, _, stderr io.Writer) error {
 
 // connect gives the configuration its two clients. It returns how the Kubernetes API is reached.
 func connect(cfg *controller.Config, kubeconfig string) (kube *rest.Config, err error) {
-	if cfg.Virtax, err = client.Connect(client.FromEnv()); err != nil {
+	virtax := client.FromEnv()
+	virtax.Observe = cfg.Metrics.Call
+	if cfg.Virtax, err = client.Connect(virtax); err != nil {
 		return nil, fmt.Errorf("virtax (VIRTAX_API, VIRTAX_API_KEY): %w", err)
 	}
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()

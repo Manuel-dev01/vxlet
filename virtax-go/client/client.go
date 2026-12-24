@@ -59,9 +59,10 @@ type Client struct {
 	UsageReports       usagereportspb.UsageReportsClient
 	Zone               zonepb.ZoneClient
 
-	conn   grpc.ClientConnInterface
-	close  func() error // nil when the caller closes conn
-	timing timing
+	conn    grpc.ClientConnInterface
+	close   func() error // nil when the caller closes conn
+	timing  timing
+	observe func(Call) // may be nil
 }
 
 // New makes a client on a connection the caller has made and closes. Use Connect for a cluster;

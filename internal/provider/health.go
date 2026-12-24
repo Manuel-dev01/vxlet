@@ -46,6 +46,7 @@ type halt struct {
 	cancel func()        // ends the hook
 	least  time.Time     // until when the container may take after its hook, whatever the grace
 	asked  bool          // the machine was asked to stop
+	ended  chan struct{} // closed when the agent has ended all containers, of a pod with several; nil before it is asked
 	// release is closed once no capture needs the machine any more; nil when none can.
 	release chan struct{}
 	forced  time.Time // when it was last forced to
@@ -77,15 +78,22 @@ func (c *crashes) next(ended time.Time, first, most time.Duration) time.Duration
 
 // event tells the pod's user of something that its status does not keep.
 func (w *worker) event(kind, reason, format string, args ...any) {
+	path := ""
+	if pod := w.pod(); len(pod.Spec.Containers) > 0 {
+		path = "spec.containers{" + pod.Spec.Containers[0].Name + "}"
+	}
+	w.eventOf(path, kind, reason, format, args...)
+}
+
+// eventOf is event for what path names in the pod.
+func (w *worker) eventOf(path, kind, reason, format string, args ...any) {
 	if w.p.Events == nil {
 		return
 	}
 	pod := w.pod()
 	about := &corev1.ObjectReference{
 		Kind: "Pod", APIVersion: "v1", Namespace: pod.Namespace, Name: pod.Name, UID: pod.UID, ResourceVersion: pod.ResourceVersion,
-	}
-	if len(pod.Spec.Containers) > 0 {
-		about.FieldPath = "spec.containers{" + pod.Spec.Containers[0].Name + "}"
+		FieldPath: path,
 	}
 	w.p.Events.Eventf(about, kind, reason, format, args...)
 }
@@ -102,6 +110,12 @@ func execOptions(machine *clusterpb.Placed) inside.ExecOptions {
 			}
 			options.Env[name] = strings.ReplaceAll(text, agentv1.PodIPHere, addressOf(machine))
 		}
+	}
+	if config, ok := mapping.AgentConfig(machine); ok && config.Main != nil {
+		// The machine's own user is root here, and only the agent knows how to be the container.
+		through := inside.In(config.Main.Name)
+		through.Env = options.Env
+		return through
 	}
 	return options
 }
@@ -184,11 +198,19 @@ func (w *worker) failure() *inside.Failed {
 func (w *worker) hook(
 	pod *corev1.Pod, machine *clusterpb.Placed, handler *corev1.LifecycleHandler, atMost time.Duration, ended func(error),
 ) (cancel func()) {
+	return w.hookOf(machine, &pod.Spec.Containers[0], handler, atMost, execOptions(machine), ended)
+}
+
+// hookOf is hook for a container whose commands run as options say.
+func (w *worker) hookOf(
+	machine *clusterpb.Placed, container *corev1.Container, handler *corev1.LifecycleHandler, atMost time.Duration,
+	options inside.ExecOptions, ended func(error),
+) (cancel func()) {
 	ctx, cancel := context.WithTimeout(w.p.ctx, atMost)
 	go func() {
 		defer w.wake()
 		defer cancel()
-		ended(inside.Hook(ctx, w.p.Virtax, machine.GetId(), &pod.Spec.Containers[0], handler, execOptions(machine)))
+		ended(inside.Hook(ctx, w.p.Virtax, machine.GetId(), container, handler, options))
 	}()
 	return cancel
 }
@@ -216,6 +238,9 @@ func (w *worker) postStart(pod *corev1.Pod, machine *clusterpb.Placed) (done boo
 
 // killed has the container stopped and, when the pod's policy says so, started again.
 func (w *worker) killed(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed, why string, grace *int64) (time.Duration, error) {
+	if several(pod) {
+		return w.killMain(pod, machine, why, grace) // the others are not to end with it
+	}
 	name := pod.Spec.Containers[0].Name
 	if pod.Spec.RestartPolicy == corev1.RestartPolicyNever {
 		w.event(corev1.EventTypeNormal, eventKilling, "Stopping container %s: %s", name, why)
@@ -256,7 +281,9 @@ func (w *worker) stop(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 	if h.since.IsZero() {
 		h.since, h.release = now, w.release(pod, machine)
 		runs := machine.GetPhase() == modelpb.Phase_PHASE_RUNNING && len(pod.Spec.Containers) > 0
-		if grace > 0 && runs && pod.Spec.Containers[0].Lifecycle != nil && pod.Spec.Containers[0].Lifecycle.PreStop != nil {
+		if grace > 0 && runs && several(pod) {
+			h.hook, h.cancel = w.preStops(pod, machine, grace)
+		} else if grace > 0 && runs && pod.Spec.Containers[0].Lifecycle != nil && pod.Spec.Containers[0].Lifecycle.PreStop != nil {
 			ended := make(chan struct{})
 			h.hook = ended
 			h.cancel = w.hook(pod, machine, pod.Spec.Containers[0].Lifecycle.PreStop, grace, func(err error) {
@@ -293,6 +320,18 @@ func (w *worker) stop(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 				if most > 0 {
 					return most, nil
 				}
+			}
+		}
+		if !h.asked && several(pod) && machine.GetPhase() == modelpb.Phase_PHASE_RUNNING {
+			// The machine ends with its own command, and the others are to end in their order.
+			if h.ended == nil {
+				h.ended = w.end(machine, left)
+			}
+			select {
+			case <-h.ended:
+				left = min(left, partingGrace)
+			default:
+				return left, nil
 			}
 		}
 		if !h.asked {

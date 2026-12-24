@@ -225,11 +225,12 @@ func TestDraftsOfLogsAreRemoved(t *testing.T) {
 	if err := os.WriteFile(draft, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r.restart()
-	time.Sleep(time.Second)
-	if _, err := os.Stat(draft); err == nil {
-		t.Error("it is still there")
+	old := time.Now().Add(-time.Minute) // a clock may not tell now from the restart
+	if err := os.Chtimes(draft, old, old); err != nil {
+		t.Fatal(err)
 	}
+	r.restart()
+	r.until("it is removed", func() bool { _, err := os.Stat(draft); return os.IsNotExist(err) })
 }
 
 // The pod's own start script empties /run, as many do. The command goes on, and so must the pod.

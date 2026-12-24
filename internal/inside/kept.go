@@ -34,9 +34,9 @@ const (
 
 // LastLines are the last lines that the container's command wrote in a run from one time to another.
 func (s *Streams) LastLines(ctx context.Context, machine string, from, to time.Time) (string, error) {
-	stream, err := s.client.Inside.Logs(ctx, &insidepb.LogsRequest{
-		Machine: machine, Follow: proto.Bool(false), Tail: proto.Uint32(4 * quotedLines), // a later run has some of them
-	})
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := s.lines(ctx, machine, false, 4*quotedLines, false) // a later run has some of them
 	if err != nil {
 		return "", logsError(err)
 	}
@@ -61,7 +61,9 @@ func (s *Streams) LastLines(ctx context.Context, machine string, from, to time.T
 // KeepLog writes what the container's command wrote to a file, since the cluster gives no log of a machine that is
 // stopped. When there is more than fits, the newest lines are kept.
 func (s *Streams) KeepLog(ctx context.Context, machine, path string) error {
-	stream, err := s.client.Inside.Logs(ctx, &insidepb.LogsRequest{Machine: machine, Follow: proto.Bool(false)})
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := s.lines(ctx, machine, false, 0, false)
 	if err != nil {
 		return logsError(err)
 	}

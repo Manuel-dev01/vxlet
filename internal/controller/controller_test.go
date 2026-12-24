@@ -21,6 +21,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,7 +48,10 @@ import (
 	utilexec "k8s.io/client-go/util/exec"
 
 	"github.com/Manuel-dev01/vxlet/agent/guest/guesttest"
+	"github.com/Manuel-dev01/vxlet/internal/metrics"
+	"github.com/Manuel-dev01/vxlet/internal/metrics/metricstest"
 	"github.com/Manuel-dev01/vxlet/internal/report"
+	virtaxclient "github.com/Manuel-dev01/vxlet/virtax-go/client"
 	insidepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/inside"
 	machinepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/machine"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
@@ -203,12 +207,18 @@ func TestRun(t *testing.T) {
 	defer func() { _ = os.RemoveAll(short) }()
 	socket := filepath.Join(short, "csi.sock")
 	var log bytes.Buffer
+	counts := metrics.New("v1.37.1+vxlet.test")
+	virtax, err := virtaxclient.Connect(virtaxclient.Config{Endpoint: control.Endpoint(), Observe: counts.Call}) // as cmd/vxlet does
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = virtax.Close() }()
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	ended := make(chan error, 1)
 	go func() {
 		ended <- Run(ctx, Config{
-			Virtax: control.Dial(), Kube: k, Cluster: "test", Architecture: modelpb.Architecture_ARCHITECTURE_X86_64,
+			Virtax: virtax, Metrics: counts, Kube: k, Cluster: "test", Architecture: modelpb.Architecture_ARCHITECTURE_X86_64,
 			Address: netip.MustParseAddr("127.0.0.1"), Listen: listen,
 			Domain: "cluster.local", DNS: netip.MustParseAddr("10.43.0.10"), ServiceCIDR: netip.MustParsePrefix("10.43.0.0/16"),
 			KubeCA: k.caPEM(), ClientCAFile: callers, CSISocket: socket, Debug: debug, Version: "v1.37.1+vxlet.test", Log: slog.New(slog.NewTextHandler(&log, nil)),
@@ -238,7 +248,9 @@ func TestRun(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	create("web", "6f1c2d3e-0000-4000-8000-000000000001")
+	create("web", "6f1c2d3e-0000-4000-8000-000000000001", func(pod *corev1.Pod) {
+		pod.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "PASSWORD", Value: "hunter2"}}
+	})
 	statusOf := func(name string) corev1.PodStatus {
 		pod, err := pods.Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
@@ -403,7 +415,9 @@ func TestRun(t *testing.T) {
 			return false
 		}
 		told = all.Nodes[0]
-		return len(told.Pods) == int(replicas) && len(told.Points) == 1 && told.Points[0].Forks == int(replicas)-1
+		// It is written every 5 s, and one written while the last replicas started has them as they were then.
+		starts := slices.ContainsFunc(told.Pods, func(pod report.Pod) bool { return pod.Phase != "running" })
+		return !starts && len(told.Pods) == int(replicas) && len(told.Points) == 1 && told.Points[0].Forks == int(replicas)-1
 	})
 	if told.Node != "virtax-amd64" || told.Cluster != "test" || told.Version != "v1.37.1+vxlet.test" {
 		t.Errorf("the status is of %q, %q, %q", told.Node, told.Cluster, told.Version)
@@ -422,6 +436,56 @@ func TestRun(t *testing.T) {
 	}
 	if cold != 1 {
 		t.Errorf("%d replicas are told to have started cold: %+v", cold, told.Pods)
+	}
+
+	answer, err = http.Get("http://" + debug + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := io.ReadAll(answer.Body)
+	_ = answer.Body.Close()
+	if err != nil || answer.StatusCode != http.StatusOK || !strings.HasPrefix(answer.Header.Get("Content-Type"), "text/plain") {
+		t.Fatalf("/metrics gives %s, %v, %v", answer.Status, answer.Header, err)
+	}
+	for _, private := range []string{"hunter2", "api-0", "6f1c2d3e", "aaaabbbb", "default", app, list.GetMachines()[0].GetId()} {
+		if strings.Contains(string(text), private) {
+			t.Errorf("/metrics tells of %q:\n%s", private, text)
+		}
+	}
+	values := metricstest.Parse(t, bytes.NewReader(text))
+	for name, want := range map[string]float64{
+		`vxlet_build_info{version="v1.37.1+vxlet.test"}`: 1,
+		`vxlet_pod_create_seconds_count{mode="cold"}`:    3, // web, db and the first replica
+		`vxlet_pod_create_seconds_count{mode="fork"}`:    float64(replicas) - 1,
+		`vxlet_forkscale_forks_total{outcome="ok"}`:      float64(replicas) - 1,
+		`vxlet_forkscale_forks_total{outcome="failed"}`:  0,
+		"vxlet_forkscale_capture_seconds_count":          1,
+		`vxlet_pods{phase="Running"}`:                    float64(replicas),
+		`vxlet_pods{phase="Pending"}`:                    0,
+		`vxlet_gc_removed_total{kind="pod"}`:             0, // two pods were deleted in the usual way
+	} {
+		if values[name] != want {
+			t.Errorf("%s is %v, want %v", name, values[name], want)
+		}
+	}
+	if n := values[`vxlet_forkscale_points{state="ready"}`] + values[`vxlet_forkscale_points{state="pinned"}`]; n != 1 {
+		t.Errorf("%v ready-points", n)
+	}
+	for _, name := range []string{
+		`vxlet_virtax_call_seconds_count{outcome="ok",rpc="Machine.Create"}`, `vxlet_virtax_call_seconds_count{outcome="ok",rpc="Inside.Call"}`,
+		"vxlet_service_table_version", "vxlet_service_table_push_seconds_count",
+	} {
+		if values[name] == 0 {
+			t.Errorf("%s is 0", name)
+		}
+	}
+	// Machines and others reach the kubelet API, and these are for the host alone.
+	if answer, err = client.Get("https://" + listen + "/metrics"); err != nil {
+		t.Fatal(err)
+	}
+	_ = answer.Body.Close()
+	if answer.StatusCode != http.StatusNotFound {
+		t.Errorf("the kubelet API has /metrics: %s", answer.Status)
 	}
 
 	sidecar, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)

@@ -1,0 +1,216 @@
+# Architecture
+
+vxlet joins two systems. Kubernetes decides which pods there should be. [virtax](https://docs.virtax.dev) runs virtual machines, copies disks and captures memory. vxlet is a Kubernetes node made of the second: every pod that is scheduled to it becomes one virtax machine.
+
+This page describes the code as it is, with links to it. What becomes of each field of a pod is in [mapping.md](mapping.md).
+
+## The parts
+
+```mermaid
+flowchart LR
+    subgraph host["Host with the virtax control plane"]
+        vxlet["vxlet<br/>node, pods, forks, moves, Services"]
+        side["CSI sidecars"]
+        relay["relay<br/>(virtax host service)"]
+        api["virtax API"]
+        side -- "unix socket" --> vxlet
+        vxlet --> api
+        relay -- "127.0.0.1:10250" --> vxlet
+    end
+    subgraph cluster["Machines on the virtax workers"]
+        k8s["k3s machine<br/>API server, scheduler"]
+        subgraph pod["machine of a pod"]
+            agent["agent<br/>(virtax guest service)"]
+            app["the container's command"]
+            agent -- "starts" --> app
+        end
+    end
+    vxlet -- "watches pods, writes status" --> k8s
+    k8s -- "logs, exec, metrics" --> relay
+    api -- "calls to the agent" --> agent
+```
+
+**The controller** is the program `vxlet up` ([cmd/vxlet](../cmd/vxlet), [internal/controller](../internal/controller/controller.go)). It runs on a host and not in a pod, because a machine cannot reach virtax's control API. It is built on [virtual-kubelet](https://github.com/virtual-kubelet/virtual-kubelet), which does the part that is the same for every node: the watch on pods, the node object and its lease, and the kubelet's HTTP API. Stopping it leaves the pods running.
+
+**The agent** ([agent](../agent)) is a virtax guest service: virtax puts it into each machine that asks for it. It gives the machine its hostname, hosts file, DNS settings and volumes. It starts the pod's command, keeps its exit codes and waits between restarts. It makes the network requests of probes, keeps the Service rules, counts CPU and memory, and gives a fork its new identity. The controller reaches it through virtax's API, not over the pod network ([agent.proto](../api/agent/v1/agent.proto)). Every call that changes something carries a token of this one pod, so a call that is meant for another pod is refused.
+
+**The relay** ([internal/relay](../internal/relay/relay.go)) is a virtax host service of a few lines. The API server has to open connections to the kubelet API for `logs`, `exec` and metrics, and a machine reaches no port of its own host. The relay has an address inside the machine network and copies bytes to vxlet on the host's loopback. TLS goes through it untouched.
+
+**The CSI driver** ([internal/csi](../internal/csi)) is a part of the controller that is on when `--csi-socket` is given. The upstream Kubernetes sidecars run beside it on the host.
+
+**The plugin** `kubectl vxlet` ([cmd/kubectl-vxlet](../cmd/kubectl-vxlet)) has `fork`, `move`, `points`, `status` and `version`. It speaks only to the Kubernetes API: it sets annotations and reads the ConfigMap `vxlet-system/vxlet-status`.
+
+**`virtax-go`** ([virtax-go](../virtax-go)) is the Go client for virtax's API that all of this uses. It is a Go module of its own and knows nothing of Kubernetes.
+
+### The node
+
+There is one Kubernetes node for each processor architecture, `virtax-amd64` or `virtax-arm64` ([internal/node](../internal/node/node.go)). Its memory is the sum over the workers in service, each worker's memory times its overcommit, less what machines that are not pods were given. It is read again every 15 seconds. When virtax has not answered for a minute the node becomes `NotReady`.
+
+The kubelet API answers only callers with a client certificate of the cluster's authority, or with a token that the API server accepts and allows ([auth.go](../internal/node/auth.go)). Its own certificate is signed by the cluster and renewed ([certificate.go](../internal/node/certificate.go)).
+
+## The life of a pod
+
+Each pod has one goroutine, its worker ([worker.go](../internal/provider/worker.go)). It looks at what is there, takes the next step, and looks again. It is woken by changes of the pod, by virtax's event stream, and by a timer.
+
+```mermaid
+sequenceDiagram
+    participant K as Kubernetes API
+    participant V as vxlet
+    participant X as virtax API
+    participant A as agent in the machine
+    K->>V: a pod is bound to the node
+    V->>X: Disk.FromImage, once for each image
+    V->>X: Secret.CreateStore and SetAll
+    V->>X: Disk.Copy: the pod's root disk
+    V->>X: Machine.Create
+    X->>A: the machine runs, init starts the agent
+    A->>A: names, DNS, volumes
+    X-->>V: event: it runs
+    V->>A: ApplyServices
+    A->>A: start the container's command
+    V->>A: Probe, until the pod is ready
+    V->>K: status: Running, Ready
+```
+
+1. **Is it possible?** A pod that vxlet cannot run is refused before anything is fetched, with a reason on its container. It stays `Pending`.
+2. **The image.** The registry says which digest the tag has for this architecture. virtax makes one disk of each image ([internal/images](../internal/images/images.go)). Later pods with the image find that disk by its labels.
+3. **The configuration.** The mapping turns the pod, its ConfigMaps and its Secrets into a machine request, a configuration for the agent, and the contents of secret stores ([internal/mapping](../internal/mapping)). It makes no calls.
+4. **The disk.** `Disk.Copy` gives the pod a copy-on-write copy of the image's disk.
+5. **The machine.** `Machine.Create`, at most 32 at a time. Names are made from the pod's UID, and labels say whose it is.
+6. **The agent** sets up the guest. The pod's command is started through a small shim of the agent ([shim.go](../agent/shim.go)). It waits up to 5 seconds for DNS and the first Service table, and for as long as it takes for volumes.
+7. **Ready.** The pod is Ready when its agent has the current Service table, its command has started, and its probes pass. vxlet decides when to probe and counts the results ([prober.go](../internal/inside/prober.go)). HTTP, TCP and gRPC requests are made by the agent inside the machine, and `exec` probes run through virtax.
+
+The status is written as a patch of the pod's `status` that also tests the pod's UID, so a late write cannot reach a new pod with an old name.
+
+**When the command ends**, the shim records its exit code and starts it again as the restart policy says, with the kubelet's waits. The machine stays. If the command is not to run again, the shim holds the machine until vxlet has read the result. The log of a pod that has ended is kept on the host, at most 10 MiB, until the pod is deleted ([logs.go](../internal/provider/logs.go)), since virtax has none for a stopped machine.
+
+**When the pod is deleted**, vxlet runs `preStop`, stops the machine with the pod's grace period, forces it when that is over, and removes the machine, its root disk and its secret store. The pod stays in the Kubernetes API until the machine is gone. So a StatefulSet's next pod cannot start on a disk that the last one still writes to.
+
+## Networking
+
+Every machine has its own address in virtax's machine network, and that is the pod's IP. Pods reach each other directly. There is no CNI plugin and no kube-proxy.
+
+**Services** are translated in the client's own machine. The controller watches Services and EndpointSlices and builds one table for all of them ([internal/netsvc](../internal/netsvc/netsvc.go)), at most every 250 ms. It sends the whole table, with a version, to every agent. The agent turns it into nftables rules ([agent/nft](../agent/nft/nft.go)):
+
+- A connection to a ClusterIP is rewritten to one of the Service's endpoints, chosen at random, as it leaves the machine. The endpoint sees the client pod's real address.
+- `sessionAffinity: ClientIP` keeps a client on its endpoint for the time that the Service gives.
+- A Service without endpoints refuses connections at once instead of letting them time out.
+- Rules are changed in place, so that an update does not make new connections fail. [A test on a real kernel](testing.md#service-rules-on-a-real-kernel) checks it.
+
+A new pod does not become Ready before it has the table. Endpoints that are ready are used; when there are none, those that still serve while they terminate are.
+
+| Part of a Service | What happens |
+|---|---|
+| ClusterIP, TCP and UDP over IPv4 | Applied |
+| headless Services, `ExternalName` | Work through DNS alone |
+| `sessionAffinity` | Applied |
+| `internalTrafficPolicy: Local` | Not applied; vxlet's log says so |
+| node ports, external IPs, load balancers | Not applied; vxlet's log says so |
+| SCTP, IPv6 | Not supported |
+
+**DNS** is the cluster's own CoreDNS, reached through its ClusterIP. The agent writes `resolv.conf` with the search domains of the pod's namespace.
+
+**NetworkPolicy** is not enforced: nothing in vxlet reads it.
+
+## Scale-out by fork
+
+A Deployment asks for it with the annotation `vxlet.dev/scale: fork` on its pod template. The first replica starts from its image, as always. Later ones start from its memory ([internal/forkscale](../internal/forkscale), [fork.go](../internal/provider/fork.go)).
+
+```mermaid
+sequenceDiagram
+    participant V as vxlet
+    participant X as virtax API
+    participant S as agent of the first replica
+    participant F as agent of a fork
+    Note over V,S: the first replica is Ready
+    V->>S: PrepareFork: guard rule, sync the disk
+    V->>X: Machine.Capture, then Point.Pin
+    Note over V,X: the ready-point is ready
+    V->>X: Disk.Copy of the point's boot disk
+    V->>X: Machine.Create from the point
+    X->>F: runs on with the first replica's memory
+    F->>F: drop the old identity
+    V->>X: Inside.Environment, Inside.Services
+    V->>F: Reidentify
+    F->>F: hostname, machine-id, DNS, old sockets closed, on-fork command
+    V->>F: ApplyServices, Probe
+```
+
+**The ready-point** is a virtax point of the first replica: its memory and its disk at a moment when it was Ready. There is one for each ReplicaSet and pod template. An optional `vxlet.dev/warmup` command runs before the capture. The point is pinned, so workers keep it at hand. Every fork starts from it, never from another fork.
+
+Replicas that are created before there is a point wait for it, up to a limit: twice the measured cold start of the first replica, 2 minutes at the most, and 60 seconds when nothing was measured. After that they start from the image.
+
+**Its inputs are checked.** A fork would keep the variables that the first replica started with. So the point carries a hash of the image's digest, the plain variables, the versions of the ConfigMaps and Secrets that the variables come from, and the agent's version ([inputs.go](../internal/forkscale/inputs.go)). When one of them changes, new pods do not use the old point.
+
+**A fork becomes a pod of its own** before it gets any traffic:
+
+1. Before the capture the agent installs a guard rule: no packet may leave from an address that the machine does not have. A fork wakes with that rule in force. So it cannot send in the name of the first replica, and closing its inherited sockets cannot reset the first replica's connections.
+2. Right after the start the agent gives up the old identity, puts a random machine-id in place, and closes sockets bound to the old address.
+3. vxlet gives the machine its own environment and services, with a new token and a higher generation number, and calls `Reidentify`. The agent writes the hostname, hosts file, machine-id and DNS settings of the new pod, and runs the pod's `vxlet.dev/on-fork` command if there is one.
+4. Until then the pod's status names no machine, so nothing is sent to it. Then it gets the Service table and its probes, like any pod.
+
+A fork that has no identity after 30 seconds is destroyed without running its hooks, and tried again. After two failed forks a pod starts from the image. After three failed forks in a row the point is not used any more.
+
+**Not every pod may be forked** ([forksafe.go](../internal/forkscale/forksafe.go)). vxlet starts these from their image and says why in the event `ForkUnsafe`:
+
+- pods that belong to no ReplicaSet, or whose restart policy is not `Always`;
+- pods with several containers or init containers, which are refused in any case; <!-- main session: update when merged -->
+- pods that use their own name, UID or IP in a variable, command, `subPath` or file;
+- pods with a persistent volume.
+
+**What a fork still shares** with its source:
+
+- What the application itself remembered: a hostname it read at the start, a random seed, an identifier it made up. vxlet cannot see that. `vxlet.dev/on-fork` is the place to repair it.
+- The kernel's `boot_id`.
+- Memory pages that neither has written to since. That is where the saving comes from. It is also a side channel between replicas of the same Deployment, as with any system that shares memory between machines.
+
+**Points are removed** ([sweep.go](../internal/forkscale/sweep.go)) 10 minutes after their ReplicaSet was scaled to nothing, which is what a rollout does to the old one, 5 minutes after the ReplicaSet was deleted, and 30 seconds after a point's inputs are out of date.
+
+### Copies of one pod
+
+`kubectl vxlet fork pod/x` makes a new pod with the memory of a running one ([podfork.go](../internal/provider/podfork.go)). It uses the same steps with a point of its own, which is removed once the copy runs. The plugin leaves out the labels that a Service or a ReplicaSet selects, so the copy gets no traffic. Pods with persistent volumes are refused.
+
+## Moves
+
+`kubectl vxlet move pod/x --to <worker>` sets `vxlet.dev/move-to` on the pod. vxlet calls virtax's `Machine.Move`, which carries the memory and disks to the other worker while the machine runs ([move.go](../internal/provider/move.go)). The pod object, its UID and its IP stay as they are. Both workers belong to the same Kubernetes node, so Kubernetes has nothing to reschedule.
+
+An event tells the end: `Moved`, `MoveFailed`, or `MoveStuck` with what to do. How long the machine stood still, as virtax reports it, goes to the status ConfigMap. Moves that somebody else starts, such as a drain of a worker in virtax, are followed and reported in the same way.
+
+**No pod has been moved between two real workers yet.** The code is tested against a fake virtax only.
+
+## Storage
+
+The CSI driver `vxlet.dev` makes a virtax disk for each PersistentVolumeClaim ([internal/csi](../internal/csi/controller.go), [deploy/csi](../deploy/csi/README.md)):
+
+| Kubernetes | virtax |
+|---|---|
+| a new volume | `Disk.Create` |
+| VolumeSnapshot, volume from a snapshot, clone of a volume | `Disk.Copy`, copy-on-write |
+| a larger claim | `Disk.Grow`; the file system in a running machine grows too |
+
+There is no node part of the driver, which would mount a volume on a host and then into a container. The disk is attached to the machine when the machine is made. So volumes are `ReadWriteOnce` with an ext4 file system. Raw block volumes and mount options are not supported.
+
+When a volume that is in use cannot be copied directly, the driver takes a capture of the machine and copies the disk from that. virtax says that it copies a disk in use directly, so this second way should not be needed, and it is tested against a fake virtax only. A snapshot has what the file system had at one moment. It does not ask the application to write out its own state, so a database recovers from it as after a power cut.
+
+## When something crashes
+
+vxlet keeps no database. What belongs to it in virtax carries labels ([state.go](../internal/state/state.go)): the cluster's name, the pod's UID, the role of the object, and the point it came from. A controller that starts lists those objects and the pods, and goes on from there:
+
+- Every step can be done twice. Before a machine is made, vxlet looks for one with the pod's UID. When there are two, because an answer was lost, one is removed.
+- A fork whose identity was not finished is known by the pod's status, which names no machine yet, and is taken up again.
+- Machines, disks, stores and points of pods that no longer exist are removed at the start and every 5 minutes. For points there is a wait of 2 minutes after the start.
+- `vxlet gc --dry-run` lists what would be removed, and changes nothing.
+
+**Crash points.** The controller can be told to kill itself at 13 named places, each right after or before a call that changes something ([chaos.go](../internal/chaos/chaos.go)). The crash suite does that at every one of them, starts a new controller, and checks that the result is as if nothing had happened. See [testing.md](testing.md#crashes).
+
+While the controller is away, pods run on, restarts included, and Services keep the endpoints they had. New pods wait. Probes are not made.
+
+## What is known to be missing
+
+- Two Kubernetes clusters with the same `--cluster` name on one virtax cluster would remove each other's machines.
+- The agent and the controller have to be the same version.
+- An on-fork command can run twice when the controller is killed at the wrong moment.
+- A Secret that is deleted and made again under the same name does not reach the files of pods that already run.
+- Disks made from images are never cleaned up.
+- Only one controller may run. There is no leader election.
+- vxlet has no metrics endpoint of its own; the times of each pod's start are at `127.0.0.1:9464/debug/timeline`.

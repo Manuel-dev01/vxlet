@@ -250,13 +250,20 @@ func formatMap(m map[string]string) string {
 // resourceField is the value of a resourceFieldRef. A limit the container does not give is what
 // its machine has, where the kubelet says what the node has.
 func (b *builder) resourceField(ref *corev1.ResourceFieldSelector) (string, error) {
-	if ref.ContainerName != "" && ref.ContainerName != b.container.Name {
-		return "", badConfig("container %s not found", ref.ContainerName)
+	container := b.container
+	if ref.ContainerName != "" && ref.ContainerName != container.Name {
+		of := func(c *corev1.Container) bool { return c.Name == ref.ContainerName }
+		all := append(Besides(b.pod), &b.pod.Spec.Containers[0])
+		i := slices.IndexFunc(all, of)
+		if i < 0 {
+			return "", badConfig("container %s not found", ref.ContainerName)
+		}
+		container = all[i]
 	}
 	list, name, _ := strings.Cut(ref.Resource, ".")
-	given := b.container.Resources.Requests
+	given := container.Resources.Requests
 	if list == "limits" {
-		given = b.container.Resources.Limits
+		given = container.Resources.Limits
 	} else if list != "requests" {
 		return "", unsupported("the resource %s is not supported", ref.Resource)
 	}

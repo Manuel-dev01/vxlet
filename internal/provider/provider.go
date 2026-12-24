@@ -28,6 +28,7 @@ import (
 	"github.com/Manuel-dev01/vxlet/internal/forkscale"
 	"github.com/Manuel-dev01/vxlet/internal/inside"
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
+	"github.com/Manuel-dev01/vxlet/internal/metrics"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	clusterapi "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/cluster"
@@ -76,6 +77,8 @@ type Config struct {
 	LogDir string
 	// Events takes what happens to the pods, for kubectl describe. It may be nil.
 	Events record.EventRecorder
+	// Metrics may be nil.
+	Metrics *metrics.Metrics
 
 	Log *slog.Logger
 }
@@ -306,6 +309,9 @@ func (p *Provider) forget(w *worker) {
 	defer p.mu.Unlock()
 	pod := w.pod()
 	delete(p.pods, pod.UID)
+	if len(pod.Spec.Containers) == 0 { // all that was known of it is its name, so it came from discard
+		p.Metrics.Removed(metrics.KindPod)
+	}
 	if p.names[nameOf(pod)] == pod.UID {
 		delete(p.names, nameOf(pod))
 	}
@@ -407,7 +413,7 @@ type Running struct {
 	Forked bool
 }
 
-// Running lists the pods whose containers run.
+// Running lists the pods of which a container runs.
 func (p *Provider) Running() []Running {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -415,7 +421,8 @@ func (p *Provider) Running() []Running {
 	for _, uid := range p.names {
 		w := p.pods[uid]
 		w.mu.Lock()
-		if of := w.latest.Status.ContainerStatuses; w.machine != "" && len(of) > 0 && of[0].State.Running != nil {
+		if w.machine != "" && slices.ContainsFunc(slices.Concat(w.latest.Status.ContainerStatuses, w.latest.Status.InitContainerStatuses),
+			func(of corev1.ContainerStatus) bool { return of.State.Running != nil }) {
 			running = append(running, Running{Pod: w.latest.DeepCopy(), Machine: w.machine, Forked: w.forked})
 		}
 		w.mu.Unlock()

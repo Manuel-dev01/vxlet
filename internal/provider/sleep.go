@@ -13,6 +13,7 @@ import (
 
 	sleeping "github.com/Manuel-dev01/vxlet/internal/idle"
 	"github.com/Manuel-dev01/vxlet/internal/inside"
+	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
 	machinepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/machine"
@@ -128,6 +129,7 @@ func (w *worker) slumbers(ctx context.Context, pod *corev1.Pod, machine *cluster
 // its start is done again.
 func (w *worker) asleep(seen *sight) {
 	w.stopProber()
+	w.restBeside()
 	w.unawait()
 	w.resume, w.slumber.slept = &inside.Resume{Started: true}, true
 	w.poll = firstPoll
@@ -143,6 +145,35 @@ func (w *worker) asleep(seen *sight) {
 	w.mu.Unlock()
 	seen.started, seen.asleep, seen.message = true, true, "the machine is hibernated, and a connection to the pod's Service wakes it"
 	w.tell(*seen)
+}
+
+// restBeside is the same for the containers besides the main one.
+func (w *worker) restBeside() {
+	for _, c := range w.several.companions {
+		if c.prober == nil {
+			continue // a container that has ended, or it rests already
+		}
+		started, _, _ := c.prober.Result()
+		told := c.told
+		c.stop()
+		c.resume, c.told = &inside.Resume{Started: started}, told
+	}
+}
+
+// allReady says whether the whole pod is, and not only its main container.
+func allReady(pod *corev1.Pod, seen *sight) bool {
+	if !seen.ready {
+		return false
+	}
+	for i, container := range mapping.Besides(pod) {
+		if init := i < len(pod.Spec.InitContainers); init && !mapping.IsSidecar(container) {
+			continue
+		}
+		if !seen.beside[container.Name].ready {
+			return false
+		}
+	}
+	return true
 }
 
 // hibernate has the machine hibernated when the pod is to and is not in use. Otherwise it is not done.
@@ -248,10 +279,10 @@ func (w *worker) dozes(pod *corev1.Pod, machine *clusterpb.Placed, seen *sight) 
 	if !s.known { // since the controller started
 		s.since, s.known = sleeping.Asleep(pod), true
 	}
-	state := sleeping.Busy
+	state, ready := sleeping.Busy, allReady(pod, seen)
 	settled := w.kill == nil && w.settledDown(machine)
 	switch {
-	case !seen.ready:
+	case !ready:
 		if s.wish != toWake {
 			s.wish = toStay
 		}
@@ -263,7 +294,7 @@ func (w *worker) dozes(pod *corev1.Pod, machine *clusterpb.Placed, seen *sight) 
 			state = sleeping.Awake
 		}
 	}
-	s.is(state, true, seen.ready)
+	s.is(state, true, ready)
 	if !s.since {
 		return
 	}

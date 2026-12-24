@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -39,6 +40,7 @@ import (
 	"github.com/Manuel-dev01/vxlet/internal/idle"
 	"github.com/Manuel-dev01/vxlet/internal/images"
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
+	"github.com/Manuel-dev01/vxlet/internal/metrics"
 	"github.com/Manuel-dev01/vxlet/internal/netsvc"
 	"github.com/Manuel-dev01/vxlet/internal/node"
 	"github.com/Manuel-dev01/vxlet/internal/provider"
@@ -90,9 +92,12 @@ type Config struct {
 	// ClientCAFile holds the CA of the kubelet API's callers. It is read from the cluster when empty.
 	ClientCAFile string
 
-	// Debug is where the timeline of the pods' starts is served, over plain HTTP to whoever asks: an address of the
-	// loopback interface. It is served nowhere when empty.
+	// Debug is where the timeline of the pods' starts and the metrics are served, over plain HTTP to whoever asks: an
+	// address of the loopback interface. They are served nowhere when empty.
 	Debug string
+	// Metrics counts what the controller does. The calls of Virtax are in it when it is their client's Observe. When
+	// nil, the controller makes one of its own.
+	Metrics *metrics.Metrics
 
 	// CSISocket is where the CSI driver listens for its sidecars. There is none when it is empty: of the nodes of
 	// a cluster only one serves it.
@@ -110,6 +115,9 @@ func Run(ctx context.Context, cfg Config) error {
 	defer stop(nil)
 	ctx = vklog.WithLogger(ctx, logger{cfg.Log.With("part", "virtual-kubelet")})
 	name := node.Name(cfg.Architecture)
+	if cfg.Metrics == nil {
+		cfg.Metrics = metrics.New(cfg.Version)
+	}
 
 	network, err := provider.EnsureNetwork(ctx, cfg.Virtax, cfg.Cluster)
 	if err != nil {
@@ -147,7 +155,7 @@ func Run(ctx context.Context, cfg Config) error {
 	disks := images.New(images.Config{Virtax: cfg.Virtax, Cluster: cfg.Cluster, Log: cfg.Log})
 	forks := forkscale.New(ctx, forkscale.Config{
 		Virtax: cfg.Virtax, Cluster: cfg.Cluster, Node: name, Pods: pods.Lister(), ReplicaSets: all.Apps().V1().ReplicaSets().Lister(),
-		Events: events, Changed: func(rs types.UID) { p.ForksChanged(rs) }, Log: cfg.Log.With("part", "ready-points"),
+		Events: events, Changed: func(rs types.UID) { p.ForksChanged(rs) }, Metrics: cfg.Metrics, Log: cfg.Log.With("part", "ready-points"),
 	})
 	p = provider.New(ctx, provider.Config{
 		Virtax: cfg.Virtax, Kube: cfg.Kube,
@@ -158,12 +166,13 @@ func Run(ctx context.Context, cfg Config) error {
 		Pods: pods.Lister(), ConfigMaps: core.ConfigMaps().Lister(), Secrets: core.Secrets().Lister(), Services: core.Services().Lister(),
 		Claims: core.PersistentVolumeClaims().Lister(), Volumes: core.PersistentVolumes().Lister(),
 		Image: image(disks, core.Secrets().Lister(), cfg.Architecture, cfg.Log),
-		Table: services.Table, Forks: forks, AgentVersion: cfg.Version, LogDir: filepath.Join(cfg.Dir, "logs", name), Events: events, Log: cfg.Log,
+		Table: services.Table, Forks: forks, AgentVersion: cfg.Version, LogDir: filepath.Join(cfg.Dir, "logs", name), Events: events, Metrics: cfg.Metrics, Log: cfg.Log,
 	})
 	sleeper, err := scaleToZero(ctx, cfg, p, forks, network, services, mine, all, events)
 	if err != nil {
 		return err
 	}
+	cfg.Metrics.Watch(pods.Lister(), services.Table)
 	if err := follow(ctx, core.Secrets().Informer(), core.ConfigMaps().Informer(), p, cfg.Log); err != nil {
 		return err
 	}
@@ -266,6 +275,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /debug/timeline", p.ServeStarts)
+	mux.Handle("GET /metrics", cfg.Metrics.Handler())
 	timeline := &http.Server{Handler: mux, ReadHeaderTimeout: headerTime}
 	if debug != nil {
 		start("the timeline", func(context.Context) error { return timeline.Serve(debug) })
@@ -380,12 +390,22 @@ func kubelet(p *provider.Provider, usage *stats.Source, pods corev1listers.PodLi
 func running(p *provider.Provider) []stats.Pod {
 	var pods []stats.Pod
 	for _, one := range p.Running() {
-		container := one.Pod.Status.ContainerStatuses[0]
-		pods = append(pods, stats.Pod{
-			Namespace: one.Pod.Namespace, Name: one.Pod.Name, UID: string(one.Pod.UID), Container: container.Name,
-			Machine: one.Machine, StartedAt: container.State.Running.StartedAt.Time, Forked: one.Forked,
-			Asleep: idle.Asleep(one.Pod), UsedBefore: idle.UsedBefore(one.Pod),
-		})
+		status := one.Pod.Status
+		pod := stats.Pod{Namespace: one.Pod.Namespace, Name: one.Pod.Name, UID: string(one.Pod.UID), Machine: one.Machine, Forked: one.Forked,
+			Asleep: idle.Asleep(one.Pod), UsedBefore: idle.UsedBefore(one.Pod)}
+		if status.StartTime != nil {
+			pod.StartedAt = status.StartTime.Time
+		}
+		for i, container := range slices.Concat(status.ContainerStatuses, status.InitContainerStatuses) {
+			switch running := container.State.Running; {
+			case running == nil:
+			case i == 0: // the main one
+				pod.Container, pod.StartedAt = container.Name, running.StartedAt.Time
+			default:
+				pod.Others = append(pod.Others, stats.Container{Name: container.Name, StartedAt: running.StartedAt.Time})
+			}
+		}
+		pods = append(pods, pod)
 	}
 	return pods
 }
