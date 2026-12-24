@@ -148,6 +148,7 @@ func (r *rig) restart() {
 	r.t.Helper()
 	if r.stopNow != nil {
 		r.stopNow()
+		r.workers.Wait() // two controllers never run at once
 	}
 	ctx, stop := context.WithCancel(r.t.Context())
 	r.stopNow = stop

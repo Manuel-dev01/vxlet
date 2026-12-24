@@ -201,7 +201,7 @@ func (s insideServer) Logs(r *insidepb.LogsRequest, stream insidepb.Inside_LogsS
 		s.mu.Unlock()
 		return err
 	}
-	next, life := 0, m.life
+	next, life := 0, m.life // a stopped machine gives no log, as a real cluster showed
 	if r.Tail != nil {
 		next = max(0, len(m.lines)-int(r.GetTail()))
 	}

@@ -407,9 +407,7 @@ func TestKubeletCalls(t *testing.T) {
 	if err := r.RunInContainer(t.Context(), "default", "web", "main", []string{"ls"}, attach); !errdefs.IsInvalidInput(err) {
 		t.Errorf("exec in a container that does not run: %v", err)
 	}
-	if logs, err := r.GetContainerLogs(t.Context(), "default", "web", "main", api.ContainerLogOpts{}); err != nil {
-		t.Errorf("the logs of a container that has ended: %v", err)
-	} else {
-		_ = logs.Close()
+	if _, err := r.GetContainerLogs(t.Context(), "default", "web", "main", api.ContainerLogOpts{}); !errdefs.IsNotFound(err) {
+		t.Errorf("the logs of a container that waits to be started again: %v", err)
 	}
 }

@@ -92,6 +92,8 @@ type Provider struct {
 	crashFirst, crashMost time.Duration
 	formTime, arriveTime  time.Duration // the constants, and shorter in tests
 
+	workers sync.WaitGroup // those that run
+
 	mu       sync.Mutex
 	pods     map[types.UID]*worker
 	names    map[types.NamespacedName]types.UID // the newest pod of each name
@@ -253,7 +255,7 @@ func (p *Provider) takeLocked(pod *corev1.Pod, remove bool) {
 		w.remove(pod.DeletionGracePeriodSeconds)
 	}
 	if start { // now that it cannot take a pod that is to go for a new one
-		go w.run(p.ctx)
+		p.workers.Go(func() { w.run(p.ctx) })
 	}
 	// The pod of this name before it is gone from Kubernetes, and its machine may not be yet. Nobody will ask
 	// for that again, since virtual-kubelet knows pods by name.
@@ -501,7 +503,7 @@ func (p *Provider) discard(uid types.UID, of types.NamespacedName) {
 	now := int64(0)
 	w.remove(&now)
 	p.pods[uid] = w
-	go w.run(p.ctx)
+	p.workers.Go(func() { w.run(p.ctx) })
 }
 
 // labels marks what belongs to one pod.
