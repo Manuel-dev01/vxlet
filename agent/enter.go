@@ -24,6 +24,9 @@ import (
 // enter runs a command in a container: see agentv1.CommandEnter. In the main one, and when the agent has started it, the
 // command takes the place of this process, and it returns only when that cannot be. Otherwise it asks the agent.
 func enter(args []string) int {
+	if len(args) == 1 && args[0] == optionPorter { // door.go
+		return porter()
+	}
 	name, dir := "", ""
 	here := len(args) > 0 && args[0] == optionHere // door.go
 	if here {
@@ -73,7 +76,7 @@ func enter(args []string) int {
 		if err := guest.JoinMounts(command); err != nil {
 			return fmt.Errorf("the container's mounts: %w", err)
 		}
-		return become(person{config: config, root: agentv1.ContainerRoot(name), given: givenByExec()}, args, dir)
+		return become(person{config: config, root: agentv1.ContainerRoot(name), given: givenByExec(), withShim: true}, args, dir)
 	}()
 	if err == nil {
 		return code
@@ -120,7 +123,7 @@ type person struct {
 	config agentv1.ConfigContainer
 	root   string   // the container's root directory, or nothing for the main one, which has the machine's
 	given  []string // variables besides its own, which come before these
-	// withShim has the kernel end it with its shim.
+	// withShim has the kernel end it with its shim, or its porter.
 	withShim bool
 }
 

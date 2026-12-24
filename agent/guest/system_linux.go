@@ -178,6 +178,22 @@ func (Linux) MountEmpty(path, backing string, size int64) error {
 	return unix.Mount("tmpfs", path, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, options)
 }
 
+// SubPath gives the path without a link in it. Nothing of the pod runs yet that could put one there afterwards.
+func (Linux) SubPath(dir, part string) (string, error) {
+	volume, err := openTree(dir)
+	if err != nil {
+		return "", err
+	}
+	defer volume.close()
+	fd, err := volume.reach(part, true, 0o777)
+	if err != nil {
+		return "", err
+	}
+	defer unix.Close(fd)
+	name, err := volume.name(fd)
+	return filepath.Join(dir, name), err
+}
+
 // Bind mounts from over path. The pod's processes are in another mount namespace than the agent: they are given a mount
 // when it is put in place, and nothing of what is changed about it later. So it is only to be read before that.
 func (Linux) Bind(from, path string, readOnly bool) error {

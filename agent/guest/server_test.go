@@ -87,6 +87,13 @@ func (f *fake) MountEmpty(path, backing string, _ int64) error {
 	f.mounted[filepath.ToSlash(path)] = filepath.ToSlash(backing)
 	return nil
 }
+func (f *fake) SubPath(dir, part string) (string, error) {
+	at := filepath.Join(dir, part)
+	if _, err := os.Stat(at); err == nil {
+		return at, nil
+	}
+	return at, os.MkdirAll(at, 0o777)
+}
 func (f *fake) Bind(from, path string, readOnly bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

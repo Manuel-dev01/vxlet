@@ -547,10 +547,11 @@ func (s *Server) goes(name string) (Run, bool) {
 	return runs.going()
 }
 
-// stopRun ends a container's run, and says whether it had to be killed. An empty name is the main one.
-func (s *Server) stopRun(name, signal string, deadline func() time.Time) (killed bool) {
+// stopRun ends a container's run, and says whether it had to be killed. An empty name is the main one. When only is not
+// 0 the run is ended only if it began then.
+func (s *Server) stopRun(name, signal string, only int64, deadline func() time.Time) (killed bool) {
 	run, goes := s.goes(name)
-	if !goes {
+	if !goes || only != 0 && run.Started != only {
 		return false
 	}
 	if err := s.system.SignalContainer(name, signal); err != nil {
@@ -582,7 +583,7 @@ func (s *Server) stopRun(name, signal string, deadline func() time.Time) (killed
 func (s *Server) finish(one *container, deadline func() time.Time, killed func(string)) {
 	for {
 		config, _ := s.crew.look(one)
-		if s.stopRun(config.Name, config.StopSignal, deadline) {
+		if s.stopRun(config.Name, config.StopSignal, 0, deadline) {
 			killed(config.Name)
 		}
 		s.crew.mu.Lock()
@@ -618,7 +619,7 @@ func (s *Server) finishMain(deadline func() time.Time, killed func(string)) {
 		if runs := s.runs(); runs.Held {
 			return
 		} else if _, goes := runs.going(); goes {
-			if s.stopRun("", signal, deadline) {
+			if s.stopRun("", signal, 0, deadline) {
 				killed(name)
 			}
 			if time.Now().After(deadline().Add(killTime)) {
@@ -638,8 +639,11 @@ func (s *Server) finishMain(deadline func() time.Time, killed func(string)) {
 func (s *Server) main() (name, signal string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.config == nil || s.config.Main == nil {
+	if s.config == nil {
 		return "", ""
+	}
+	if s.config.Main == nil {
+		return "", s.config.StopSignal
 	}
 	return s.config.Main.Name, s.config.Main.StopSignal
 }
@@ -736,7 +740,7 @@ func (s *Server) Kill(ctx context.Context, request *agentv1.KillRequest) (*agent
 	done := make(chan struct{})
 	s.crew.work.Go(func() { // also when the caller goes away
 		defer close(done)
-		s.stopRun(name, signal, func() time.Time { return deadline })
+		s.stopRun(name, signal, request.GetStartedUnixMs(), func() time.Time { return deadline })
 	})
 	select {
 	case <-done:

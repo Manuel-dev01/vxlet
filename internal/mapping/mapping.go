@@ -413,6 +413,9 @@ func (b *builder) agentConfig(volumes *mounts) {
 		config.FSGroup = s.FSGroup
 		config.FSGroupOnRootMismatch = s.FSGroupChangePolicy != nil && *s.FSGroupChangePolicy == corev1.FSGroupChangeOnRootMismatch
 	}
+	if len(config.Containers) > 0 && config.Main == nil {
+		config.StopSignal = b.stopSignal()
+	}
 	switch {
 	case len(config.Containers) > 0 || config.Main != nil || config.FSGroup != nil:
 		config.Version = agentv1.ConfigVersionContainers

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -88,7 +89,10 @@ func shim(args []string) int {
 	// The kernel ends the child with the thread that started it (Pdeathsig), so that thread has to stay.
 	runtime.LockOSThread()
 	if messages != "" {
-		_ = os.Truncate(messages, 0) // that of the run before
+		if file, err := openWord(messages, unix.O_WRONLY); err == nil { // that of the run before
+			_ = file.Truncate(0)
+			file.Close()
+		}
 	}
 	runs.Held = false
 	runs.Begin(time.Now())
@@ -182,17 +186,70 @@ func putAddress(args []string) error {
 	return err
 }
 
+// openWord opens a command's file for its last word. The shim is root and the command need not be, so this follows no
+// link that somebody else made, and opens nothing that has another name too.
+func openWord(name string, flags uint64) (*os.File, error) {
+	dir, err := ownLinks(filepath.Dir(name))
+	if err != nil {
+		return nil, err
+	}
+	fd, err := unix.Openat2(unix.AT_FDCWD, filepath.Join(dir, filepath.Base(name)), &unix.OpenHow{
+		Flags: flags | unix.O_CLOEXEC | unix.O_NONBLOCK, Resolve: unix.RESOLVE_NO_SYMLINKS,
+	})
+	if err != nil {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: err}
+	}
+	file := os.NewFile(uintptr(fd), name)
+	var what unix.Stat_t
+	if err := unix.Fstat(fd, &what); err != nil || what.Mode&unix.S_IFMT != unix.S_IFREG || what.Nlink != 1 {
+		file.Close()
+		return nil, errors.Join(err, fmt.Errorf("%s is not a file of its own", name))
+	}
+	return file, nil
+}
+
+// ownLinks gives a directory's path without links. Only those of root and of this process's user are followed, such as
+// an image's /var/run.
+func ownLinks(dir string) (string, error) {
+	at, rest := "/", strings.Split(dir, "/")
+	for links := 0; len(rest) > 0; {
+		part := rest[0]
+		rest = rest[1:]
+		next := filepath.Join(at, part)
+		var what unix.Stat_t
+		if err := unix.Lstat(next, &what); err != nil {
+			return "", &fs.PathError{Op: "lstat", Path: next, Err: err}
+		}
+		if what.Mode&unix.S_IFMT != unix.S_IFLNK {
+			at = next
+			continue
+		}
+		if links++; links > 40 || what.Uid != 0 && int(what.Uid) != os.Geteuid() {
+			return "", &fs.PathError{Op: "follow", Path: next, Err: unix.ELOOP}
+		}
+		to, err := os.Readlink(next)
+		if err != nil {
+			return "", err
+		}
+		if filepath.IsAbs(to) {
+			at = "/"
+		}
+		rest = append(strings.Split(to, "/"), rest...)
+	}
+	return at, nil
+}
+
 // lastWord is what the command left in its file, or its end when that is long, as in the kubelet.
 func lastWord(path string) string {
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return ""
-	}
-	file, err := os.Open(path)
+	file, err := openWord(path, unix.O_RDONLY)
 	if err != nil {
 		return ""
 	}
 	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return ""
+	}
 	text, _ := io.ReadAll(io.NewSectionReader(file, max(0, info.Size()-maxMessage), maxMessage))
 	return strings.ToValidUTF8(string(text), "?")
 }

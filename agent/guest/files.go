@@ -222,13 +222,18 @@ func (s *Server) bind(bind agentv1.ConfigBind) error {
 	if bind.Disk && !s.system.Mounted(s.path(bind.From)) {
 		return errors.New("its disk is not mounted")
 	}
-	from := s.path(bind.From + "/" + bind.SubPath)
-	what, err := os.Stat(from)
-	if errors.Is(err, fs.ErrNotExist) {
-		if err = errors.Join(os.MkdirAll(from, 0o777), os.Chmod(from, 0o777)); err == nil {
-			what, err = os.Stat(from)
+	from := s.path(bind.From)
+	if _, err := os.Stat(from); errors.Is(err, fs.ErrNotExist) {
+		if err := errors.Join(os.MkdirAll(from, 0o777), os.Chmod(from, 0o777)); err != nil {
+			return err
 		}
 	}
+	if bind.SubPath != "" {
+		if from, err = s.system.SubPath(from, bind.SubPath); err != nil {
+			return err
+		}
+	}
+	what, err := os.Stat(from)
 	if err != nil {
 		return err
 	}
