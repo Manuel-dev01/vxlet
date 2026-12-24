@@ -77,6 +77,9 @@ type ProberConfig struct {
 	// OnFailed is called when the liveness or the startup probe has failed failureThreshold times in a
 	// row: the container is to be restarted. Neither is probed again until Restarted.
 	OnFailed func(Failed)
+	// OnSilent is called each time that a probe could not be asked failureThreshold times in a row. That says
+	// nothing about the container, but it is time to see whether the machine still has its agent.
+	OnSilent func()
 }
 
 // Resume is the last known result of a container.
@@ -364,6 +367,7 @@ func (p *Prober) work(ctx context.Context, l *life, kind ProbeKind, probe *corev
 	}
 	var last bool
 	var run int32 // how many outcomes in a row were as the last
+	var voids int32
 	for {
 		passed := isClosed(l.open)
 		if kind == Startup && passed {
@@ -376,8 +380,10 @@ func (p *Prober) work(ctx context.Context, l *life, kind ProbeKind, probe *corev
 				return
 			}
 			if found.void {
-				p.erred(l, kind, found)
+				voids++
+				p.erred(l, kind, found, voids%probe.FailureThreshold == 0)
 			} else {
+				voids = 0
 				if found.ok != last {
 					last, run = found.ok, 0
 				}
@@ -448,8 +454,8 @@ func (p *Prober) found(l *life, kind ProbeKind, probe *corev1.Probe, found outco
 	return false
 }
 
-// erred tells of a probe that did not happen. It changes no result.
-func (p *Prober) erred(l *life, kind ProbeKind, found outcome) {
+// erred tells of a probe that did not happen. It changes no result. silent says that this is so for a while.
+func (p *Prober) erred(l *life, kind ProbeKind, found outcome, silent bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.life != l {
@@ -461,6 +467,9 @@ func (p *Prober) erred(l *life, kind ProbeKind, found outcome) {
 	}
 	if p.config.OnUnhealthy != nil {
 		p.tell(event{call: func() { p.config.OnUnhealthy(kind, message) }})
+	}
+	if silent && p.config.OnSilent != nil {
+		p.tell(event{only: l, call: p.config.OnSilent})
 	}
 }
 

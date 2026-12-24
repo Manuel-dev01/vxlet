@@ -138,6 +138,7 @@ func (w *worker) startProber(pod *corev1.Pod, machine *clusterpb.Placed) {
 		Client: w.p.Virtax, Machine: machine.GetId(), Container: &pod.Spec.Containers[0], Exec: execOptions(machine),
 		Forked: w.comesWarm(pod, machine), Resume: w.resume, StartedAt: w.anew,
 		OnChange: func(bool, bool, string) { w.wake() },
+		OnSilent: w.wake,
 		OnUnhealthy: func(_ inside.ProbeKind, message string) {
 			w.event(corev1.EventTypeWarning, eventUnhealthy, "%s", message)
 		},

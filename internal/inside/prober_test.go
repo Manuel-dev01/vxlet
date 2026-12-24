@@ -54,6 +54,7 @@ func newTrial(config ProberConfig, found map[ProbeKind]string) *trial {
 		}
 		r.note("%s failed, grace %s", f.Probe, grace)
 	}
+	config.OnSilent = func() { r.note("silent") }
 	r.Prober = NewProber(config)
 	r.ask = func(ctx context.Context, probe *corev1.Probe) outcome {
 		kind := ProbeKind(probe.Exec.Command[0])
@@ -165,6 +166,7 @@ func TestProberTiming(t *testing.T) {
 				"0s Readiness", "0s Liveness", "10ms started=true ready=true",
 				"10s Readiness", "10s Liveness", "20s Readiness", "20s Liveness", "30s Readiness", "30s Liveness",
 				"40s Readiness", "40s Liveness", "50s Readiness", "50s Liveness", "1m0s Readiness", "1m0s Liveness",
+				"30.01s silent", "40.01s silent", // the third in a row of each
 				"1m0.01s Liveness failed, grace none",
 			},
 		},

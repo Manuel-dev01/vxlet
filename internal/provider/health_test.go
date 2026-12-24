@@ -118,6 +118,25 @@ func TestReadinessProbe(t *testing.T) {
 	}
 }
 
+// A machine whose agent was taken away is looked at when its probes get no answer, and not only a minute later.
+func TestReadinessWithoutTheAgent(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	pod := podOf("web", func(p *corev1.Pod) {
+		p.Spec.Containers[0].ReadinessProbe = &corev1.Probe{PeriodSeconds: 1, FailureThreshold: 2, ProbeHandler: corev1.ProbeHandler{
+			TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(8080)}}}
+	})
+	r.create(pod)
+	r.ready(pod)
+	if _, err := r.api.Inside.Services(t.Context(), &insidepb.ServicesRequest{Machine: r.machineOf(pod).GetId()}); err != nil {
+		t.Fatal(err)
+	}
+	r.until("it is not ready", func() bool { return !is(r.status(pod), corev1.PodReady) })
+	if got := r.container(pod); got.RestartCount != 0 || got.State.Running == nil {
+		t.Errorf("the container was disturbed: %+v", got)
+	}
+}
+
 func TestLivenessProbe(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

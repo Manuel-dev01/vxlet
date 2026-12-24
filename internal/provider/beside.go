@@ -366,6 +366,7 @@ func (c *companion) probe(w *worker, machine *clusterpb.Placed, since time.Time)
 		Resume: c.resume, StartedAt: since,
 		Probes:   &w.probes, // sleep.go
 		OnChange: func(bool, bool, string) { w.wake() },
+		OnSilent: w.wake,
 		OnUnhealthy: func(_ inside.ProbeKind, message string) {
 			w.eventOf(c.path, corev1.EventTypeWarning, eventUnhealthy, "%s", message)
 		},
