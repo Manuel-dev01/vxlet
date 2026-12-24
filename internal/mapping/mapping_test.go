@@ -655,7 +655,7 @@ func TestUser(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			pod := &corev1.Pod{Spec: corev1.PodSpec{SecurityContext: c.pod, Containers: []corev1.Container{{SecurityContext: c.container}}}}
-			got, err := User(pod, &modelpb.ImageSays{User: &c.image})
+			got, err := User(pod, &pod.Spec.Containers[0], &modelpb.ImageSays{User: &c.image})
 			if c.refused != "" {
 				wantError(t, err, ReasonConfig, c.refused, false)
 			} else if err != nil || got != c.want {
@@ -667,13 +667,11 @@ func TestUser(t *testing.T) {
 
 func TestSupported(t *testing.T) {
 	for name, change := range map[string]func(p *corev1.Pod, c *corev1.Container){
-		"two containers":  func(p *corev1.Pod, _ *corev1.Container) { p.Spec.Containers = make([]corev1.Container, 2) },
-		"init containers": func(p *corev1.Pod, _ *corev1.Container) { p.Spec.InitContainers = make([]corev1.Container, 1) },
-		"host network":    func(p *corev1.Pod, _ *corev1.Container) { p.Spec.HostNetwork = true },
-		"host pid":        func(p *corev1.Pod, _ *corev1.Container) { p.Spec.HostPID = true },
-		"windows":         func(p *corev1.Pod, _ *corev1.Container) { p.Spec.OS = &corev1.PodOS{Name: corev1.Windows} },
-		"host port":       func(_ *corev1.Pod, c *corev1.Container) { c.Ports = []corev1.ContainerPort{{HostPort: 80}} },
-		"raw block":       func(_ *corev1.Pod, c *corev1.Container) { c.VolumeDevices = make([]corev1.VolumeDevice, 1) },
+		"host network": func(p *corev1.Pod, _ *corev1.Container) { p.Spec.HostNetwork = true },
+		"host pid":     func(p *corev1.Pod, _ *corev1.Container) { p.Spec.HostPID = true },
+		"windows":      func(p *corev1.Pod, _ *corev1.Container) { p.Spec.OS = &corev1.PodOS{Name: corev1.Windows} },
+		"host port":    func(_ *corev1.Pod, c *corev1.Container) { c.Ports = []corev1.ContainerPort{{HostPort: 80}} },
+		"raw block":    func(_ *corev1.Pod, c *corev1.Container) { c.VolumeDevices = make([]corev1.VolumeDevice, 1) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := New(input(change))

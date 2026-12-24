@@ -103,6 +103,8 @@ type Input struct {
 	Image *modelpb.ImageSays
 	// RootDisk is the id of the pod's own boot disk.
 	RootDisk string
+	// Beside has the image and the disk of each container besides the main one, by its name.
+	Beside map[string]Beside
 	// ClaimDisks are the ids of the disks of the pod's PersistentVolumeClaims, by claim name.
 	ClaimDisks map[string]string
 	// PodIP is set only when the address was chosen before the machine is made, which a pod that
@@ -116,6 +118,13 @@ type Input struct {
 	InputsHash string
 	// Largest is the largest worker.
 	Largest Worker
+}
+
+// Beside is what a container besides the main one starts from.
+type Beside struct {
+	Image *modelpb.ImageSays
+	// Disk is the id of a disk of its own, made from its image.
+	Disk string
 }
 
 // Store is a secret store a plan needs. The caller makes it, or brings it up to date.
@@ -157,6 +166,7 @@ type builder struct {
 	in        Input
 	pod       *corev1.Pod
 	container *corev1.Container
+	image     *modelpb.ImageSays // the container's
 	size      *modelpb.Size
 	vars      map[string]variable
 	stores    map[string]*Store
@@ -172,6 +182,7 @@ func New(in Input) (*Plan, error) {
 		in:        in,
 		pod:       in.Pod,
 		container: &in.Pod.Spec.Containers[0],
+		image:     in.Image,
 		size:      Resources(in.Pod, in.Largest),
 		stores:    map[string]*Store{},
 		plan:      &Plan{PodStore: state.StoreName(string(in.Pod.UID))},
@@ -186,12 +197,21 @@ func New(in Input) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	volumes, err := b.volumes()
+	beside, err := b.beside()
 	if err != nil {
 		return nil, err
 	}
+	volumes, err := b.volumes(beside)
+	if err != nil {
+		return nil, err
+	}
+	for _, one := range beside {
+		volumes.files = append(volumes.files, one.files...)
+		volumes.devices = append(volumes.devices, one.device)
+		b.plan.Agent.Containers = append(b.plan.Agent.Containers, one.config)
+	}
 
-	b.plan.Agent = b.agentConfig(volumes)
+	b.agentConfig(volumes)
 	config, err := json.Marshal(b.plan.Agent)
 	if err != nil {
 		return nil, fmt.Errorf("the agent's config: %w", err)
@@ -280,10 +300,8 @@ func (p *Plan) Environment(storeIDs map[string]string) (*modelpb.Environment, er
 func Supported(pod *corev1.Pod) error {
 	spec := &pod.Spec
 	switch {
-	case len(spec.Containers) != 1:
-		return unsupported("the pod has %d containers, and vxlet runs one per pod", len(spec.Containers))
-	case len(spec.InitContainers) > 0:
-		return unsupported("init containers are not supported")
+	case len(spec.Containers) == 0:
+		return unsupported("the pod has no containers")
 	case spec.HostNetwork:
 		return unsupported("hostNetwork is not supported: a pod is a machine of its own")
 	case spec.HostPID, spec.HostIPC:
@@ -291,13 +309,17 @@ func Supported(pod *corev1.Pod) error {
 	case spec.OS != nil && spec.OS.Name != corev1.Linux:
 		return unsupported("the pod's operating system %q is not linux", spec.OS.Name)
 	}
-	container := &spec.Containers[0]
-	if len(container.VolumeDevices) > 0 {
-		return unsupported("raw block volumes (volumeDevices) are not supported")
-	}
-	for _, port := range container.Ports {
-		if port.HostPort != 0 {
-			return unsupported("hostPort %d is not supported", port.HostPort)
+	for _, container := range slices.Concat(spec.InitContainers, spec.Containers) {
+		if len(container.VolumeDevices) > 0 {
+			return unsupported("raw block volumes (volumeDevices) are not supported")
+		}
+		if len(container.RestartPolicyRules) > 0 {
+			return unsupported("the restartPolicyRules of the container %s are not supported", container.Name)
+		}
+		for _, port := range container.Ports {
+			if port.HostPort != 0 {
+				return unsupported("hostPort %d is not supported", port.HostPort)
+			}
 		}
 	}
 	return nil
@@ -313,27 +335,13 @@ func (b *builder) warnings() {
 			fmt.Sprintf("The memory limit %s is more than any worker has, so the machine gets %d MiB", limit, b.size.GetMemory()/mib)})
 	}
 	if s := b.pod.Spec.SecurityContext; s != nil {
-		if s.FSGroup != nil {
-			warn("securityContext.fsGroup is not applied")
-		}
-		if len(s.SupplementalGroups) > 0 {
-			warn("securityContext.supplementalGroups is not applied")
-		}
 		if len(s.Sysctls) > 0 {
 			warn("securityContext.sysctls is not applied")
 		}
 	}
-	if s := b.container.SecurityContext; s != nil {
-		if s.ReadOnlyRootFilesystem != nil && *s.ReadOnlyRootFilesystem {
-			warn("securityContext.readOnlyRootFilesystem is not applied: the root file system can be written")
-		}
-		if s.Capabilities != nil && len(s.Capabilities.Drop) > 0 {
-			warn("securityContext.capabilities.drop is not applied")
-		}
-	}
 }
 
-func (b *builder) agentConfig(volumes *mounts) agentv1.Config {
+func (b *builder) agentConfig(volumes *mounts) {
 	hostname := b.pod.Spec.Hostname
 	if hostname == "" {
 		hostname = b.pod.Name
@@ -341,6 +349,7 @@ func (b *builder) agentConfig(volumes *mounts) agentv1.Config {
 	// The kernel takes at most 63 characters of a hostname that DNS takes too; the kubelet cuts a
 	// longer pod name the same way.
 	hostname = cutHostname(hostname)
+	was := b.plan.Agent
 	config := agentv1.Config{
 		Version: agentv1.ConfigVersion,
 		Token:   b.in.AgentToken,
@@ -356,17 +365,27 @@ func (b *builder) agentConfig(volumes *mounts) agentv1.Config {
 		Binds:     volumes.binds,
 		OnFork:    b.pod.Annotations[AnnotationOnFork],
 
+		Containers: was.Containers,
+		Main:       was.Main,
+
 		TerminationLog: b.container.TerminationMessagePath,
 		Workdir:        b.workdir(),
 		Generation:     1,
 	}
-	if len(config.Binds) > 0 {
+	if s := b.pod.Spec.SecurityContext; s != nil && s.FSGroup != nil {
+		config.FSGroup = s.FSGroup
+		config.FSGroupOnRootMismatch = s.FSGroupChangePolicy != nil && *s.FSGroupChangePolicy == corev1.FSGroupChangeOnRootMismatch
+	}
+	switch {
+	case len(config.Containers) > 0 || config.Main != nil || config.FSGroup != nil:
+		config.Version = agentv1.ConfigVersionContainers
+	case len(config.Binds) > 0:
 		config.Version = agentv1.ConfigVersionBinds
 	}
 	for _, alias := range b.pod.Spec.HostAliases {
 		config.HostAliases = append(config.HostAliases, agentv1.ConfigHostAlias{IP: alias.IP, Hostnames: alias.Hostnames})
 	}
-	return config
+	b.plan.Agent = config
 }
 
 // AnnotationOnFork is the command the agent runs in a fork once it has its new identity.

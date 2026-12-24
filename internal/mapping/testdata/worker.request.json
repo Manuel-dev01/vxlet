@@ -80,7 +80,8 @@
                 "secret": {
                   "name": "app.yaml",
                   "store": "sto_of_sec-c0c0c0c0c0c0"
-                }
+                },
+                "user": "0:2000"
               },
               {
                 "mode": 420,
@@ -88,7 +89,8 @@
                 "secret": {
                   "name": "file.info.labels",
                   "store": "sto_of_sec-aaaaaaaaaaaa"
-                }
+                },
+                "user": "0:2000"
               }
             ]
           },
@@ -97,6 +99,7 @@
               "exec",
               "--cwd=/srv",
               "--hold=succeeded",
+              "--managed",
               "--",
               "/bin/worker",
               "--db=pg://app:hunter2@db",
@@ -105,13 +108,13 @@
             "command": [
               "/virtax/services/vxlet-agent/agent"
             ],
-            "user": "1000",
+            "user": "0:0",
             "whenItEnds": "WHEN_IT_ENDS_RESTART_ON_FAILURE",
             "workdir": "/"
           },
           "services": [
             {
-              "config": "{\"v\":1,\"token\":\"dG9rZW4=\",\"pod\":{\"namespace\":\"shop\",\"name\":\"worker-0\",\"uid\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"hostname\":\"worker\",\"subdomain\":\"workers\"},\"cluster\":{\"domain\":\"cluster.local\",\"dns\":\"10.43.0.10\",\"serviceCIDR\":\"10.43.0.0/16\"},\"dns\":{\"nameservers\":[\"10.43.0.10\"],\"search\":[\"shop.svc.cluster.local\",\"svc.cluster.local\",\"cluster.local\"],\"options\":[\"ndots:2\"]},\"hostAliases\":[{\"ip\":\"10.0.0.1\",\"hostnames\":[\"legacy\"]}],\"emptyDirs\":[{\"path\":\"/dev/shm\",\"memory\":true,\"sizeBytes\":67108864}],\"workdir\":\"/srv\",\"onFork\":\"kill -HUP 1\",\"generation\":1}",
+              "config": "{\"v\":3,\"token\":\"dG9rZW4=\",\"pod\":{\"namespace\":\"shop\",\"name\":\"worker-0\",\"uid\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"hostname\":\"worker\",\"subdomain\":\"workers\"},\"cluster\":{\"domain\":\"cluster.local\",\"dns\":\"10.43.0.10\",\"serviceCIDR\":\"10.43.0.0/16\"},\"dns\":{\"nameservers\":[\"10.43.0.10\"],\"search\":[\"shop.svc.cluster.local\",\"svc.cluster.local\",\"cluster.local\"],\"options\":[\"ndots:2\"]},\"hostAliases\":[{\"ip\":\"10.0.0.1\",\"hostnames\":[\"legacy\"]}],\"emptyDirs\":[{\"path\":\"/dev/shm\",\"memory\":true,\"sizeBytes\":67108864}],\"fsGroup\":2000,\"workdir\":\"/srv\",\"onFork\":\"kill -HUP 1\",\"main\":{\"name\":\"worker\",\"workdir\":\"/srv\",\"user\":\"1000\",\"groups\":[2000]},\"generation\":1}",
               "service": "vxlet-agent"
             }
           ]
@@ -144,7 +147,6 @@
   },
   "tokens": null,
   "warnings": [
-    "securityContext.fsGroup is not applied",
     "the command names the secret variable DB_URL, so its value is part of the machine's command, which virtax shows"
   ]
 }

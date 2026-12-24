@@ -19,7 +19,7 @@ func Env(in Input) (*EnvSources, error) {
 		return nil, err
 	}
 	b := &builder{
-		in: in, pod: in.Pod, container: &in.Pod.Spec.Containers[0], size: Resources(in.Pod, in.Largest),
+		in: in, pod: in.Pod, container: &in.Pod.Spec.Containers[0], image: in.Image, size: Resources(in.Pod, in.Largest),
 		stores: map[string]*Store{}, plan: &Plan{},
 	}
 	if _, err := b.environment(); err != nil {

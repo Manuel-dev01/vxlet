@@ -227,5 +227,5 @@ func TestEnvSources(t *testing.T) {
 	wantError(t, err, ReasonConfig, `secret "db" not found`, true)
 	in = input(func(pod *corev1.Pod, _ *corev1.Container) { pod.Spec.Containers = nil })
 	_, err = Env(in)
-	wantError(t, err, ReasonUnsupported, "0 containers", false)
+	wantError(t, err, ReasonUnsupported, "no containers", false)
 }

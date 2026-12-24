@@ -10,6 +10,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
 
+	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 )
 
@@ -49,7 +50,7 @@ func Workdir(run *modelpb.Run) string {
 
 // workdir is the container's working directory: its own, the image's or else the root.
 func (b *builder) workdir() string {
-	return path.Join("/", cmp.Or(b.container.WorkingDir, b.in.Image.GetWorkdir()))
+	return path.Join("/", cmp.Or(b.container.WorkingDir, b.image.GetWorkdir()))
 }
 
 // throughShim has the agent run the command. The agent waits for the pod's DNS and Services first, and keeps how
@@ -61,13 +62,16 @@ func (b *builder) workdir() string {
 //
 // The agent goes into the working directory too. Init cannot do it: it comes before the pod's volumes are there, and
 // an image can name a directory that it does not have, which a container runtime makes.
-func throughShim(command, args []string, policy corev1.RestartPolicy, messages, workdir string) (_, _ []string) {
+func throughShim(command, args []string, policy corev1.RestartPolicy, messages, workdir string, managed bool) (_, _ []string) {
 	shim := []string{"exec", cwdFlag + workdir}
 	switch policy {
 	case corev1.RestartPolicyNever:
 		shim = append(shim, "--hold=ended")
 	case corev1.RestartPolicyOnFailure:
 		shim = append(shim, "--hold=succeeded")
+	}
+	if managed {
+		shim = append(shim, "--managed")
 	}
 	if messages != "" {
 		shim = append(shim, "--message="+messages)
@@ -131,9 +135,10 @@ func WhenItEnds(policy corev1.RestartPolicy) modelpb.WhenItEnds {
 	}
 }
 
-func (b *builder) run() (*modelpb.Run, error) {
+// command is what the container runs, with its variables put in.
+func (b *builder) command() (command, args []string, err error) {
 	var leaked []string
-	command, args := ResolveCommand(b.container, b.in.Image, func(name string) (string, bool) {
+	command, args = ResolveCommand(b.container, b.image, func(name string) (string, bool) {
 		v, there := b.vars[name]
 		if there && v.secret() {
 			leaked = appendNew(leaked, name)
@@ -141,42 +146,107 @@ func (b *builder) run() (*modelpb.Run, error) {
 		return v.text, there
 	})
 	if len(command) == 0 && len(args) == 0 {
-		return nil, badConfig("no command was given, and the image says none")
+		return nil, nil, badConfig("no command was given, and the image says none")
 	}
 	for _, name := range leaked {
 		b.plan.Warnings = append(b.plan.Warnings, "the command names the secret variable "+name+
 			", so its value is part of the machine's command, which virtax shows")
 	}
-	command, args = throughShim(command, args, b.pod.Spec.RestartPolicy, b.container.TerminationMessagePath, b.workdir())
+	return command, args, nil
+}
+
+// stopSignal is the container's own, the image's, or empty.
+func (b *builder) stopSignal() string {
+	if lifecycle := b.container.Lifecycle; lifecycle != nil && lifecycle.StopSignal != nil {
+		return string(*lifecycle.StopSignal)
+	}
+	return b.image.GetStopSignal()
+}
+
+func (b *builder) run() (*modelpb.Run, error) {
+	command, args, err := b.command()
+	if err != nil {
+		return nil, err
+	}
+	user, err := User(b.pod, b.container, b.image)
+	if err != nil {
+		return nil, err
+	}
+	b.plan.Agent.Main = b.managed(user)
+	policy := restartPolicy(b.pod, b.container)
+	command, args = throughShim(command, args, policy, b.container.TerminationMessagePath, b.workdir(), b.plan.Agent.Main != nil)
 	run := &modelpb.Run{
 		Command:    command,
 		Args:       args,
-		WhenItEnds: WhenItEnds(b.pod.Spec.RestartPolicy).Enum(),
+		WhenItEnds: WhenItEnds(policy).Enum(),
 		Workdir:    proto.String("/"), // without it, virtax takes the image's
 	}
-	user, err := User(b.pod, b.in.Image)
-	if err != nil {
-		return nil, err
+	if b.plan.Agent.Main != nil {
+		user = "0:0" // the shim changes to the container's
 	}
 	if user != "" {
 		run.User = proto.String(user)
 	}
-	if lifecycle := b.container.Lifecycle; lifecycle != nil && lifecycle.StopSignal != nil {
-		run.StopSignal = proto.String(string(*lifecycle.StopSignal))
-	} else if b.in.Image.GetStopSignal() != "" {
-		run.StopSignal = proto.String(b.in.Image.GetStopSignal())
+	if signal := b.stopSignal(); signal != "" {
+		run.StopSignal = proto.String(signal)
 	}
 	return run, nil
 }
 
+// managed is what the agent's shim does for the main container, and nil when virtax's init does all that it needs.
+func (b *builder) managed(user string) *agentv1.ConfigContainer {
+	config := &agentv1.ConfigContainer{Name: b.container.Name}
+	b.secure(config)
+	if !config.ReadOnlyRoot && !config.NoNewPrivileges && len(config.Groups) == 0 && len(config.DropCapabilities) == 0 {
+		return nil
+	}
+	config.User, config.StopSignal = user, b.stopSignal()
+	config.TerminationLog, config.Workdir = b.container.TerminationMessagePath, b.workdir()
+	return config
+}
+
+// secure takes over the container's security context, but for its user.
+func (b *builder) secure(config *agentv1.ConfigContainer) {
+	if s := b.pod.Spec.SecurityContext; s != nil {
+		config.Groups = slices.Clone(s.SupplementalGroups)
+		if s.FSGroup != nil {
+			config.Groups = append(config.Groups, *s.FSGroup)
+		}
+	}
+	s := b.container.SecurityContext
+	if s == nil {
+		return
+	}
+	config.ReadOnlyRoot = isTrue(s.ReadOnlyRootFilesystem)
+	config.NoNewPrivileges = s.AllowPrivilegeEscalation != nil && !*s.AllowPrivilegeEscalation
+	if s.Capabilities != nil && !isTrue(s.Privileged) {
+		for _, one := range s.Capabilities.Drop {
+			config.DropCapabilities = append(config.DropCapabilities, string(one))
+		}
+		if len(config.DropCapabilities) > 0 {
+			for _, one := range s.Capabilities.Add {
+				config.KeepCapabilities = append(config.KeepCapabilities, string(one))
+			}
+		}
+	}
+}
+
+// restartPolicy is the container's own, or else the pod's.
+func restartPolicy(pod *corev1.Pod, container *corev1.Container) corev1.RestartPolicy {
+	if container.RestartPolicy != nil {
+		return corev1.RestartPolicy(*container.RestartPolicy)
+	}
+	return pod.Spec.RestartPolicy
+}
+
 // User is who the container runs as, "uid", "uid:gid" or as the image says it; empty means root.
-func User(pod *corev1.Pod, image *modelpb.ImageSays) (string, error) {
+func User(pod *corev1.Pod, container *corev1.Container, image *modelpb.ImageSays) (string, error) {
 	var uid, gid *int64
 	var nonRoot *bool
 	if s := pod.Spec.SecurityContext; s != nil {
 		uid, gid, nonRoot = s.RunAsUser, s.RunAsGroup, s.RunAsNonRoot
 	}
-	if s := pod.Spec.Containers[0].SecurityContext; s != nil {
+	if s := container.SecurityContext; s != nil {
 		if s.RunAsUser != nil {
 			uid = s.RunAsUser
 		}
