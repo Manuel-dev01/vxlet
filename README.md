@@ -133,14 +133,16 @@ Hardware: <!-- CPU, cores, RAM, disk -->. virtax build: <!-- hash -->. vxlet com
 | Memory per extra replica | | | |
 
 ## Tests
-<!-- TODO(Day 10): real results, including failures and why they fail. -->
-| Suite | Passed | Failed | Skipped | Notes |
+On 24 December 2026, all of them on commit `927783b`. The suites on a real cluster ran on one small server, itself a virtual machine (4 processors, 8 GB), with virtax 0.1.18 and k3s v1.37.4. [docs/testing.md](docs/testing.md) says what each proves, what it does not, and how to run it.
+
+| Suite | Against | Passed | Failed | Notes |
 |---|---|---|---|---|
-| Unit | | | | |
-| virtual-kubelet provider E2E | | | | |
-| Kubernetes conformance subset (Pods, Services, DNS, ConfigMap, Secret) | | | | |
-| Chaos (controller and agent killed at fixed points) | | | | |
-| Negative controls | | | | |
+| Unit | a fake virtax | all | 0 | `go test` in both Go modules |
+| Crashes: vxlet and the agent killed at fixed and at random points | a real API server, a fake virtax | all | 0 | |
+| End to end, 9 scripts | a real cluster | all | 0 | One case skipped: it needs a private registry. A tenth script, for live moves, has not run: it needs two workers |
+| Part of Kubernetes' conformance tests, 160 chosen | a real cluster | 159 | 1 | The one that fails needs a file of the host. This is not a certification |
+| virtual-kubelet's suite for providers | a real cluster | 6 | 3 | Two expect the provider to run in a pod. One fails at times, when nginx ignores the signal to stop |
+| Negative controls: checks that have to notice a fault | a real cluster | 5 | 0 | |
 
 ## Limits
 A pod that asks for one of these is refused with a reason:
