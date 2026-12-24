@@ -16,6 +16,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -101,7 +102,7 @@ func TestFromEnv(t *testing.T) {
 	t.Setenv("VIRTAX_API", " https://api.example.com\n")
 	t.Setenv("VIRTAX_API_KEY", secret+"\n")
 	t.Setenv("VIRTAX_CA", "/etc/ca.pem")
-	if got := FromEnv(); got != (Config{Endpoint: "https://api.example.com", Key: secret, CAFile: "/etc/ca.pem"}) {
+	if got := FromEnv(); !reflect.DeepEqual(got, Config{Endpoint: "https://api.example.com", Key: secret, CAFile: "/etc/ca.pem"}) {
 		t.Errorf("FromEnv() = %v", got)
 	}
 }
