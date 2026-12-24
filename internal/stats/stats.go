@@ -44,6 +44,10 @@ type Pod struct {
 	// Forked says that the machine was started from a point. Its processor counter goes on from the one of
 	// the machine that the point is of, so what it says was not used since StartedAt.
 	Forked bool
+	// Asleep says that the machine is hibernated, or about to be. Nobody can ask it, and it uses nothing.
+	// UsedBefore is the processor time that it had used by then, and 0 when that is not known.
+	Asleep     bool
+	UsedBefore uint64
 }
 
 // Config is what a Source is made from.
@@ -149,6 +153,10 @@ func (s *Source) ask(ctx context.Context, r *round) {
 		if pod.Machine == "" {
 			continue
 		}
+		if pod.Asleep {
+			samples[i] = asleep(pod, s.counters[pod.Machine])
+			continue
+		}
 		asking.Go(func() (err error) {
 			samples[i], err = s.sample(ctx, pod)
 			if err != nil {
@@ -234,6 +242,16 @@ func (s *Source) sample(ctx context.Context, pod Pod) (*sample, error) {
 		return nil, err
 	}
 	return &sample{at: between(time.Unix(0, said.GetTimeUnixNano()), asked, time.Now()), said: said}, nil
+}
+
+// asleep is the sample of a machine that is hibernated. Its counter stands still, and it uses the least memory that
+// there is: metrics-server takes 0 for a figure that is missing, and without the pod's figures the autoscaler fails.
+func asleep(pod Pod, c *counter) *sample {
+	used := pod.UsedBefore
+	if c != nil {
+		used = max(used, c.used)
+	}
+	return &sample{at: time.Now().Round(0), said: &agentv1.PodStats{CpuUsageCoreNanoseconds: used, MemoryWorkingSetBytes: 1}}
 }
 
 // between is the guest's time of a sample if it can be true. The clock of a fork may still show the time
