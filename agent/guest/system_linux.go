@@ -178,6 +178,16 @@ func (Linux) MountEmpty(path, backing string, size int64) error {
 	return unix.Mount("tmpfs", path, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, options)
 }
 
+// Followed goes by the lock that "agent logs --follow" has on the directory.
+func (Linux) Followed(dir string) bool {
+	open, err := os.Open(dir)
+	if err != nil {
+		return false
+	}
+	defer open.Close()
+	return errors.Is(unix.Flock(int(open.Fd()), unix.LOCK_EX|unix.LOCK_NB), unix.EWOULDBLOCK)
+}
+
 // SubPath gives the path without a link in it. Nothing of the pod runs yet that could put one there afterwards.
 func (Linux) SubPath(dir, part string) (string, error) {
 	volume, err := openTree(dir)

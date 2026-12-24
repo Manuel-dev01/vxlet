@@ -87,6 +87,7 @@ func (f *fake) MountEmpty(path, backing string, _ int64) error {
 	f.mounted[filepath.ToSlash(path)] = filepath.ToSlash(backing)
 	return nil
 }
+func (f *fake) Followed(string) bool { return false }
 func (f *fake) SubPath(dir, part string) (string, error) {
 	at := filepath.Join(dir, part)
 	if _, err := os.Stat(at); err == nil {

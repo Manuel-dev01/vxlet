@@ -681,6 +681,28 @@ func (s *Server) End(ctx context.Context, request *agentv1.EndRequest) (*agentv1
 	}
 }
 
+const (
+	// followersTime is how long those who follow a container's log get to read its last lines, and sentTime is for what
+	// they have read to leave the machine.
+	followersTime, sentTime = 500 * time.Millisecond, 50 * time.Millisecond
+)
+
+// lastLines waits for those who follow the log of a container that has ended. The machine is stopped after it.
+func (s *Server) lastLines(all []*container) {
+	until := time.Now().Add(followersTime)
+	waited := false
+	for _, one := range all {
+		config, _ := s.crew.look(one)
+		for s.system.Followed(s.path(ContainerLogs(config.Name))) && time.Now().Before(until) {
+			waited = true
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if waited {
+		time.Sleep(sentTime)
+	}
+}
+
 func (s *Server) finishAll(end *ending) {
 	s.log.Info("the pod ends")
 	s.stopStarting()
@@ -708,6 +730,7 @@ func (s *Server) finishAll(end *ending) {
 	}
 	together.Wait()
 	s.finishSidecars(deadline, killed)
+	s.lastLines(all)
 	if s.life.Err() == nil {
 		close(end.done)
 	}

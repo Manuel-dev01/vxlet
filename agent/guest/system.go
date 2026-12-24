@@ -32,6 +32,8 @@ type System interface {
 	// SubPath gives the path of a part of the volume at dir, and makes a directory when nothing is there. No link in
 	// the volume leads out of it.
 	SubPath(dir, part string) (string, error)
+	// Followed says whether somebody follows the logs in a directory.
+	Followed(dir string) bool
 	// Bind mounts the file or directory from over path as well.
 	Bind(from, path string, readOnly bool) error
 	// GiveToGroup gives a volume's files to a group, which may then read and write them all. What is mounted inside of

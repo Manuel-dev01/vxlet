@@ -1,6 +1,7 @@
 package guest
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -923,6 +924,38 @@ func TestKernelContainerLogs(t *testing.T) {
 	if got := m.log("loud", "--tail=2"); got != strconv.Itoa(lines)+"\nno end\n" {
 		t.Errorf("the last two lines are %q", got)
 	}
+}
+
+// Whoever follows a log when the pod ends reads the last lines before the machine may be stopped.
+func TestKernelLogsAtTheEnd(t *testing.T) {
+	m := newMachine(t, nil, agentv1.ConfigContainer{Name: "web", Kind: agentv1.KindApp, Command: []string{`trap 'echo the last; exit 0' TERM; echo up; while :; do sleep 0.02; done`}})
+	m.until("running", m.runs("web"))
+	follower := m.inPod("logs", "--container=web", "--follow")
+	out, err := follower.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := follower.Start(); err != nil {
+		t.Fatal(err)
+	}
+	read := bufio.NewReader(out)
+	if line, err := read.ReadString('\n'); err != nil || !strings.HasSuffix(line, " up\n") {
+		t.Fatalf("%q, %v", line, err)
+	}
+	over := make(chan string, 1)
+	go func() { rest, _ := io.ReadAll(read); over <- string(rest) }()
+	if _, err := m.End(t.Context(), &agentv1.EndRequest{Token: m.config.Token, GraceMs: 5000}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case rest := <-over:
+		if !strings.HasSuffix(rest, " the last\n") {
+			t.Errorf("the rest of the log is %q", rest)
+		}
+	default:
+		t.Error("the pod has ended, and its log is still being read")
+	}
+	_ = follower.Wait()
 }
 
 func TestKernelSignalNumber(t *testing.T) {

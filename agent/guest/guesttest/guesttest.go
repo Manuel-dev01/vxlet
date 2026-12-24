@@ -38,6 +38,7 @@ func (Kernel) NFT(context.Context, string) error                            { re
 func (Kernel) DestroySockets(netip.Addr) (int, error)                       { return 0, nil }
 func (Kernel) ForgetFlows(func(guest.Flow) bool) (int, error)               { return 0, nil }
 func (Kernel) MountEmpty(string, string, int64) error                       { return nil }
+func (Kernel) Followed(string) bool                                         { return false }
 func (Kernel) SubPath(dir, part string) (string, error)                     { return dir + "/" + part, nil }
 func (Kernel) Bind(string, string, bool) error                              { return nil }
 func (Kernel) GiveToGroup(string, int, bool) error                          { return nil }

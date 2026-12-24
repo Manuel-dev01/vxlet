@@ -156,11 +156,14 @@ spec:
 YAML
   ready gentle
   k logs -f gentle -c main >"$WORK/main" 2>/dev/null &
+  local logs=$!
   k logs -f gentle -c other >"$WORK/other" 2>/dev/null &
+  logs="$logs $!"
   sleep 1
   local began=$SECONDS
   k delete pod gentle --timeout=60s >/dev/null
   [ $((SECONDS - began)) -lt 15 ] || fail "it took $((SECONDS - began)) s, although both end at once"
+  wait $logs || true # they end with the pod
   has "main ends" "$WORK/main" || fail "the main container was not told to end"
   has "other ends" "$WORK/other" || fail "the other container was not told to end"
 }
