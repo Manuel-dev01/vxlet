@@ -118,6 +118,12 @@ func (r *rig) pending(pod *corev1.Pod, reason, message string) {
 	})
 }
 
+// pinned says that there is a point, and that its capture is over: the pin is the last step of it.
+func (r *rig) pinned() bool {
+	points := r.points()
+	return len(points) == 1 && points[0].GetPinned() != nil
+}
+
 func TestResize(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -510,7 +516,7 @@ func TestResizeWhileOthersWait(t *testing.T) {
 	r.change(first, limited("1", "2Gi"))
 	r.noResize(first, "2Gi")
 	r.ready(second)
-	r.until("there is a point", func() bool { return len(r.points()) == 1 })
+	r.until("there is a point", r.pinned)
 	if got := r.points()[0]; got.GetShape().GetMemory() != 1<<30 || got.GetLabels()[state.LabelPod] != second.Name {
 		t.Errorf("the point has %d and is of %s", got.GetShape().GetMemory(), got.GetLabels()[state.LabelPod])
 	}
@@ -521,6 +527,7 @@ func TestResizeTakenBack(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, fakecontrol.PointsReadyAtOnce())
 	r.cluster.Latency("Machine.Capture", 500*time.Millisecond)
+	r.cluster.Latency("Point.Pin", 300*time.Millisecond)
 	first := replica(0, limited("1", "1Gi"))
 	r.scale(first)
 	r.until("it is being captured", func() bool { return len(r.cluster.Calls("Machine.Capture")) == 1 })
@@ -528,11 +535,11 @@ func TestResizeTakenBack(t *testing.T) {
 	r.pending(first, corev1.PodReasonDeferred, "captured")
 	r.change(first, limited("1", "1Gi"))
 	r.noResize(first, "1Gi")
-	r.until("there is a point", func() bool { return len(r.points()) == 1 })
+	r.until("there is a point", r.pinned)
 	if _, err := r.api.Point.Remove(t.Context(), &pointpb.RemoveRequest{Point: r.points()[0].GetId()}); err != nil {
 		t.Fatal(err)
 	}
-	r.until("there is another point", func() bool { r.Wake(); return len(r.points()) == 1 })
+	r.until("there is another point", func() bool { r.Wake(); return r.pinned() })
 	r.has(first, 1, 1024, "1", "1Gi")
 }
 
