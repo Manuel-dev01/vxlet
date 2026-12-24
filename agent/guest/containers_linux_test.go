@@ -668,6 +668,43 @@ func TestKernelEnter(t *testing.T) {
 	}
 }
 
+// An agent that ends while a command goes on in a container, such as a postStart hook or a session of kubectl exec, does
+// not end it for whoever waits for it, nor leave it behind with nobody to end it.
+func TestKernelEnterWhileTheAgentStartsAgain(t *testing.T) {
+	m := newMachine(t, nil, agentv1.ConfigContainer{Name: "web", Kind: agentv1.KindApp, Command: []string{"exec sleep 789"}})
+	m.until("running", m.runs("web"))
+	hook := m.inPod("enter", "--container=web", "--", "sh", "-c", "sleep 3; exit 0")
+	hook.Env = []string{"PATH=/usr/bin:/bin"}
+	left := m.inPod("enter", "--container=web", "--", "sleep", "794")
+	left.Env = hook.Env
+	for _, one := range []*exec.Cmd{hook, left} {
+		if err := one.Start(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.until("the commands go on", func() bool {
+		n := 0
+		for _, words := range []string{"sleep 3", "sleep 794"} {
+			for _, pid := range pidsOf(words) {
+				if text, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid)); strings.HasPrefix(string(text), "sleep\x00") {
+					n++
+					break
+				}
+			}
+		}
+		return n == 2
+	})
+	m.stop()
+	m.start()
+	m.configure()
+	if err := hook.Wait(); err != nil {
+		t.Errorf("a command that ended well: %v", err)
+	}
+	_ = left.Process.Kill()
+	_ = left.Wait()
+	m.until("nothing is left of the other", func() bool { return len(pidsOf("sleep 794")) == 0 })
+}
+
 func TestKernelContainerWithoutItsDisk(t *testing.T) {
 	m := newMachine(t, func(m *machine) {
 		if err := unix.Unmount(agentv1.ContainerRoot("late"), unix.MNT_DETACH); err != nil {
