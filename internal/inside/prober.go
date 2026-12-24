@@ -497,7 +497,7 @@ func (p *Prober) probeExec(ctx context.Context, command []string, timeout time.D
 	outer := ctx
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	result, err := p.config.Client.Exec(ctx, p.config.Machine, expanded, client.ExecOptions{
+	result, err := p.config.Client.Exec(ctx, p.config.Machine, p.config.Exec.command(expanded), client.ExecOptions{
 		Cwd: p.config.Exec.Cwd, User: p.config.Exec.User, Env: p.config.Exec.Env,
 		// The cluster ends the command too, should it not notice that this side has stopped waiting. It does
 		// so later: a command that it ended just before this side's deadline could still exit with 0.

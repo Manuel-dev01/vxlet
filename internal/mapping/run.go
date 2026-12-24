@@ -28,14 +28,14 @@ func ResolveCommand(container *corev1.Container, image *modelpb.ImageSays, vars 
 	return command, args
 }
 
-// agentPath is where the worker puts the agent in a pod's machine.
-const agentPath = "/virtax/services/vxlet-agent/agent"
+// AgentPath is where the worker puts the agent in a pod's machine.
+const AgentPath = "/virtax/services/vxlet-agent/agent"
 
 const cwdFlag = "--cwd="
 
 // Workdir is the directory that a machine's command runs in, by what throughShim gave it.
 func Workdir(run *modelpb.Run) string {
-	if len(run.GetCommand()) == 1 && run.GetCommand()[0] == agentPath {
+	if len(run.GetCommand()) == 1 && run.GetCommand()[0] == AgentPath {
 		for _, arg := range run.GetArgs() {
 			if arg == "--" {
 				break
@@ -76,7 +76,7 @@ func throughShim(command, args []string, policy corev1.RestartPolicy, messages, 
 	if messages != "" {
 		shim = append(shim, "--message="+messages)
 	}
-	return []string{agentPath}, slices.Concat(shim, []string{"--"}, command, args)
+	return []string{AgentPath}, slices.Concat(shim, []string{"--"}, command, args)
 }
 
 func expandAll(texts []string, vars func(string) (string, bool)) []string {

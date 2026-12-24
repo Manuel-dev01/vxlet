@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -365,11 +366,21 @@ func kubelet(p *provider.Provider, usage *stats.Source, pods corev1listers.PodLi
 func running(p *provider.Provider) []stats.Pod {
 	var pods []stats.Pod
 	for _, one := range p.Running() {
-		container := one.Pod.Status.ContainerStatuses[0]
-		pods = append(pods, stats.Pod{
-			Namespace: one.Pod.Namespace, Name: one.Pod.Name, UID: string(one.Pod.UID), Container: container.Name,
-			Machine: one.Machine, StartedAt: container.State.Running.StartedAt.Time, Forked: one.Forked,
-		})
+		status := one.Pod.Status
+		pod := stats.Pod{Namespace: one.Pod.Namespace, Name: one.Pod.Name, UID: string(one.Pod.UID), Machine: one.Machine, Forked: one.Forked}
+		if status.StartTime != nil {
+			pod.StartedAt = status.StartTime.Time
+		}
+		for i, container := range slices.Concat(status.ContainerStatuses, status.InitContainerStatuses) {
+			switch running := container.State.Running; {
+			case running == nil:
+			case i == 0: // the main one
+				pod.Container, pod.StartedAt = container.Name, running.StartedAt.Time
+			default:
+				pod.Others = append(pod.Others, stats.Container{Name: container.Name, StartedAt: running.StartedAt.Time})
+			}
+		}
+		pods = append(pods, pod)
 	}
 	return pods
 }

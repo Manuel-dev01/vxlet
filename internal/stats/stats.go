@@ -37,13 +37,21 @@ const (
 // Pod is a pod that runs on the node, and the machine it runs in.
 type Pod struct {
 	Namespace, Name, UID string
-	Container            string
+	Container            string // the main one; empty when it does not run and others do
 	Machine              string // virtax's id; a pod without one is left out
-	// StartedAt is when the container started.
+	// StartedAt is when the container started, and without one when the pod did.
 	StartedAt time.Time
+	// Others are the containers besides the main one that run.
+	Others []Container
 	// Forked says that the machine was started from a point. Its processor counter goes on from the one of
 	// the machine that the point is of, so what it says was not used since StartedAt.
 	Forked bool
+}
+
+// Container is a container besides the main one.
+type Container struct {
+	Name      string
+	StartedAt time.Time
 }
 
 // Config is what a Source is made from.
@@ -67,7 +75,7 @@ type Source struct {
 	last *round
 
 	// Only the round under way uses these, and there is one at a time.
-	counters map[string]*counter // by machine
+	counters map[string]*counter // by machine, and in a pod with several containers by machine/container as well
 	node     nodeCounter
 }
 
@@ -166,23 +174,27 @@ func (s *Source) ask(ctx context.Context, r *round) {
 	there := map[string]bool{}
 	for i, pod := range pods {
 		there[pod.Machine] = true
+		for _, name := range names(pod) {
+			there[pod.Machine+"/"+name] = true
+		}
 		if samples[i] == nil {
 			continue
 		}
-		c := s.counters[pod.Machine]
-		if c == nil {
-			c = &counter{}
-			s.counters[pod.Machine] = c
-		}
+		c := s.counter(pod.Machine)
+		before := c.used
 		c.take(pod, samples[i].at, samples[i].said.GetCpuUsageCoreNanoseconds())
 		if c.rate != nil {
 			rates += *c.rate
 		}
-		r.summary.Pods = append(r.summary.Pods, podStats(pod, samples[i], c))
+		stats := podStats(pod, samples[i], c)
+		if len(samples[i].said.GetContainers()) > 0 || pod.Container == "" {
+			stats.Containers = s.shares(pod, samples[i], stats.Containers[0], c.used < before)
+		}
+		r.summary.Pods = append(r.summary.Pods, stats)
 	}
-	for machine := range s.counters {
-		if !there[machine] {
-			delete(s.counters, machine)
+	for of := range s.counters {
+		if !there[of] {
+			delete(s.counters, of)
 		}
 	}
 
@@ -198,6 +210,89 @@ func (s *Source) ask(ctx context.Context, r *round) {
 		}
 	}
 }
+
+func (s *Source) counter(of string) *counter {
+	c := s.counters[of]
+	if c == nil {
+		c = &counter{}
+		s.counters[of] = c
+	}
+	return c
+}
+
+// names lists the containers of a pod with several.
+func names(pod Pod) (all []string) {
+	if len(pod.Others) == 0 {
+		return nil
+	}
+	for _, other := range pod.Others {
+		all = append(all, other.Name)
+	}
+	return append(all, pod.Container)
+}
+
+// shares divides what a pod uses among its containers that run. all is the pod's own use. Each of the others
+// has a cgroup that counts for it, and the rest is the main container's: the guest's system is in it too. A
+// container never uses nothing at all here, since metrics-server drops a pod in which one does.
+func (s *Source) shares(pod Pod, of *sample, all statsv1alpha1.ContainerStats, again bool) []statsv1alpha1.ContainerStats {
+	at := metav1.NewTime(of.at)
+	said := map[string]*agentv1.ContainerStats{}
+	var processor, working, usage, rss uint64
+	for _, one := range of.said.GetContainers() {
+		said[one.GetName()] = one
+		processor += one.GetCpuUsageCoreNanoseconds()
+		working += one.GetMemoryWorkingSetBytes()
+		usage += one.GetMemoryUsageBytes()
+		rss += one.GetMemoryRssBytes()
+	}
+	var shares []statsv1alpha1.ContainerStats
+	if pod.Container != "" {
+		main := all
+		if main.CPU != nil {
+			c := s.counter(pod.Machine + "/" + pod.Container)
+			rest := less(*main.CPU.UsageCoreNanoSeconds, processor)
+			if !again { // the two are not read at the same moment, nor to the same precision
+				rest = max(rest, c.used)
+			}
+			c.take(pod, of.at, rest)
+			main.CPU = &statsv1alpha1.CPUStats{Time: at, UsageCoreNanoSeconds: &rest, UsageNanoCores: c.rate}
+			main.StartTime = metav1.NewTime(c.since)
+		}
+		if main.Memory != nil {
+			memory := *main.Memory
+			memory.WorkingSetBytes = new(less(*memory.WorkingSetBytes, working))
+			if memory.UsageBytes != nil {
+				memory.UsageBytes = new(less(*memory.UsageBytes, usage))
+			}
+			if memory.RSSBytes != nil {
+				memory.RSSBytes = new(less(*memory.RSSBytes, rss))
+			}
+			main.Memory = &memory
+		}
+		shares = append(shares, main)
+	}
+	for _, other := range pod.Others {
+		one := said[other.Name]
+		if one == nil {
+			continue
+		}
+		used := max(one.GetCpuUsageCoreNanoseconds(), 1)
+		c := s.counter(pod.Machine + "/" + other.Name)
+		c.take(Pod{StartedAt: other.StartedAt}, of.at, used)
+		shares = append(shares, statsv1alpha1.ContainerStats{
+			Name: other.Name, StartTime: metav1.NewTime(c.since),
+			CPU: &statsv1alpha1.CPUStats{Time: at, UsageCoreNanoSeconds: &used, UsageNanoCores: c.rate},
+			Memory: &statsv1alpha1.MemoryStats{
+				Time: at, WorkingSetBytes: new(max(one.GetMemoryWorkingSetBytes(), 1)),
+				UsageBytes: known(one.GetMemoryUsageBytes()), RSSBytes: known(one.GetMemoryRssBytes()),
+			},
+		})
+	}
+	return shares
+}
+
+// less is what is left of all without some of it, and at least 1.
+func less(all, some uint64) uint64 { return max(all-min(some, all), 1) }
 
 // memory is what the workers of the node's architecture have, and what is in use of it.
 func (s *Source) memory(ctx context.Context) (all, used uint64, err error) {
@@ -344,7 +439,7 @@ func podStats(pod Pod, s *sample, c *counter) statsv1alpha1.PodStats {
 	if n := uint64(said.GetProcesses()); n > 0 {
 		stats.ProcessStats = &statsv1alpha1.ProcessStats{ProcessCount: &n}
 	}
-	// The pod is its machine, and has one container.
+	// The pod is its machine. With several containers, shares divides this one.
 	stats.Containers = []statsv1alpha1.ContainerStats{container}
 	stats.CPU, stats.Memory, stats.EphemeralStorage = container.CPU, container.Memory, container.Rootfs
 	return stats

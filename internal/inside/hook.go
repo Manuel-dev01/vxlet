@@ -29,7 +29,7 @@ func Hook(
 			return nil
 		}
 	case handler.Exec != nil:
-		result, err := c.Exec(ctx, machine, handler.Exec.Command, client.ExecOptions{
+		result, err := c.Exec(ctx, machine, opts.command(handler.Exec.Command), client.ExecOptions{
 			Cwd: opts.Cwd, User: opts.User, Env: opts.Env, MaxOutput: maxProbeOutput,
 		})
 		if err != nil {

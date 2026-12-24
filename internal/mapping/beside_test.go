@@ -2,6 +2,7 @@ package mapping
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -202,5 +203,26 @@ func TestResourcesOfSeveralContainers(t *testing.T) {
 				t.Error("the pod was changed")
 			}
 		})
+	}
+}
+
+func TestWhatIsLeftOutIsTold(t *testing.T) {
+	yes, no := true, false
+	pod := &corev1.Pod{Spec: corev1.PodSpec{
+		SecurityContext: &corev1.PodSecurityContext{SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
+		HostUsers:       &yes, ShareProcessNamespace: &yes,
+		InitContainers: []corev1.Container{{Name: "first", SecurityContext: &corev1.SecurityContext{SELinuxOptions: &corev1.SELinuxOptions{}}}},
+		Containers: []corev1.Container{{Name: "main", TTY: true, SecurityContext: &corev1.SecurityContext{
+			Privileged: &no, AllowPrivilegeEscalation: &no, Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+		}}},
+	}}
+	want := []string{
+		"securityContext.seccompProfile", "shareProcessNamespace", "first: securityContext.seLinuxOptions", "main: stdin and tty",
+	}
+	if got := leftOut(pod); !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got := leftOut(&corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main"}}}}); got != nil {
+		t.Errorf("of a plain pod: %q", got)
 	}
 }

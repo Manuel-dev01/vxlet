@@ -119,11 +119,13 @@ func TestLabelsAndAnnotationsInFiles(t *testing.T) {
 
 	changed := pod.DeepCopy()
 	changed.Labels["tier"], changed.Annotations = "two", map[string]string{"note": "new"}
+	changed.Generation = 7
 	_ = r.pods.Update(changed)
 	if err := r.UpdatePod(t.Context(), changed); err != nil {
 		t.Fatal(err)
 	}
 	r.until("the files follow", has("new", `tier="two"`, "web"))
+	r.until("the status is of the pod as it is now", func() bool { return r.status(pod).ObservedGeneration == 7 })
 
 	r.stopNow()
 	changed = changed.DeepCopy()

@@ -441,3 +441,50 @@ func TestBetween(t *testing.T) {
 		}
 	}
 }
+
+func TestSharesOfSeveralContainers(t *testing.T) {
+	start := time.Unix(1000, 0)
+	pod := Pod{Machine: "m", Container: "main", StartedAt: start, Others: []Container{{"log", start.Add(time.Second)}, {"idle", start}}}
+	s := New(Config{})
+	show := func(all []statsv1alpha1.ContainerStats) string {
+		var text []string
+		for _, one := range all {
+			rate := "?"
+			if one.CPU.UsageNanoCores != nil {
+				rate = fmt.Sprint(*one.CPU.UsageNanoCores)
+			}
+			text = append(text, fmt.Sprint(one.Name, " ", *one.CPU.UsageCoreNanoSeconds, " at ", rate, " ", *one.Memory.WorkingSetBytes))
+		}
+		return strings.Join(text, ", ")
+	}
+	const second = uint64(time.Second)
+	for i, c := range []struct {
+		pod      Pod
+		all, log uint64
+		want     string
+	}{
+		// migrate has ended, and what it used is not the main container's
+		{pod, 10 * second, 2 * second, "main 7000000000 at ? 70, log 2000000000 at ? 20, idle 1 at ? 1"},
+		{pod, 20 * second, 7 * second, "main 12000000000 at 500000000 70, log 7000000000 at 500000000 20, idle 1 at 0 1"},
+		// the main one's does not go back
+		{pod, 20 * second, 8 * second, "main 12000000000 at 0 70, log 8000000000 at 100000000 20, idle 1 at 0 1"},
+		// the machine started again
+		{pod, 4 * second, second, "main 2000000000 at ? 70, log 1000000000 at ? 20, idle 1 at 0 1"},
+		{Pod{Machine: "m", StartedAt: start, Others: pod.Others[:1]}, 14 * second, 6 * second, "log 6000000000 at 500000000 20"},
+	} {
+		sample := &sample{at: start.Add(time.Duration(i+1) * 10 * time.Second), said: &agentv1.PodStats{
+			CpuUsageCoreNanoseconds: c.all, MemoryWorkingSetBytes: 100,
+			Containers: []*agentv1.ContainerStats{
+				{Name: "migrate", CpuUsageCoreNanoseconds: second, MemoryWorkingSetBytes: 10},
+				{Name: "log", CpuUsageCoreNanoseconds: c.log, MemoryWorkingSetBytes: 20},
+				{Name: "idle"},
+			},
+		}}
+		total := s.counter(c.pod.Machine)
+		before := total.used
+		total.take(c.pod, sample.at, c.all)
+		if got := show(s.shares(c.pod, sample, podStats(c.pod, sample, total).Containers[0], total.used < before)); got != c.want {
+			t.Errorf("sample %d:\ngot  %s\nwant %s", i, got, c.want)
+		}
+	}
+}

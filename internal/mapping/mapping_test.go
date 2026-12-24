@@ -428,7 +428,7 @@ func TestTheCommandRunsThroughTheAgent(t *testing.T) {
 		})
 		in.Image = &modelpb.ImageSays{Command: []string{"/entry"}, Args: image}
 		run := inside(mustPlan(t, in)).GetRun()
-		if !slices.Equal(run.GetCommand(), []string{agentPath}) || !slices.Equal(run.GetArgs(), c.want) {
+		if !slices.Equal(run.GetCommand(), []string{AgentPath}) || !slices.Equal(run.GetArgs(), c.want) {
 			t.Errorf("command %q args %q: got %q %q, want the agent with %q", c.command, c.args, run.GetCommand(), run.GetArgs(), c.want)
 		}
 	}

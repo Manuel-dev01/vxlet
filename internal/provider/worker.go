@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -125,6 +126,7 @@ type worker struct {
 	halt     halt
 	kill     *kill // set while the container is stopped to be started again
 	down     bool  // the machine was seen stopped, and not since to be on its way up
+	several  others
 	// ended is when it ended, while it waits to be started again.
 	ended     time.Time
 	crashes   crashes
@@ -281,7 +283,7 @@ func (w *worker) tell(seen sight) {
 		w.mu.Unlock()
 		return
 	}
-	seen.image = w.image
+	seen.image, seen.images = w.image, w.several.images
 	status := podStatus(w.latest, w.p.Cluster.HostIP, metav1.Now().Rfc3339Copy(), seen) // as exact as Kubernetes keeps it
 	if w.told && !drifted && equality.Semantic.DeepEqual(status, w.latest.Status) {
 		w.mu.Unlock()
@@ -441,7 +443,7 @@ func (w *worker) expire(ctx context.Context, pod *corev1.Pod, machine *clusterpb
 		return w.stop(ctx, pod, machine, graceOf(pod.Spec.TerminationGracePeriodSeconds))
 	}
 	w.stopProber()
-	w.tell(sight{machine: machine, gone: machine == nil && (w.last != nil || hadMachine(pod)), expired: true, why: expiredMessage, runs: w.farewell})
+	w.tell(sight{machine: machine, gone: machine == nil && (w.last != nil || hadMachine(pod)), expired: true, why: expiredMessage, runs: w.farewell, beside: w.several.farewell})
 	return idle, nil
 }
 
@@ -464,7 +466,7 @@ func (w *worker) live(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 		}
 		if err != nil {
 			w.waits = nil
-			w.tell(sight{waiting: waitingFor(err)})
+			w.tell(sight{waiting: waitingFor(err), waitingOf: containerOf(err)})
 			w.refused(err)
 			return 0, err
 		}
@@ -586,6 +588,9 @@ func (w *worker) create(ctx context.Context, pod *corev1.Pod) (time.Duration, er
 	if err != nil {
 		return 0, err
 	}
+	if w.several.disks, err = w.fetchBeside(ctx, pod); err != nil {
+		return 0, err
+	}
 	objects, err := w.p.objects(pod.Namespace)
 	if err != nil {
 		return 0, err
@@ -633,11 +638,15 @@ func (w *worker) start(
 	ctx context.Context, pod *corev1.Pod, image *modelpb.Disk, objects mapping.Objects, point *modelpb.Point, hash string,
 ) error {
 	// The stores are filled meanwhile. A fork needs them only once it runs.
-	making, err := w.make(ctx, pod, mapping.Input{Objects: objects, Image: image.GetSays(), InputsHash: hash})
+	making, err := w.make(ctx, pod, mapping.Input{Objects: objects, Image: image.GetSays(), Beside: besideInput(w.several.disks), InputsHash: hash})
 	if err != nil {
 		return err
 	}
 	w.times = Start{Taken: w.times.Taken, Copying: time.Now()}
+	beside, err := w.besideDisks(ctx, pod)
+	if err != nil {
+		return err
+	}
 	root, err := w.root(ctx, pod, image, point)
 	w.times.Copied = time.Now()
 	if errors.Is(err, errUnwanted) {
@@ -661,6 +670,11 @@ func (w *worker) start(
 			return err
 		}
 		request.GetStart().GetOci().Disk = root
+		for _, device := range request.GetDevices() {
+			if block := device.GetBlock(); strings.HasPrefix(block.GetName(), mapping.BesideBlock) {
+				block.Disk = beside[block.GetDisk()]
+			}
+		}
 	}
 	machine, err := w.ask(ctx, pod, image, request, hash)
 	if err != nil {
@@ -731,6 +745,9 @@ func (w *worker) fetch(ctx context.Context, pod *corev1.Pod) (*modelpb.Disk, err
 	image, err := w.p.Image(ctx, pod, &pod.Spec.Containers[0])
 	if err != nil && context.Cause(ctx) == errUnwanted {
 		return nil, errUnwanted
+	}
+	if err != nil {
+		err = ofContainer{pod.Spec.Containers[0].Name, err}
 	}
 	if digest := image.GetLabels()[state.LabelImageDigest]; err == nil && digest != "" {
 		w.image = image.GetLabels()[state.LabelImage] + "@" + digest
@@ -896,7 +913,8 @@ func (w *worker) watch(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 		if w.kill != nil {
 			seen.why = w.kill.why
 		}
-		seen.runs = w.farewell
+		seen.runs, seen.beside = w.farewell, w.several.farewell
+		w.stopBeside()
 		if machine.GetWanted() != modelpb.Phase_PHASE_STOPPED {
 			break // it starts
 		}
@@ -920,6 +938,8 @@ func (w *worker) watch(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 func (w *worker) startedAgain(machine *clusterpb.Placed) {
 	w.down, w.ended, w.halt, w.kill = false, time.Time{}, halt{}, nil
 	w.farewell, w.silent = runs{}, false
+	w.several.farewell = nil
+	w.several.killing.Store(0)
 	w.logAnew()
 	if w.p.Forks != nil {
 		w.p.Forks.Stays(machine.GetId())
@@ -970,7 +990,8 @@ func (w *worker) serve(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 	if err == nil {
 		w.look(pod, status, seen)
 		w.quote(call, pod, machine, seen.runs.last)
-		w.await(agent, seen.runs.now())
+		w.await(agent, seen.runs.now(), status.GetRunsDigest())
+		w.tend(call, agent, config.Token, pod, machine, status, seen)
 	}
 	if handled, after, err := w.ailing(ctx, pod, machine, err); handled {
 		w.serves(seen)
@@ -999,11 +1020,23 @@ func (w *worker) serve(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 			return soon("the pod has no identity of its own yet: %v", err)
 		}
 	} else if why := status.GetNotReady(); why != "" {
+		if several(pod) && w.allEnded(pod, agent, config.Token, seen) { // an init container has failed for good
+			return 0, nil
+		}
 		return soon("%s", why)
 	}
 	w.poll = firstPoll
 
-	if last := seen.runs.now(); last.GetEndedUnixMs() != 0 {
+	last := seen.runs.now()
+	if several(pod) {
+		if w.allEnded(pod, agent, config.Token, seen) {
+			return 0, nil // the machine is to be stopped
+		}
+		if last == nil || last.GetEndedUnixMs() != 0 || last.GetStartedUnixMs() == w.several.killing.Load() {
+			return w.renew(ctx, pod)
+		}
+	}
+	if last.GetEndedUnixMs() != 0 {
 		if seen.runs.held {
 			return 0, nil // the machine is to be stopped
 		}
@@ -1132,6 +1165,6 @@ func (w *worker) clear(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 	}
 	w.p.dropLog(w.uid)
 	// Last, since the pod's name can be given out again after it.
-	w.tell(sight{machine: w.last, gone: true, removing: true, runs: w.farewell})
+	w.tell(sight{machine: w.last, gone: true, removing: true, runs: w.farewell, beside: w.several.farewell})
 	return 0, errDone
 }

@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
@@ -334,11 +335,47 @@ func (b *builder) warnings() {
 		b.plan.Skipped = append(b.plan.Skipped, Skipped{"MemoryLimitCapped",
 			fmt.Sprintf("The memory limit %s is more than any worker has, so the machine gets %d MiB", limit, b.size.GetMemory()/mib)})
 	}
-	if s := b.pod.Spec.SecurityContext; s != nil {
-		if len(s.Sysctls) > 0 {
-			warn("securityContext.sysctls is not applied")
+	if left := leftOut(b.pod); len(left) > 0 {
+		warn("not applied: %s", strings.Join(left, ", "))
+	}
+}
+
+// leftOut lists the fields that a pod sets and vxlet does nothing about, and that nothing else tells of. privileged
+// and added capabilities are not among them: a process has every capability of its machine unless they are dropped.
+func leftOut(pod *corev1.Pod) (fields []string) {
+	note := func(is bool, format string, args ...any) {
+		if is {
+			fields = append(fields, fmt.Sprintf(format, args...))
 		}
 	}
+	spec := &pod.Spec
+	if s := spec.SecurityContext; s != nil {
+		note(len(s.Sysctls) > 0, "securityContext.sysctls")
+		note(s.SELinuxOptions != nil, "securityContext.seLinuxOptions")
+		note(s.SeccompProfile != nil, "securityContext.seccompProfile")
+		note(s.AppArmorProfile != nil, "securityContext.appArmorProfile")
+	}
+	note(spec.HostUsers != nil && !*spec.HostUsers, "hostUsers")
+	note(spec.ShareProcessNamespace != nil && *spec.ShareProcessNamespace, "shareProcessNamespace")
+	note(spec.SetHostnameAsFQDN != nil && *spec.SetHostnameAsFQDN, "setHostnameAsFQDN")
+	note(spec.RuntimeClassName != nil, "runtimeClassName")
+	note(len(spec.EphemeralContainers) > 0, "ephemeralContainers")
+	for _, container := range slices.Concat(spec.InitContainers, spec.Containers) {
+		if s := container.SecurityContext; s != nil {
+			note(s.SELinuxOptions != nil, "%s: securityContext.seLinuxOptions", container.Name)
+			note(s.SeccompProfile != nil, "%s: securityContext.seccompProfile", container.Name)
+			note(s.AppArmorProfile != nil, "%s: securityContext.appArmorProfile", container.Name)
+			note(s.ProcMount != nil && *s.ProcMount != corev1.DefaultProcMount, "%s: securityContext.procMount", container.Name)
+		}
+		note(container.TTY || container.Stdin, "%s: stdin and tty", container.Name)
+		for _, mount := range container.VolumeMounts {
+			note(mount.MountPropagation != nil && *mount.MountPropagation != corev1.MountPropagationNone, "%s: mountPropagation of %s", container.Name, mount.Name)
+		}
+		for name := range container.Resources.Limits {
+			note(name != corev1.ResourceCPU && name != corev1.ResourceMemory, "%s: the limit of %s", container.Name, name)
+		}
+	}
+	return fields
 }
 
 func (b *builder) agentConfig(volumes *mounts) {

@@ -49,6 +49,16 @@ var errSending = errors.New("the stream has ended")
 type Streams struct {
 	client *client.Client
 	quiet  time.Duration
+	// container is whose log is read, when it is not the machine's own command.
+	container string
+}
+
+// Of gives the streams for the log of a container that the agent runs. An empty name is the main one, whose log
+// virtax keeps.
+func (s *Streams) Of(container string) *Streams {
+	of := *s
+	of.container = container
+	return &of
 }
 
 // NewStreams makes the streams of a cluster's machines.
@@ -61,23 +71,31 @@ func NewStreams(c *client.Client) *Streams {
 //
 // A Tail of 0 means every line, because opts has the same 0 for `--tail=0` and for no --tail at all.
 func (s *Streams) Logs(ctx context.Context, machine string, opts api.ContainerLogOpts) (io.ReadCloser, error) {
-	if opts.Previous {
+	if opts.Previous && s.container == "" {
 		return nil, errPrevious
 	}
-	request := &insidepb.LogsRequest{Machine: machine, Follow: &opts.Follow}
-	if opts.Tail > 0 {
-		// The kubelet takes the tail first, and then drops from it what is older than since. With the
-		// cluster doing the tail and the reader doing the rest, so does this.
-		tail := uint32(opts.Tail)
-		request.Tail = &tail
-	}
+	// The kubelet takes the tail first, and then drops from it what is older than since. With the
+	// cluster doing the tail and the reader doing the rest, so does this.
 	ctx, cancel := context.WithCancel(ctx)
-	stream, err := s.client.Inside.Logs(ctx, request)
+	stream, err := s.lines(ctx, machine, opts.Follow, opts.Tail, opts.Previous)
 	if err != nil {
 		cancel()
 		return nil, logsError(err)
 	}
 	return newLogReader(stream, cancel, opts), nil
+}
+
+// lines are those of the log, or its last ones when tail is more than 0.
+func (s *Streams) lines(ctx context.Context, machine string, follow bool, tail int, previous bool) (lines, error) {
+	if s.container != "" {
+		return s.besideLines(ctx, machine, follow, tail, previous)
+	}
+	request := &insidepb.LogsRequest{Machine: machine, Follow: &follow}
+	if tail > 0 {
+		last := uint32(tail)
+		request.Tail = &last
+	}
+	return s.client.Inside.Logs(ctx, request)
 }
 
 // lines are those of a log, one after the other, and then io.EOF.
@@ -160,6 +178,12 @@ type ExecOptions struct {
 	User string // root when empty
 	// Env is added to the variables that the machine has.
 	Env map[string]string
+	// Through comes before the command, and has it run in a container that the agent runs.
+	Through []string
+}
+
+func (o ExecOptions) command(command []string) []string {
+	return append(slices.Clone(o.Through), command...)
 }
 
 // Exec runs a command with the streams of attach until the command ends, and closes its outputs.
@@ -177,7 +201,7 @@ func (s *Streams) Exec(ctx context.Context, machine string, cmd []string, attach
 			defer out.Close()
 		}
 	}
-	exec := &insidepb.Exec{Command: cmd, Env: opts.Env}
+	exec := &insidepb.Exec{Command: opts.command(cmd), Env: opts.Env}
 	if opts.Cwd != "" {
 		exec.Cwd = &opts.Cwd
 	}

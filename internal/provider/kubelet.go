@@ -29,7 +29,7 @@ func (p *Provider) container(ctx context.Context, namespace, name, container str
 	if w == nil {
 		return nil, errdefs.NotFoundf("pod %s/%s is not here", namespace, name)
 	}
-	if spec := w.pod().Spec.Containers; container != "" && (len(spec) == 0 || spec[0].Name != container) {
+	if container != "" && containerNamed(w.pod(), container) == nil {
 		return nil, errdefs.NotFoundf("the pod %s/%s has no container %q", namespace, name, container)
 	}
 	machine, err := p.Virtax.Machine.Get(ctx, &machinepb.GetRequest{Machine: id})
@@ -61,11 +61,12 @@ func (p *Provider) GetContainerLogs(
 		return nil, err
 	}
 	// Once the log is kept it is complete, and the machine may be about to stop.
-	kept := p.logPath(types.UID(machine.GetLabels()[state.LabelPodUID]))
+	beside := p.besideName(namespace, podName, containerName)
+	kept := p.logPath(types.UID(machine.GetLabels()[state.LabelPodUID]), beside)
 	if _, err := os.Stat(kept); err == nil || machine.GetPhase() == modelpb.Phase_PHASE_STOPPED {
 		return inside.KeptLog(kept, opts)
 	}
-	return p.streams.Logs(ctx, machine.GetId(), opts)
+	return p.streams.Of(beside).Logs(ctx, machine.GetId(), opts)
 }
 
 // RunInContainer is kubectl exec. The command runs as the user and in the directory of the container's own.
@@ -77,7 +78,11 @@ func (p *Provider) RunInContainer(
 	if err != nil {
 		return err
 	}
-	return p.streams.Exec(ctx, machine.GetId(), cmd, attach, execOptions(machine))
+	options := execOptions(machine)
+	if beside := p.besideName(namespace, podName, containerName); beside != "" {
+		options = inside.In(beside)
+	}
+	return p.streams.Exec(ctx, machine.GetId(), cmd, attach, options)
 }
 
 // AttachToContainer is kubectl attach, which virtax has no call for.

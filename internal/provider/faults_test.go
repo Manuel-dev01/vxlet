@@ -253,10 +253,10 @@ func TestHookOutputInEvent(t *testing.T) {
 func TestDeadline(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	pod := podOf("web", func(p *corev1.Pod) { p.Spec.ActiveDeadlineSeconds = proto.Int64(1) })
+	pod := podOf("web", func(p *corev1.Pod) { p.Spec.ActiveDeadlineSeconds = proto.Int64(4) }) // the start is told in whole seconds, so up to one less
 	r.create(pod)
 	r.ready(pod)
-	time.Sleep(3 * time.Second)
+	time.Sleep(5 * time.Second)
 	r.Wake()
 	time.Sleep(200 * time.Millisecond)
 	if r.status(pod).Phase != corev1.PodFailed {

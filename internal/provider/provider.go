@@ -407,7 +407,7 @@ type Running struct {
 	Forked bool
 }
 
-// Running lists the pods whose containers run.
+// Running lists the pods of which a container runs.
 func (p *Provider) Running() []Running {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -415,7 +415,8 @@ func (p *Provider) Running() []Running {
 	for _, uid := range p.names {
 		w := p.pods[uid]
 		w.mu.Lock()
-		if of := w.latest.Status.ContainerStatuses; w.machine != "" && len(of) > 0 && of[0].State.Running != nil {
+		if w.machine != "" && slices.ContainsFunc(slices.Concat(w.latest.Status.ContainerStatuses, w.latest.Status.InitContainerStatuses),
+			func(of corev1.ContainerStatus) bool { return of.State.Running != nil }) {
 			running = append(running, Running{Pod: w.latest.DeepCopy(), Machine: w.machine, Forked: w.forked})
 		}
 		w.mu.Unlock()

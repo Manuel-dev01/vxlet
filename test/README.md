@@ -19,4 +19,4 @@
 - `storage.sh`: claims, snapshots of a disk in use, clones, Postgres. It needs the CSI parts.
 - `move.sh`: a pod moves between two workers.
 
-**virtual-kubelet's suite.** Its pods have images named `foo`, `bar` and `baz`, since it was written for a provider that runs nothing. An admission policy in the test's namespace replaces them with nginx. No test is skipped. Two of them make a pod with three containers, which vxlet does not run, and are expected to fail.
+**virtual-kubelet's suite.** Its pods have images named `foo`, `bar` and `baz`, since it was written for a provider that runs nothing. An admission policy in the test's namespace replaces them with nginx. No test is skipped. Two of them make a pod with several containers.
