@@ -181,6 +181,7 @@ case_kubectl() {
   same yes "$(k exec "$pod" -- echo yes)" "what exec in a sleeping pod says"
   asleep
   k logs "$pod" | has '^started$' || fail "a sleeping pod has no logs"
+  eventually 60 all_are Ready # it wakes the others too
 }
 
 case_rollout() {

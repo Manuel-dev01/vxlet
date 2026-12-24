@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/virtual-kubelet/virtual-kubelet/node/api"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -112,15 +114,27 @@ func (g inGuest) AwaitRun(ctx context.Context, r *agentv1.AwaitRunRequest) (*age
 	}
 }
 
-func (g inGuest) Started(_ context.Context, r *agentv1.ContainerRequest) (*agentv1.ContainerAnswer, error) {
+func (g inGuest) Started(ctx context.Context, r *agentv1.ContainerRequest) (*agentv1.ContainerAnswer, error) {
+	if g.r.script == nil {
+		return g.Machine.Started(ctx, r)
+	}
 	return g.does("started "+r.GetName(), nil)
 }
 
-func (g inGuest) Kill(_ context.Context, r *agentv1.KillRequest) (*agentv1.ContainerAnswer, error) {
+func (g inGuest) Kill(ctx context.Context, r *agentv1.KillRequest) (*agentv1.ContainerAnswer, error) {
+	if g.r.script == nil {
+		return g.Machine.Kill(ctx, r)
+	}
 	return g.does("kill "+r.GetName(), func(s *script) { s.ends(r.GetName(), 143, false) })
 }
 
-func (g inGuest) End(context.Context, *agentv1.EndRequest) (*agentv1.EndAnswer, error) {
+func (g inGuest) End(ctx context.Context, r *agentv1.EndRequest) (*agentv1.EndAnswer, error) {
+	if g.r.script == nil {
+		if g.r.endFails.Add(-1) >= 0 {
+			return nil, status.Error(codes.Unavailable, "the agent starts again")
+		}
+		return g.Machine.End(ctx, r)
+	}
 	_, err := g.does("end", func(s *script) {
 		for _, name := range append([]string{""}, s.names...) {
 			s.ends(name, 143, true)

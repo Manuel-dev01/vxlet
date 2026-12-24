@@ -70,7 +70,7 @@ func describe(d *modelpb.Described) (description, error) {
 
 // inherit describes something made from another. It takes the labels and the tags of that one unless
 // others are given, and never its name. An empty set counts as none given, as in the TypeScript fake;
-// unverified until S3.
+// unverified.
 func inherit(d *modelpb.Described, from described) (description, error) {
 	made, err := describe(d)
 	if len(made.labels) == 0 {

@@ -29,6 +29,9 @@ type System interface {
 	// MountEmpty puts an empty directory over path: a tmpfs of at most size bytes (0 for no limit)
 	// when backing is empty, and the directory backing otherwise.
 	MountEmpty(path, backing string, size int64) error
+	// SubPath gives the path of a part of the volume at dir, and makes a directory when nothing is there. No link in
+	// the volume leads out of it.
+	SubPath(dir, part string) (string, error)
 	// Bind mounts the file or directory from over path as well.
 	Bind(from, path string, readOnly bool) error
 	// GiveToGroup gives a volume's files to a group, which may then read and write them all. What is mounted inside of

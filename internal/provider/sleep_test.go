@@ -786,6 +786,31 @@ func TestAnnotationTakenAway(t *testing.T) {
 	}
 }
 
+// A ReplicaSet lets go of a pod whose labels are changed, as somebody does who wants to look into it, and of all when it
+// is deleted without them. Such a pod is not to sleep for ever: nothing would wake it any more.
+func TestPodThatItsReplicaSetLetsGoWhileAsleep(t *testing.T) {
+	n := newNap(t)
+	pod := sleepy("web")
+	n.deploy(pod)
+	n.sleeps(pod)
+	now, err := n.kube.CoreV1().Pods("default").Get(t.Context(), "web", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now.OwnerReferences = nil
+	if now, err = n.kube.CoreV1().Pods("default").Update(t.Context(), now, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	_ = n.pods.Update(now)
+	_ = n.UpdatePod(t.Context(), now)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := n.RunInContainer(ctx, "default", "web", "main", []string{"true"}, quiet{}); err != nil {
+		t.Errorf("kubectl exec: %v", err)
+	}
+	n.ready(pod)
+}
+
 // With a relay of before, or one that forwards to somewhere else, pods stay awake and say why.
 func TestOldRelay(t *testing.T) {
 	for name, c := range map[string]struct {

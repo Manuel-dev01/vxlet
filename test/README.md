@@ -1,6 +1,6 @@
 # Tests
 
-`make test` needs no cluster: the provider runs against a fake virtax control plane ([virtax-go/testing/fakecontrol](../virtax-go/testing/fakecontrol)) and a fake Kubernetes API. What follows needs a cluster where vxlet runs, and `KUBECONFIG`. **None of it has been run on one yet.**
+`make test` needs no cluster: the provider runs against a fake virtax control plane ([virtax-go/testing/fakecontrol](../virtax-go/testing/fakecontrol)) and a fake Kubernetes API. What follows needs a cluster where vxlet runs, and `KUBECONFIG`. How each did on a real cluster is in [docs/testing.md](../docs/testing.md).
 
 | What | How |
 |---|---|
@@ -14,6 +14,7 @@
 - `net.sh`: Services, DNS, readiness, refusal without endpoints, a request as a pod's first command.
 - `relay.sh`: what the API server asks of the kubelet API, and `kubectl top`.
 - `hpa.sh`: Kubernetes' autoscaler, from requests to replicas that start by fork, and back.
+- `containers.sh`: init containers, sidecars and several containers in a pod.
 - `idle.sh`: pods that nobody uses sleep, and wake for a connection. It needs a relay with `wake_ports`.
 - `guestbook.sh`: the Kubernetes project's guestbook, unchanged.
 - `forkscale.sh`: replicas that share the first one's memory, and those that must not.

@@ -78,7 +78,11 @@ func (s *Streams) Logs(ctx context.Context, machine string, opts api.ContainerLo
 	// The kubelet takes the tail first, and then drops from it what is older than since. With the
 	// cluster doing the tail and the reader doing the rest, so does this.
 	ctx, cancel := context.WithCancel(ctx)
-	stream, err := s.lines(ctx, machine, opts.Follow, opts.Tail, opts.Previous)
+	back := 0
+	if opts.Previous {
+		back = 1
+	}
+	stream, err := s.lines(ctx, machine, opts.Follow, opts.Tail, back)
 	if err != nil {
 		cancel()
 		return nil, logsError(err)
@@ -86,10 +90,11 @@ func (s *Streams) Logs(ctx context.Context, machine string, opts api.ContainerLo
 	return newLogReader(stream, cancel, opts), nil
 }
 
-// lines are those of the log, or its last ones when tail is more than 0.
-func (s *Streams) lines(ctx context.Context, machine string, follow bool, tail int, previous bool) (lines, error) {
+// lines are those of the log, or its last ones when tail is more than 0. The log of a container that the agent runs is
+// that of one run, by how many runs it is before the newest. For the main container it has all of them.
+func (s *Streams) lines(ctx context.Context, machine string, follow bool, tail, back int) (lines, error) {
 	if s.container != "" {
-		return s.besideLines(ctx, machine, follow, tail, previous)
+		return s.besideLines(ctx, machine, follow, tail, back)
 	}
 	request := &insidepb.LogsRequest{Machine: machine, Follow: &follow}
 	if tail > 0 {
@@ -143,7 +148,7 @@ func (r *logReader) next() {
 	if at.Before(r.since) {
 		return
 	}
-	// The line comes without its newline. That is unverified until S3.
+	// The line comes without its newline. That is unverified.
 	var text []byte
 	if r.timestamps {
 		text = append(at.AppendFormat(text, timestampFormat), ' ')
@@ -321,7 +326,7 @@ var signals = strings.Fields(`HUP INT QUIT ILL TRAP ABRT BUS FPE KILL USR1 SEGV 
 	STKFLT CHLD CONT STOP TSTP TTIN TTOU URG XCPU XFSZ VTALRM PROF WINCH IO PWR SYS`)
 
 // signalNumber is 0 for a signal it does not know. That the cluster says "KILL", and not "SIGKILL" or
-// "9", is unverified until S3, so all three are read.
+// "9", is unverified, so all three are read.
 func signalNumber(name string) int {
 	if number, err := strconv.Atoi(name); err == nil && number > 0 && number < 65 {
 		return number
@@ -435,7 +440,7 @@ func (s *Streams) Connect(ctx context.Context, machine, address string, port int
 		switch {
 		case err == nil:
 			// The API has no message for the end of one side. That the cluster passes this on to the port
-			// as such an end, and keeps the other direction open, is unverified until S3.
+			// as such an end, and keeps the other direction open, is unverified.
 			_ = tunnel.CloseSend()
 			if ctx.Err() == nil {
 				quiet.Reset(s.quiet)

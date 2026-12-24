@@ -209,8 +209,8 @@ func (s diskServer) Remove(_ context.Context, r *diskpb.RemoveRequest) (*diskpb.
 	if user := s.userOf(d.Id, nil); user != nil {
 		return nil, diskInUse(d.Id, user.Id)
 	}
-	// A point holds its frozen disks. That it does not hold the disks it was captured from is unverified
-	// until S2. The TypeScript fake removes a frozen disk; the docs say that one a point holds stays.
+	// A point holds its frozen disks. That it does not hold the disks it was captured from is unverified. The
+	// TypeScript fake removes a frozen disk; the docs say that one a point holds stays.
 	for _, p := range s.points.all() {
 		for _, held := range p.Disks {
 			if held.GetDisk() == d.Id {

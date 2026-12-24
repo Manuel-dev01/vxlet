@@ -30,7 +30,7 @@ type Handler struct {
 // It returns early only when opening the stream again cannot help: the key is not accepted, the
 // request is refused, the cluster has no such call, or the client was closed.
 //
-// Unverified until spike S3 has run against a cluster:
+// Not checked, since it takes several control nodes or a long history:
 //   - Whether an event's position (at) means the same on every control node and stays so after the
 //     leader changes. The docs call it the position in the cluster's history, and Follow relies on
 //     that. If another node counts from elsewhere, a cursor ahead of its count would hold events

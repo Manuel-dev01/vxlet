@@ -59,7 +59,7 @@ func (l Linux) Address() (netip.Addr, error) {
 	return netip.Addr{}, fmt.Errorf("%s has no IPv4 address", l.Device)
 }
 
-// BootID reads it each time: whether it stays the same in a fork is one of S1's questions.
+// BootID reads it each time. A fork has the memory of its source, and so the same one.
 func (Linux) BootID() string {
 	text, _ := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	return strings.TrimSpace(string(text))
@@ -176,6 +176,22 @@ func (Linux) MountEmpty(path, backing string, size int64) error {
 		options += fmt.Sprintf(",size=%d", size)
 	}
 	return unix.Mount("tmpfs", path, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, options)
+}
+
+// SubPath gives the path without a link in it. Nothing of the pod runs yet that could put one there afterwards.
+func (Linux) SubPath(dir, part string) (string, error) {
+	volume, err := openTree(dir)
+	if err != nil {
+		return "", err
+	}
+	defer volume.close()
+	fd, err := volume.reach(part, true, 0o777)
+	if err != nil {
+		return "", err
+	}
+	defer unix.Close(fd)
+	name, err := volume.name(fd)
+	return filepath.Join(dir, name), err
 }
 
 // Bind mounts from over path. The pod's processes are in another mount namespace than the agent: they are given a mount

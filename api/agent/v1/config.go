@@ -47,6 +47,8 @@ type Config struct {
 	// Restart and Root stay empty: they come from the machine, which then runs "agent exec --managed" as root. Without
 	// it, init has set the user already.
 	Main *ConfigContainer `json:"main,omitempty"`
+	// StopSignal is the main container's in a pod that has others and no Main: the agent ends it then, and not init.
+	StopSignal string `json:"stopSignal,omitempty"`
 	// Generation counts the identities a machine's memory has had: 1 for a pod started cold, and
 	// one more for each fork.
 	Generation uint64 `json:"generation"`

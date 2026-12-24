@@ -112,7 +112,9 @@ type rig struct {
 	script *script
 	// reidentify answers in the place of the agents, when it is set and gives something.
 	reidentify atomic.Pointer[func(*agentv1.Identity) (*agentv1.Reidentified, error)]
-	nap        atomic.Pointer[nap] // sleep_test.go
+	nap        atomic.Pointer[nap]      // sleep_test.go
+	boots      func(*guesttest.Machine) // beside_real_test.go
+	endFails   atomic.Int32             // so many calls to End fail
 
 	mu   sync.Mutex
 	told []*corev1.Pod
@@ -130,6 +132,9 @@ func newRig(t *testing.T, options ...fakecontrol.Option) *rig {
 	r.logs = t.TempDir()
 	r.cluster = fakecontrol.New(t, append(options, fakecontrol.GuestService(agentv1.ServiceName, func(host fakecontrol.Host, from any) fakecontrol.Guest {
 		in := inGuest{boot(host, from), r}
+		if r.boots != nil && from == nil {
+			r.boots(in.Machine)
+		}
 		r.agents.Store(host.Machine(), in)
 		return in
 	}))...)

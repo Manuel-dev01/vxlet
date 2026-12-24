@@ -40,7 +40,7 @@ func (c *Control) EndEvents() {
 // happen adds an event. With c.mu held. An event is never changed once it is here.
 //
 // The fake tells of what the docs name. A cluster also has an event Changed; which changes it tells of
-// is unverified until S3, so the fake keeps quiet about a change that has no event of its own.
+// is unverified, so the fake keeps quiet about a change that has no event of its own.
 func (c *Control) happen(event *clusterapi.Event) {
 	c.at++
 	event.At, event.Time = c.at, now()
@@ -56,7 +56,7 @@ func (c *Control) trim() {
 }
 
 // Events goes on from the start of the ring when after is older than that, and says nothing of what is
-// missing. A follower that is slower than the ring misses events in the same way. Unverified until S3:
+// missing. A follower that is slower than the ring misses events in the same way. Unverified:
 // a cluster may refuse such a position instead.
 func (s clusterServer) Events(r *clusterapi.EventsRequest, stream clusterapi.Cluster_EventsServer) error {
 	s.mu.Lock()

@@ -32,7 +32,7 @@ type store struct {
 func (s *store) put(name string, value []byte) {
 	if _, ok := s.values[name]; !ok {
 		s.Secrets = append(s.Secrets, name)
-		slices.Sort(s.Secrets) // control's order is unverified until S3
+		slices.Sort(s.Secrets) // control's order is unverified
 	}
 	s.values[name], s.set[name] = value, now()
 }
@@ -75,7 +75,7 @@ func refsOf(environment *modelpb.Environment) []*modelpb.SecretRef {
 }
 
 // environmentThere refuses an environment that names a store or a secret that does not exist. The
-// TypeScript fake looks at the stores of env_from alone. Unverified for single secrets until S3.
+// TypeScript fake looks at the stores of env_from alone. Unverified for single secrets.
 func (c *Control) environmentThere(environment *modelpb.Environment) error {
 	for _, id := range environment.GetEnvFrom() {
 		if _, err := c.store(id); err != nil {
@@ -92,7 +92,7 @@ func (c *Control) environmentThere(environment *modelpb.Environment) error {
 
 // usedBy is the machines that refer to a secret. One that takes the whole store does not name the
 // secret, so it holds the store and not each secret. Points hold neither: the proto does not count them
-// among what refers to a secret. Both unverified until S3.
+// among what refers to a secret. Both unverified.
 func (c *Control) usedBy(store, name string) []string {
 	var used []string
 	for _, m := range c.machines.all() {
@@ -168,7 +168,7 @@ func (s secretServer) Set(_ context.Context, r *secretpb.SetRequest) (*modelpb.S
 }
 
 // SetAll refuses to drop a secret that a machine refers to. The docs say that such a secret cannot be
-// removed, and not that this counts as removing it. Unverified until S3.
+// removed, and not that this counts as removing it. Unverified.
 func (s secretServer) SetAll(_ context.Context, r *secretpb.SetAllRequest) (*modelpb.SecretStore, error) {
 	if len(r.GetSecrets()) == 0 { // as a real cluster showed
 		return nil, notGiven("secrets")

@@ -189,7 +189,7 @@ func (c *Control) run(m *machine) bool {
 		guests = map[string]*guest{}
 		if from != nil {
 			// Its programs go on from the point with the configuration they had, so init does not
-			// configure them again. Unverified until S1 and S3. What Inside.Services changed since
+			// configure them again. Unverified. What Inside.Services changed since
 			// comes after the start, as for any running machine.
 			for _, name := range slices.Sorted(maps.Keys(from.memory)) {
 				had := from.memory[name]
@@ -217,7 +217,7 @@ func (c *Control) run(m *machine) bool {
 }
 
 // startGuest starts a service from nothing. Init may start the main command, and the cluster report the
-// machine as running, before this is done; here the services come first. Unverified until S1.
+// machine as running, before this is done; here the services come first. Unverified.
 func (c *Control) startGuest(machine string, use *modelpb.UsesService) *guest {
 	g := c.newGuest(machine, use, nil)
 	c.configure(machine, g, initpb.Why_WHY_STARTED)

@@ -94,6 +94,8 @@ message KillRequest {
   // Empty for the main container. With Config.Main its own name is good as well.
   string name = 2;
   uint32 grace_ms = 3;
+  // The run that is to end, by its start. When another one goes on by now nothing is done. 0 is for any.
+  int64 started_unix_ms = 4;
 }
 
 message EndRequest {

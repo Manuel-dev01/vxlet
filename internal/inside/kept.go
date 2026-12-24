@@ -32,11 +32,22 @@ const (
 	logSlack = 500 * time.Millisecond
 )
 
-// LastLines are the last lines that the container's command wrote in a run from one time to another.
-func (s *Streams) LastLines(ctx context.Context, machine string, from, to time.Time) (string, error) {
+// LastLines are the last lines that the container's command wrote in a run from one time to another. back is how many
+// runs were known to follow it.
+func (s *Streams) LastLines(ctx context.Context, machine string, back int, from, to time.Time) (string, error) {
+	text, err := s.lastLines(ctx, machine, back, from, to)
+	if s.container == "" || text != "" || err != nil {
+		return text, err
+	}
+	// Another run can have begun meanwhile, and then the log is one further back. Else there is no such run.
+	text, _ = s.lastLines(ctx, machine, back+1, from, to)
+	return text, nil
+}
+
+func (s *Streams) lastLines(ctx context.Context, machine string, back int, from, to time.Time) (string, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stream, err := s.lines(ctx, machine, false, 4*quotedLines, false) // a later run has some of them
+	stream, err := s.lines(ctx, machine, false, 4*quotedLines, back) // a later run has some of them
 	if err != nil {
 		return "", logsError(err)
 	}
@@ -63,7 +74,7 @@ func (s *Streams) LastLines(ctx context.Context, machine string, from, to time.T
 func (s *Streams) KeepLog(ctx context.Context, machine, path string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stream, err := s.lines(ctx, machine, false, 0, false)
+	stream, err := s.lines(ctx, machine, false, 0, 0)
 	if err != nil {
 		return logsError(err)
 	}

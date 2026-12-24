@@ -23,7 +23,7 @@ type pointServer struct {
 type point struct {
 	*modelpb.Point
 	// inside is not in the answers, as in the TypeScript fake, although the message has a field for it.
-	// Unverified until S3.
+	// Unverified.
 	inside   *modelpb.Inside
 	on       string          // the worker it was captured on
 	captured bool            // memory is taken

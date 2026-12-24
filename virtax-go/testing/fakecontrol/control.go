@@ -21,8 +21,8 @@
 // An answer means that the change was agreed on, and the work comes after it. Follow the events, use
 // client.UntilPhase, or call Idle, to see it done.
 //
-// Where the documentation does not say how a cluster behaves, a comment says "unverified until S3" (the
-// spike that asks a real cluster), and the fake does what is hardest on the caller.
+// Where the documentation does not say how a cluster behaves, a comment says that it is unverified, and the fake does
+// what is hardest on the caller.
 package fakecontrol
 
 import (
@@ -126,7 +126,7 @@ func PointsReadyAfter(d time.Duration) Option { return func(c *Control) { c.read
 
 // EndedOnRestart makes EndCommand set Placed.ended also when init starts the command again. The docs say
 // that only the logs show those ends, so the fake leaves Placed as it is without this option.
-// Unverified until S1 and S3.
+// Unverified.
 func EndedOnRestart() Option { return func(c *Control) { c.endedOnRestart = true } }
 
 // New starts a fake cluster, which ends with the test.
@@ -144,7 +144,7 @@ func New(t testing.TB, opts ...Option) *Control {
 		workers:   []*worker{newWorker("worker-1")},
 		addresses: map[string]uint32{},
 		images:    map[string]image{},
-		ring:      50000, // what a control node is said to keep; unverified until S3
+		ring:      50000, // what a control node is said to keep; unverified
 		streaming: make(chan struct{}),
 	}
 	for _, opt := range opts {

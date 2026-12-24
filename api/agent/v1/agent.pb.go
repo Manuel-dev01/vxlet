@@ -431,8 +431,10 @@ type KillRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Token string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
 	// Empty for the main container. With Config.Main its own name is good as well.
-	Name          string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	GraceMs       uint32 `protobuf:"varint,3,opt,name=grace_ms,json=graceMs,proto3" json:"grace_ms,omitempty"`
+	Name    string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	GraceMs uint32 `protobuf:"varint,3,opt,name=grace_ms,json=graceMs,proto3" json:"grace_ms,omitempty"`
+	// The run that is to end, by its start. When another one goes on by now nothing is done. 0 is for any.
+	StartedUnixMs int64 `protobuf:"varint,4,opt,name=started_unix_ms,json=startedUnixMs,proto3" json:"started_unix_ms,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -484,6 +486,13 @@ func (x *KillRequest) GetName() string {
 func (x *KillRequest) GetGraceMs() uint32 {
 	if x != nil {
 		return x.GraceMs
+	}
+	return 0
+}
+
+func (x *KillRequest) GetStartedUnixMs() int64 {
+	if x != nil {
+		return x.StartedUnixMs
 	}
 	return 0
 }
@@ -2235,11 +2244,12 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\x10ContainerRequest\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\"\x11\n" +
-	"\x0fContainerAnswer\"R\n" +
+	"\x0fContainerAnswer\"z\n" +
 	"\vKillRequest\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x19\n" +
-	"\bgrace_ms\x18\x03 \x01(\rR\agraceMs\"=\n" +
+	"\bgrace_ms\x18\x03 \x01(\rR\agraceMs\x12&\n" +
+	"\x0fstarted_unix_ms\x18\x04 \x01(\x03R\rstartedUnixMs\"=\n" +
 	"\n" +
 	"EndRequest\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12\x19\n" +

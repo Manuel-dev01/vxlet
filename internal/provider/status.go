@@ -329,7 +329,7 @@ func addressOf(machine *clusterpb.Placed) string {
 }
 
 // signalNumber is the number Linux has for a signal, and 0 for one it does not name so. Whether virtax says
-// KILL or SIGKILL is unverified until S3.
+// KILL or SIGKILL is unverified.
 func signalNumber(name string) int32 {
 	return map[string]int32{"HUP": 1, "INT": 2, "QUIT": 3, "ILL": 4, "TRAP": 5, "ABRT": 6, "BUS": 7, "FPE": 8, "KILL": 9,
 		"USR1": 10, "SEGV": 11, "USR2": 12, "PIPE": 13, "ALRM": 14, "TERM": 15}[strings.TrimPrefix(strings.ToUpper(name), "SIG")]
