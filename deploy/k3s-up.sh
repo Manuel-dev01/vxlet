@@ -2,7 +2,7 @@
 # Runs a k3s server in a virtax machine and writes a kubeconfig that reaches it.
 #
 #   deploy/k3s-up.sh [--cluster dev] [--server-ip ADDRESS] [--public-port 30643]
-#                    [--k3s-tag v1.37.4-k3s1] [--kubeconfig FILE]
+#                    [--k3s-tag v1.37.4-k3s1] [--memory 4G] [--kubeconfig FILE]
 #
 # Every object is looked up by its labels before it is made, so a run that stopped
 # half-way is finished by the next one. A k3s machine that exists is kept as it
@@ -15,13 +15,14 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=lib.sh
 . "$here/lib.sh"
 
-cluster=dev server_ip="" public_port=30643 k3s_tag=v1.37.4-k3s1 kubeconfig=""
+cluster=dev server_ip="" public_port=30643 k3s_tag=v1.37.4-k3s1 memory=4G kubeconfig=""
 while [ $# -gt 0 ]; do
   case $1 in
     --cluster) need_value "$1" "$@"; cluster=$2; shift 2 ;;
     --server-ip) need_value "$1" "$@"; server_ip=$2; shift 2 ;;
     --public-port) need_value "$1" "$@"; public_port=$2; shift 2 ;;
     --k3s-tag) need_value "$1" "$@"; k3s_tag=$2; shift 2 ;;
+    --memory) need_value "$1" "$@"; memory=$2; shift 2 ;;
     --kubeconfig) need_value "$1" "$@"; kubeconfig=$2; shift 2 ;;
     -h | --help) sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p}' "$0"; exit 0 ;;
     *) die "unknown word: $1 (see --help)" ;;
@@ -33,6 +34,7 @@ kubeconfig=${kubeconfig:-$HOME/.kube/config-vxlet-$cluster}
 server_ip=${server_ip:-$(server_address)}
 [[ $server_ip =~ ^[0-9]+(\.[0-9]+){3}$ ]] || die "cannot tell the server's address: give --server-ip"
 [[ $public_port =~ ^[0-9]{1,5}$ ]] || die "--public-port $public_port is no port"
+[[ $memory =~ ^[0-9]+[GM]$ ]] || die "--memory $memory is no size, such as 4G"
 
 # It holds the cluster's admin key, so it never goes where git could pick it up.
 mkdir -p "$(dirname "$kubeconfig")"
@@ -102,7 +104,7 @@ if [ -z "$machine" ]; then
   )
   say "making the machine k3s-$cluster"
   machine=$(vx machine create "$boot" --name "k3s-$cluster" "${of_k3s[@]}" \
-    --cpus 2 --memory 4G --net "eth0=$network" --block "data=$data:/var/lib/rancher/k3s" \
+    --cpus 2 --memory "$memory" --net "eth0=$network" --block "data=$data:/var/lib/rancher/k3s" \
     --when-it-ends restart --json -- "${k3s[@]}" | jq -r .id)
   made "$machine" "the machine"
 else

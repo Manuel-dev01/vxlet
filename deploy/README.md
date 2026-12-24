@@ -61,6 +61,8 @@ export KUBECONFIG=~/.kube/config-vxlet-dev
 kubectl get --raw /readyz
 ```
 
+On a server with 8 GB, add `--memory 2G` to `k3s-up.sh`. Waking a hibernated machine brings all of its memory back at once, used or not, and virtax starts a machine only when its whole memory is free right now. To get memory back after a wake, stop the machine and start it again with `vx machine stop` and `vx machine start`: k3s keeps its data on a disk.
+
 **6. vxlet.** Try it in the terminal first: `make build && bin/vxlet up`. It logs `the node is up`, and Ctrl-C ends it. Then run it as a service:
 
 ```bash

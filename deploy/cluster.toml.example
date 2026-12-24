@@ -42,14 +42,14 @@ blocks = ["SERVER_IP/32"]
 # [[cluster.host_services]]
 # name = "vxlet-kubelet"
 # at = "10.64.255.250"
-# image = "ghcr.io/manuel-dev01/vxlet-kubelet-relay:v0.1.0"
+# image = "ghcr.io/manuel-dev01/vxlet-kubelet-relay:v0.1.1"
 # config = { target = "127.0.0.1:10250" }
 
 # In every pod's machine: probes, Service networking, and a new identity after a
 # fork. The virtax docs show `command` as a path from the root of the image.
 # [[cluster.guest_services]]
 # name = "vxlet-agent"
-# image = "ghcr.io/manuel-dev01/vxlet-agent:v0.1.0"
+# image = "ghcr.io/manuel-dev01/vxlet-agent:v0.1.1"
 # command = ["/agent"]
 # hooks = ["before-capture", "after-start-from-point", "after-wake"]
 
