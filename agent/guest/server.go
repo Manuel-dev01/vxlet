@@ -169,8 +169,8 @@ func (s *Server) Configure(ctx context.Context, request *initpb.ConfigureRequest
 		s.log.Error("the configuration is not one of vxlet's")
 		return nil, status.Error(codes.InvalidArgument, "the configuration is not one of vxlet's")
 	}
-	if config.Version != agentv1.ConfigVersion {
-		return nil, status.Errorf(codes.InvalidArgument, "the configuration has version %d, and this agent reads %d", config.Version, agentv1.ConfigVersion)
+	if config.Version < agentv1.ConfigVersion || config.Version > agentv1.ConfigVersionBinds {
+		return nil, status.Errorf(codes.InvalidArgument, "the configuration has version %d, and this agent reads up to %d", config.Version, agentv1.ConfigVersionBinds)
 	}
 	if config.Generation == 0 {
 		return nil, status.Error(codes.InvalidArgument, "the configuration has no generation: the first is 1")
@@ -267,7 +267,7 @@ func (s *Server) keepOwner() {
 // makeVolumes makes the volumes that are not there, and sees to it that it is tried again when one
 // cannot be made.
 func (s *Server) makeVolumes() {
-	err := s.makeEmptyDirs(s.config.EmptyDirs)
+	err := s.mountVolumes(s.config)
 	if err == nil {
 		s.missing = ""
 		s.makeMainDir()                 // a volume can be over it now
@@ -275,7 +275,7 @@ func (s *Server) makeVolumes() {
 		return
 	}
 	s.missing = "a volume could not be made: " + err.Error()
-	s.warn("an emptyDir could not be made", err)
+	s.warn("a volume could not be made", err)
 	if s.retrying {
 		return
 	}

@@ -409,6 +409,22 @@ func TestKernelMounts(t *testing.T) {
 	if err := os.WriteFile(memory+"/big", make([]byte, 2<<20), 0o644); !errors.Is(err, unix.ENOSPC) {
 		t.Errorf("wrote 2 MiB to a volume of 1 MiB: %v", err)
 	}
+	// One file of a volume, at a place where it can only be read.
+	source, place := memory+"/file", backing+"/file"
+	if err := errors.Join(os.Truncate(memory+"/big", 0), os.WriteFile(source, []byte("one"), 0o644), os.WriteFile(place, nil, 0o644), system.Bind(source, place, true)); err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Unmount(place, 0)
+	text, err := os.ReadFile(place)
+	if !system.Mounted(place) || string(text) != "one" || err != nil {
+		t.Errorf("the file has %q there, %v", text, err)
+	}
+	if err := os.WriteFile(place, []byte("two"), 0o644); !errors.Is(err, unix.EROFS) {
+		t.Errorf("wrote where it can only be read: %v", err)
+	}
+	if err := os.WriteFile(source, []byte("two"), 0o644); err != nil {
+		t.Errorf("the volume itself can no longer be written: %v", err)
+	}
 	if err := system.Sync(); err != nil {
 		t.Error(err)
 	}

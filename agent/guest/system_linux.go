@@ -113,6 +113,17 @@ func (Linux) MountEmpty(path, backing string, size int64) error {
 	return unix.Mount("tmpfs", path, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, options)
 }
 
+// Bind mounts from over path. A mount takes MS_RDONLY only once it is there.
+func (Linux) Bind(from, path string, readOnly bool) error {
+	if err := unix.Mount(from, path, "", unix.MS_BIND, ""); err != nil || !readOnly {
+		return err
+	}
+	if err := unix.Mount("", path, "", unix.MS_BIND|unix.MS_REMOUNT|unix.MS_RDONLY, ""); err != nil {
+		return errors.Join(err, unix.Unmount(path, unix.MNT_DETACH))
+	}
+	return nil
+}
+
 // Sync writes back the root file system alone.
 func (Linux) Sync() error {
 	root, err := os.Open("/")

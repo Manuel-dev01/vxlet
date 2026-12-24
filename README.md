@@ -131,7 +131,7 @@ A pod that asks for one of these is refused with a reason, and never run differe
 
 - more than one container, or init containers;
 - `hostNetwork`, `hostPID`, `hostIPC`, `hostPort`, and operating systems other than Linux;
-- `hostPath`, raw block volumes, `subPath` on a persistent volume, and an `emptyDir` or persistent volume mounted at two paths.
+- `hostPath` and raw block volumes, and a part of a volume mounted at `/run`.
 
 These parts of a pod are not applied. The pod runs, and vxlet's log says so:
 

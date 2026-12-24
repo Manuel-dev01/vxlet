@@ -178,22 +178,72 @@ func (s *Server) writeNames(config *agentv1.Config, address string) error {
 	return errors.Join(failed...)
 }
 
-// makeEmptyDirs makes the pod's emptyDir volumes. One that is there already stays as it is: an emptyDir
-// lives as long as its pod, and a fork keeps what its source had in it. It stops at the first that cannot
-// be made: made later, it would hide those inside it.
-func (s *Server) makeEmptyDirs(dirs []agentv1.ConfigEmptyDir) error {
-	order := make([]int, len(dirs)) // the place in the list names the backing directory, so it is kept
-	for i := range order {
-		order[i] = i
+// mountVolumes makes the pod's emptyDir volumes and mounts what is in VolumesDir at its places. A volume that is
+// there already stays as it is: an emptyDir lives as long as its pod, and a fork keeps what its source had in it. It
+// stops at the first that cannot be made: made later, it would hide those inside it.
+func (s *Server) mountVolumes(config *agentv1.Config) error {
+	type step struct {
+		at   string
+		make func() error
+	}
+	var hidden, seen []step
+	for i, dir := range config.EmptyDirs {
+		// The place in the list names the backing directory.
+		one := step{dir.Path, func() error { return s.makeEmptyDir(dir, s.path(fmt.Sprintf("%s/%d", backingDir, i))) }}
+		if strings.HasPrefix(dir.Path, agentv1.VolumesDir+"/") {
+			hidden = append(hidden, one)
+		} else {
+			seen = append(seen, one)
+		}
+	}
+	for _, bind := range config.Binds {
+		seen = append(seen, step{bind.Path, func() error { return s.bind(bind) }})
 	}
 	// A volume inside another one goes on top of it.
-	slices.SortStableFunc(order, func(a, b int) int { return strings.Compare(dirs[a].Path, dirs[b].Path) })
-	for _, i := range order {
-		if err := s.makeEmptyDir(dirs[i], s.path(fmt.Sprintf("%s/%d", backingDir, i))); err != nil {
-			return fmt.Errorf("emptyDir %s: %w", dirs[i].Path, err)
+	slices.SortStableFunc(seen, func(a, b step) int { return strings.Compare(a.at, b.at) })
+	for _, one := range append(hidden, seen...) {
+		if err := one.make(); err != nil {
+			return fmt.Errorf("the volume at %s: %w", one.at, err)
 		}
 	}
 	return nil
+}
+
+// bind mounts a volume that is in VolumesDir, or a part of it, at its place.
+func (s *Server) bind(bind agentv1.ConfigBind) error {
+	at := s.path(bind.Path)
+	over, err := s.initMounted(bind.Path)
+	if err != nil || s.system.Mounted(at) && !over {
+		return err
+	}
+	if bind.Disk && !s.system.Mounted(s.path(bind.From)) {
+		return errors.New("its disk is not mounted")
+	}
+	from := s.path(bind.From + "/" + bind.SubPath)
+	what, err := os.Stat(from)
+	if errors.Is(err, fs.ErrNotExist) {
+		if err = errors.Join(os.MkdirAll(from, 0o777), os.Chmod(from, 0o777)); err == nil {
+			what, err = os.Stat(from)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if what.IsDir() {
+		err = os.MkdirAll(at, 0o755)
+	} else if err = os.MkdirAll(filepath.Dir(at), 0o755); err == nil {
+		var file *os.File
+		if file, err = os.OpenFile(at, os.O_CREATE|os.O_RDONLY, 0o644); err == nil {
+			err = file.Close()
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if err := s.system.Bind(from, at, bind.ReadOnly); err != nil || !over {
+		return err
+	}
+	return put(s.path(overFile(bind.Path)), []byte(s.system.BootID()), 0o644)
 }
 
 func (s *Server) makeEmptyDir(dir agentv1.ConfigEmptyDir, backing string) error {

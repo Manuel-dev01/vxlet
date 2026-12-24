@@ -467,6 +467,75 @@ func TestSecretInTheCommandIsWarnedOf(t *testing.T) {
 	}
 }
 
+// A volume in parts, at several places or only to be read is mounted out of sight and bound to its places.
+func TestVolumesThatAreBound(t *testing.T) {
+	empty := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory, SizeLimit: ptr(resource.MustParse("1Mi"))}}
+	claim := corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "data"}}
+	app := corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "app"}, Items: []corev1.KeyToPath{{Key: "MODE", Path: "mode"}}}}
+	const at = agentv1.VolumesDir
+	whole := agentv1.ConfigEmptyDir{Path: at + "/v", Memory: true, SizeBytes: 1 << 20}
+	for _, c := range []struct {
+		name   string
+		source corev1.VolumeSource
+		mounts []corev1.VolumeMount // of v, which has the source, and of app
+		dirs   []agentv1.ConfigEmptyDir
+		binds  []agentv1.ConfigBind
+		disk   string // where the disk is
+		file   string // where the file of app is
+	}{
+		{"whole, once and to write", empty, []corev1.VolumeMount{{Name: "v", MountPath: "/a/"}},
+			[]agentv1.ConfigEmptyDir{{Path: "/a", Memory: true, SizeBytes: 1 << 20}}, nil, "", ""},
+		{"at two places", empty, []corev1.VolumeMount{{Name: "v", MountPath: "/a/"}, {Name: "v", MountPath: "/b", SubPath: "x/y"}},
+			[]agentv1.ConfigEmptyDir{whole}, []agentv1.ConfigBind{{Path: "/a", From: at + "/v"}, {Path: "/b", From: at + "/v", SubPath: "x/y"}}, "", ""},
+		{"a part", empty, []corev1.VolumeMount{{Name: "v", MountPath: "/a", SubPathExpr: "$(MODE)-1"}},
+			[]agentv1.ConfigEmptyDir{whole}, []agentv1.ConfigBind{{Path: "/a", From: at + "/v", SubPath: "prod-1"}}, "", ""},
+		{"a subPath that is all of it", empty, []corev1.VolumeMount{{Name: "v", MountPath: "/a", SubPath: "./"}},
+			[]agentv1.ConfigEmptyDir{{Path: "/a", Memory: true, SizeBytes: 1 << 20}}, nil, "", ""},
+		{"a part of a disk", claim, []corev1.VolumeMount{{Name: "v", MountPath: "/var/lib/postgresql/data", SubPath: "pg"}},
+			nil, []agentv1.ConfigBind{{Path: "/var/lib/postgresql/data", From: at + "/v", SubPath: "pg", Disk: true}}, at + "/v", ""},
+		{"a disk to read", claim, []corev1.VolumeMount{{Name: "v", MountPath: "/d", ReadOnly: true}},
+			nil, []agentv1.ConfigBind{{Path: "/d", From: at + "/v", Disk: true, ReadOnly: true}}, at + "/v", ""},
+		{"files inside another volume", claim, []corev1.VolumeMount{{Name: "app", MountPath: "/d/conf"}, {Name: "v", MountPath: "/d"}},
+			nil, []agentv1.ConfigBind{{Path: "/d/conf", From: at + "/app/0", ReadOnly: true}}, "/d", at + "/app/0/mode"},
+		{"one file inside another volume", claim, []corev1.VolumeMount{{Name: "v", MountPath: "/d"}, {Name: "app", MountPath: "/d/mode.txt", SubPath: "mode"}},
+			nil, []agentv1.ConfigBind{{Path: "/d/mode.txt", From: at + "/app/0", SubPath: "file", ReadOnly: true}}, "/d", at + "/app/0/file"},
+		{"files beside another volume", claim, []corev1.VolumeMount{{Name: "app", MountPath: "/data"}, {Name: "v", MountPath: "/d"}},
+			nil, nil, "/d", "/data/mode"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			plan := mustPlan(t, input(func(p *corev1.Pod, k *corev1.Container) {
+				p.Spec.Volumes, k.VolumeMounts = []corev1.Volume{{Name: "v", VolumeSource: c.source}, {Name: "app", VolumeSource: app}}, c.mounts
+				k.Env = []corev1.EnvVar{{Name: "MODE", Value: "prod"}}
+			}))
+			if !reflect.DeepEqual(plan.Agent.EmptyDirs, c.dirs) {
+				t.Errorf("dirs %+v, want %+v", plan.Agent.EmptyDirs, c.dirs)
+			}
+			if !reflect.DeepEqual(plan.Agent.Binds, c.binds) {
+				t.Errorf("binds %+v, want %+v", plan.Agent.Binds, c.binds)
+			}
+			version := agentv1.ConfigVersion
+			if len(c.binds) > 0 {
+				version = agentv1.ConfigVersionBinds
+			}
+			if plan.Agent.Version != version {
+				t.Errorf("version %d, want %d", plan.Agent.Version, version)
+			}
+			disk, file := "", ""
+			for _, d := range plan.request.GetDevices() {
+				if b := d.GetBlock(); b != nil {
+					disk = b.GetMountAt()
+				}
+			}
+			for _, f := range inside(plan).GetEnvironment().GetFiles() {
+				file = f.GetPath()
+			}
+			if disk != c.disk || file != c.file {
+				t.Errorf("the disk is at %q and the file at %q, want %q and %q", disk, file, c.disk, c.file)
+			}
+		})
+	}
+}
+
 func TestVolumes(t *testing.T) {
 	db := corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "db", DefaultMode: ptr(int32(0o400))}}
 	app := func(items ...corev1.KeyToPath) corev1.VolumeSource {
@@ -529,7 +598,6 @@ func TestVolumes(t *testing.T) {
 		})
 	}
 
-	twice := []corev1.VolumeMount{{Name: "v", MountPath: "/a"}, {Name: "v", MountPath: "/b"}}
 	for _, c := range []struct {
 		name    string
 		source  corev1.VolumeSource
@@ -542,9 +610,8 @@ func TestVolumes(t *testing.T) {
 		{"nfs", corev1.VolumeSource{NFS: &corev1.NFSVolumeSource{}}, nil, ReasonUnsupported, "kind", false},
 		{"secret not there, even when not mounted", corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "nope"}}, nil, ReasonConfig, `secret "nope" not found`, true},
 		{"key not there", app(corev1.KeyToPath{Key: "K", Path: "k"}), mount("/c"), ReasonConfig, "non-existent key K", true},
-		{"claim mounted twice", claim, twice, ReasonUnsupported, "two paths", false},
-		{"emptyDir mounted twice", empty, twice, ReasonUnsupported, "two paths", false},
-		{"claim with a subPath", claim, sub("/d", "x"), ReasonUnsupported, "subPath", false},
+		{"emptyDir at /run in part", empty, sub("/run", "x"), ReasonUnsupported, "only be mounted whole", false},
+		{"claim with a subPath out of it", claim, sub("/d", "a/../../x"), ReasonConfig, "leaves the volume", false},
 		{"claim with no disk", corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "new"}}, mount("/d"), ReasonConfig, "no disk yet", true},
 		{"subPath not in the volume", app(), sub("/d", "x"), ReasonConfig, "is not in volume", false},
 		{"subPath out of the volume", app(), sub("/d", "../x"), ReasonConfig, "leaves the volume", false},

@@ -186,12 +186,12 @@ func New(in Input) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	files, devices, dirs, err := b.volumes()
+	volumes, err := b.volumes()
 	if err != nil {
 		return nil, err
 	}
 
-	b.plan.Agent = b.agentConfig(dirs)
+	b.plan.Agent = b.agentConfig(volumes)
 	config, err := json.Marshal(b.plan.Agent)
 	if err != nil {
 		return nil, fmt.Errorf("the agent's config: %w", err)
@@ -218,7 +218,7 @@ func New(in Input) (*Plan, error) {
 			Size: b.size,
 			Inside: &modelpb.Inside{
 				Run:         run,
-				Environment: &modelpb.Environment{Env: env, Files: files},
+				Environment: &modelpb.Environment{Env: env, Files: volumes.files},
 				Services: []*modelpb.UsesService{{
 					Service: agentv1.ServiceName,
 					Config:  proto.String(string(config)),
@@ -229,7 +229,7 @@ func New(in Input) (*Plan, error) {
 			Name:   proto.String(state.PodName(string(b.pod.UID))),
 			Labels: &modelpb.Labels{Labels: labels},
 		},
-		Devices: append([]*modelpb.Device{{Kind: &modelpb.Device_Net{Net: net}}}, devices...),
+		Devices: append([]*modelpb.Device{{Kind: &modelpb.Device_Net{Net: net}}}, volumes.devices...),
 	}
 	for _, name := range slices.Sorted(maps.Keys(b.stores)) {
 		b.plan.Stores = append(b.plan.Stores, *b.stores[name])
@@ -333,7 +333,7 @@ func (b *builder) warnings() {
 	}
 }
 
-func (b *builder) agentConfig(dirs []agentv1.ConfigEmptyDir) agentv1.Config {
+func (b *builder) agentConfig(volumes *mounts) agentv1.Config {
 	hostname := b.pod.Spec.Hostname
 	if hostname == "" {
 		hostname = b.pod.Name
@@ -352,12 +352,16 @@ func (b *builder) agentConfig(dirs []agentv1.ConfigEmptyDir) agentv1.Config {
 			Domain: b.in.Cluster.Domain, DNS: b.in.Cluster.DNS, ServiceCIDR: b.in.Cluster.ServiceCIDR,
 		},
 		DNS:       DNS(b.pod, b.in.Cluster),
-		EmptyDirs: dirs,
+		EmptyDirs: volumes.dirs,
+		Binds:     volumes.binds,
 		OnFork:    b.pod.Annotations[AnnotationOnFork],
 
 		TerminationLog: b.container.TerminationMessagePath,
 		Workdir:        b.workdir(),
 		Generation:     1,
+	}
+	if len(config.Binds) > 0 {
+		config.Version = agentv1.ConfigVersionBinds
 	}
 	for _, alias := range b.pod.Spec.HostAliases {
 		config.HostAliases = append(config.HostAliases, agentv1.ConfigHostAlias{IP: alias.IP, Hostnames: alias.Hostnames})

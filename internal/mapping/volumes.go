@@ -4,6 +4,7 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 
 	"google.golang.org/protobuf/proto"
@@ -25,8 +26,24 @@ type content struct {
 	mode int32
 }
 
-// volumes works out the files init writes, the disks it mounts and the directories the agent makes.
-func (b *builder) volumes() ([]*modelpb.SecretFile, []*modelpb.Device, []agentv1.ConfigEmptyDir, error) {
+// mounts is what a pod's volumes come to: the files init writes, the disks it mounts, the directories the agent
+// makes, and what the agent mounts from one place at another.
+type mounts struct {
+	files   []*modelpb.SecretFile
+	devices []*modelpb.Device
+	dirs    []agentv1.ConfigEmptyDir
+	binds   []agentv1.ConfigBind
+}
+
+// placed is a mount of the container with its subPath worked out.
+type placed struct {
+	corev1.VolumeMount
+	sub string
+}
+
+// volumes works out the pod's mounts. An emptyDir or a disk that the container has whole, once and to write is
+// mounted right there. Any other is in agentv1.VolumesDir, and the agent binds it to its places.
+func (b *builder) volumes() (*mounts, error) {
 	volumes := map[string]*corev1.Volume{}
 	contents := map[string][]content{}
 	for i := range b.pod.Spec.Volumes {
@@ -34,73 +51,118 @@ func (b *builder) volumes() ([]*modelpb.SecretFile, []*modelpb.Device, []agentv1
 		volumes[volume.Name] = volume
 		files, err := b.contents(volume)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, err
 		}
 		contents[volume.Name] = files
 	}
 
-	var files []*modelpb.SecretFile
-	var devices []*modelpb.Device
-	var dirs []agentv1.ConfigEmptyDir
-	mounted := map[string]bool{}
+	of := map[string][]placed{}
+	var names []string    // of the volumes, in the order in which the container has them
+	var overlaid []string // where the agent mounts something, which hides what init wrote there
 	for _, mount := range b.container.VolumeMounts {
 		volume := volumes[mount.Name]
 		if volume == nil {
-			return nil, nil, nil, badConfig("volume mount %q names no volume of the pod", mount.Name)
+			return nil, badConfig("volume mount %q names no volume of the pod", mount.Name)
 		}
 		if !path.IsAbs(mount.MountPath) {
-			return nil, nil, nil, unsupported("the mount path %q is not absolute", mount.MountPath)
+			return nil, unsupported("the mount path %q is not absolute", mount.MountPath)
 		}
-		subPath, err := b.subPath(mount)
+		sub, err := b.subPath(mount)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, err
 		}
-		again := mounted[mount.Name]
-		mounted[mount.Name] = true
-
-		claim := ClaimName(b.pod, volume)
-		switch {
-		case volume.EmptyDir != nil:
-			if again {
-				return nil, nil, nil, unsupported("the emptyDir volume %q is mounted at two paths", mount.Name)
-			}
-			dir := agentv1.ConfigEmptyDir{
-				Path:   path.Clean(mount.MountPath),
-				Memory: volume.EmptyDir.Medium == corev1.StorageMediumMemory,
-			}
-			if limit := volume.EmptyDir.SizeLimit; limit != nil {
-				dir.SizeBytes = limit.Value()
-				if !dir.Memory && dir.SizeBytes > 0 {
-					b.plan.Warnings = append(b.plan.Warnings, "the sizeLimit of the emptyDir volume "+mount.Name+" is not applied: it is on the pod's root disk")
-				}
-			}
-			dirs = append(dirs, dir)
-		case claim != "":
-			if again {
-				return nil, nil, nil, unsupported("the volume %q is mounted at two paths", mount.Name)
-			}
-			if subPath != "" {
-				return nil, nil, nil, unsupported("subPath on the persistent volume %q is not supported", mount.Name)
-			}
-			disk := b.in.ClaimDisks[claim]
-			if disk == "" {
-				return nil, nil, nil, missing("", "persistentvolumeclaim %q has no disk yet", claim)
-			}
-			if mount.ReadOnly || volume.PersistentVolumeClaim != nil && volume.PersistentVolumeClaim.ReadOnly {
-				b.plan.Warnings = append(b.plan.Warnings, "the volume "+mount.Name+" can be written: readOnly is not applied to disks")
-			}
-			devices = append(devices, &modelpb.Device{Kind: &modelpb.Device_Block{Block: &modelpb.BlockDevice{
-				Name: "vol-" + mount.Name, Disk: disk, MountAt: proto.String(path.Clean(mount.MountPath)),
-			}}})
-		default:
-			placed, err := place(contents[mount.Name], mount, subPath)
-			if err != nil {
-				return nil, nil, nil, err
-			}
-			files = append(files, placed...)
+		if sub == "." {
+			sub = ""
+		}
+		mount.MountPath = path.Clean(mount.MountPath)
+		if of[mount.Name] == nil {
+			names = append(names, mount.Name)
+		}
+		of[mount.Name] = append(of[mount.Name], placed{mount, sub})
+		if volume.EmptyDir != nil || ClaimName(b.pod, volume) != "" {
+			overlaid = append(overlaid, mount.MountPath)
 		}
 	}
-	return files, devices, dirs, nil
+
+	m := &mounts{}
+	for _, name := range names {
+		volume, at := volumes[name], of[name]
+		claim := ClaimName(b.pod, volume)
+		if volume.EmptyDir == nil && claim == "" {
+			for i, mount := range at {
+				if err := m.place(contents[name], mount, i, overlaid); err != nil {
+					return nil, err
+				}
+			}
+			continue
+		}
+
+		readOnly := volume.PersistentVolumeClaim != nil && volume.PersistentVolumeClaim.ReadOnly
+		where := at[0].MountPath
+		if len(at) > 1 || at[0].sub != "" || at[0].ReadOnly || readOnly {
+			where = agentv1.VolumesDir + "/" + name
+			for _, mount := range at {
+				if err := m.bind(agentv1.ConfigBind{
+					Path: mount.MountPath, From: where, SubPath: mount.sub, Disk: claim != "", ReadOnly: readOnly || mount.ReadOnly,
+				}); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if claim != "" {
+			disk := b.in.ClaimDisks[claim]
+			if disk == "" {
+				return nil, missing("", "persistentvolumeclaim %q has no disk yet", claim)
+			}
+			m.devices = append(m.devices, &modelpb.Device{Kind: &modelpb.Device_Block{Block: &modelpb.BlockDevice{
+				Name: "vol-" + name, Disk: disk, MountAt: proto.String(where),
+			}}})
+			continue
+		}
+		dir := agentv1.ConfigEmptyDir{Path: where, Memory: volume.EmptyDir.Medium == corev1.StorageMediumMemory}
+		if limit := volume.EmptyDir.SizeLimit; limit != nil {
+			dir.SizeBytes = limit.Value()
+			if !dir.Memory && dir.SizeBytes > 0 {
+				b.plan.Warnings = append(b.plan.Warnings, "the sizeLimit of the emptyDir volume "+name+" is not applied: it is on the pod's root disk")
+			}
+		}
+		m.dirs = append(m.dirs, dir)
+	}
+	return m, nil
+}
+
+func (m *mounts) bind(bind agentv1.ConfigBind) error {
+	switch bind.Path {
+	case "/", "/run", "/var/run":
+		// Init and the agent have their own files at /run.
+		return unsupported("a volume at %s can only be mounted whole, once and to write", bind.Path)
+	}
+	m.binds = append(m.binds, bind)
+	return nil
+}
+
+// place puts the files of a volume where a mount has them. Inside a volume that the agent mounts they would be hidden,
+// so there the agent mounts them too.
+func (m *mounts) place(contents []content, mount placed, nth int, overlaid []string) error {
+	inside := slices.ContainsFunc(overlaid, func(at string) bool {
+		return mount.MountPath != at && strings.HasPrefix(mount.MountPath, strings.TrimSuffix(at, "/")+"/")
+	})
+	if inside && len(contents) > 0 {
+		bind := agentv1.ConfigBind{Path: mount.MountPath, From: agentv1.VolumesDir + "/" + mount.Name + "/" + strconv.Itoa(nth), ReadOnly: true}
+		if slices.ContainsFunc(contents, func(one content) bool { return one.path == mount.sub }) {
+			// One file, which is bound as a file.
+			bind.SubPath = "file"
+			mount.MountPath = bind.From + "/file"
+		} else {
+			mount.MountPath = bind.From
+		}
+		if err := m.bind(bind); err != nil {
+			return err
+		}
+	}
+	files, err := place(contents, mount.VolumeMount, mount.sub)
+	m.files = append(m.files, files...)
+	return err
 }
 
 // ClaimName is the PersistentVolumeClaim behind a volume of a pod; empty when there is none.

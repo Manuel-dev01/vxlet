@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -83,6 +84,16 @@ func (f *fake) MountEmpty(path, backing string, _ int64) error {
 	f.did = append(f.did, "mount "+filepath.Base(path))
 	f.mounted[filepath.ToSlash(path)] = filepath.ToSlash(backing)
 	return nil
+}
+func (f *fake) Bind(from, path string, readOnly bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.did = append(f.did, "bind "+filepath.Base(path))
+	f.mounted[filepath.ToSlash(path)] = filepath.ToSlash(from)
+	if readOnly {
+		f.mounted[filepath.ToSlash(path)] += " to read"
+	}
+	return f.mount
 }
 func (f *fake) Mounted(path string) bool {
 	f.mu.Lock()
@@ -219,7 +230,7 @@ func TestReadyWithoutServices(t *testing.T) {
 
 func TestConfigureRefuses(t *testing.T) {
 	p := newPod(t)
-	for _, text := range []string{"", "[]", `{"v":2,"generation":1}`, `{"v":1}`, `{"v":1,"token":"very-secret","generation":"x"}`} {
+	for _, text := range []string{"", "[]", `{"v":3,"generation":1}`, `{"v":1}`, `{"v":1,"token":"very-secret","generation":"x"}`} {
 		_, err := p.Configure(t.Context(), &initpb.ConfigureRequest{Config: text})
 		wantCode(t, err, codes.InvalidArgument)
 		if strings.Contains(err.Error(), "very-secret") {
@@ -620,6 +631,57 @@ func TestEmptyDirs(t *testing.T) {
 	p.restart()
 	p.configure(config)
 	check("after a reboot")
+}
+
+// Volumes that the pod has in parts or at several places: each is mounted once, out of sight, and bound from there.
+func TestBinds(t *testing.T) {
+	p := newPod(t)
+	at := func(name string) string { return filepath.ToSlash(filepath.Join(p.root, name)) }
+	const cache, data, app = agentv1.VolumesDir + "/cache", agentv1.VolumesDir + "/data", agentv1.VolumesDir + "/app/0"
+	if err := errors.Join(os.MkdirAll(at(app), 0o755), os.WriteFile(at(app+"/file"), []byte("a: b"), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	config := configOf("source", sourceUID, "a", 1)
+	config.Version = agentv1.ConfigVersionBinds
+	config.EmptyDirs = []agentv1.ConfigEmptyDir{{Path: "/z"}, {Path: cache, Memory: true}}
+	config.Binds = []agentv1.ConfigBind{
+		{Path: "/a/logs", From: cache, SubPath: "logs/web"},
+		{Path: "/a", From: cache, ReadOnly: true},
+		{Path: "/z/app.yaml", From: app, SubPath: "file"},
+		{Path: "/tmp", From: data, SubPath: "tmp", Disk: true},
+	}
+	p.kernel.mounted[at("/tmp")] = "init"
+	p.configure(config)
+	if got := p.status().GetNotReady(); !strings.Contains(got, "/tmp") || !strings.Contains(got, "its disk is not mounted") {
+		t.Errorf("without the disk the pod is not ready for %q", got)
+	}
+	p.kernel.mu.Lock()
+	p.kernel.mounted[at(data)] = "disk"
+	p.kernel.mu.Unlock()
+	p.restart()
+	p.configure(config)
+	want := map[string]string{
+		at(cache): "", at(data): "disk", at("/a"): at(cache) + " to read", at("/a/logs"): at(cache + "/logs/web"),
+		at("/z/app.yaml"): at(app + "/file"), at("/tmp"): at(data + "/tmp"),
+	}
+	if !maps.Equal(p.kernel.mounted, want) {
+		t.Errorf("mounted %v, want %v", p.kernel.mounted, want)
+	}
+	if did := strings.Join(p.kernel.did, ", "); !strings.Contains(did, "mount cache, bind a, bind logs") || strings.Count(did, "bind tmp") != 1 {
+		t.Errorf("did %q", did)
+	}
+	if info, err := os.Stat(at(cache + "/logs/web")); err != nil || !info.IsDir() {
+		t.Errorf("the subPath was not made: %v", err)
+	}
+	if info, err := os.Stat(at("/z/app.yaml")); err != nil || info.IsDir() {
+		t.Errorf("one file has no file to be mounted over: %v", err)
+	}
+	before := len(p.kernel.did)
+	p.restart()
+	p.configure(config)
+	if did := strings.Join(p.kernel.did[before:], ", "); strings.Contains(did, "bind") || strings.Contains(did, "mount") {
+		t.Errorf("a restarted agent did %q again", did)
+	}
 }
 
 // Init mounts memory at /tmp and /run by itself. A volume at /tmp goes over it, once, and what is at /run stays.

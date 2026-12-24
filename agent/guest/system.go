@@ -28,6 +28,8 @@ type System interface {
 	// MountEmpty puts an empty directory over path: a tmpfs of at most size bytes (0 for no limit)
 	// when backing is empty, and the directory backing otherwise.
 	MountEmpty(path, backing string, size int64) error
+	// Bind mounts the file or directory from over path as well.
+	Bind(from, path string, readOnly bool) error
 	// Mounted says whether something is mounted at path.
 	Mounted(path string) bool
 	// Sync writes the root file system's changes to its disk.
