@@ -33,15 +33,30 @@ On top of that, vxlet uses virtax's copy-on-write memory and points for what a n
 - A CSI driver on virtax copy-on-write disks.
 
 ## Built during the hackathon
-Everything in this repository was written during the virtax Holiday Hackathon (22 Dec 2026 to 2 Jan 2027):
-<!-- TODO(Day 10): list each component with one line: controller, provider, fork-scaler, agent, netsvc, CSI, kubectl plugin, virtax-go, bench harness, tests, demos. Name any earlier code reused (none is planned). -->
+Everything in this repository was written during the virtax Holiday Hackathon (22 December 2026 to 2 January 2027). No earlier code was reused.
+
+| Part | What it is |
+|---|---|
+| [internal/provider](internal/provider), [internal/controller](internal/controller), [internal/node](internal/node) | The node: pods as machines, their status, restarts, resizes, moves and copies, and the kubelet API |
+| [internal/mapping](internal/mapping) | What a pod's fields become on virtax, and which are refused |
+| [internal/forkscale](internal/forkscale) | The fork-scaler: ready-points, their capture, their use and their removal |
+| [internal/netsvc](internal/netsvc) | Services and DNS, as a table for every machine |
+| [internal/idle](internal/idle) | Scale to zero, and the wake by a connection |
+| [internal/csi](internal/csi) | The CSI driver: volumes, snapshots and clones |
+| [agent](agent) | The guest service in every pod's machine: identity, volumes, containers, probes, nftables rules, figures |
+| [cmd/kubectl-vxlet](cmd/kubectl-vxlet) | The plugin: `fork`, `move`, `points`, `status` |
+| [internal/relay](internal/relay) | The host service that carries connections to vxlet |
+| [virtax-go](virtax-go) | The Go SDK for virtax, with a fake virtax to test against |
+| [bench](bench) | The programs behind the figures |
+| [test](test) | End-to-end, crash, kernel and conformance tests |
+| [demo](demo), [deploy](deploy) | The model server of the demo, and the scripts that set up a cluster |
 
 Third-party parts, under their own licenses: virtual-kubelet (Apache-2.0), k3s (Apache-2.0), and the virtax API protos vendored in `virtax-go/proto` (Apache-2.0, see `PROVENANCE`).
 
 ## How to run it
 
 ### Requirements
-- A virtax cluster (version <!-- TODO --> or later). One server is enough for everything except live migration, which needs two workers.
+- A virtax cluster (0.1.18, the only version that vxlet was tested with). One server is enough for everything except live migration, which needs two workers.
 - `VIRTAX_API` and `VIRTAX_API_KEY` for that cluster, on the host where vxlet runs.
 - `kubectl`.
 
