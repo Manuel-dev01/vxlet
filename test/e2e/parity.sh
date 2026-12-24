@@ -275,6 +275,30 @@ case_resources() {
   { [ "$kib" -gt $((600 * 1024)) ] && [ "$kib" -le $((768 * 1024)) ]; } || fail "it has $kib KiB of memory, and asked for 768 MiB"
 }
 
+sees_memory() { local kib; kib=$(k exec "$1" -- awk '/MemTotal/{print $2}' /proc/meminfo) && [ "$kib" -gt $(($2 * 1024)) ]; }
+
+case_resize() {
+  sleeper grows "    resources: {limits: {cpu: '1', memory: 384Mi}}"
+  ready grows
+  local boot
+  boot=$(k exec grows -- cat /proc/sys/kernel/random/boot_id)
+  k patch pod grows --subresource resize --patch '{"spec":{"containers":[{"name":"main","resources":{"limits":{"cpu":"2","memory":"640Mi"},"requests":{"cpu":"2","memory":"640Mi"}}}]}}' >/dev/null
+  eventually 60 sees_memory grows 500
+  eventually 30 sh -c '[ "$(kubectl -n "$NS" exec grows -- nproc)" = 2 ]'
+  eventually 30 sh -c '[ "$(kubectl -n "$NS" get pod grows -o "jsonpath={.status.containerStatuses[0].resources.limits.memory}")" = 640Mi ]'
+  same "$boot" "$(k exec grows -- cat /proc/sys/kernel/random/boot_id)" "the boot after the pod has grown"
+  same 0 "$(of grows '{.status.containerStatuses[0].restartCount}')" "the restarts"
+  k patch pod grows --subresource resize --patch '{"spec":{"containers":[{"name":"main","resources":{"limits":{"memory":"384Mi"},"requests":{"memory":"384Mi"}}}]}}' >/dev/null
+  eventually 30 sh -c 'kubectl -n "$NS" get pod grows -o json | jq -e ".status.conditions[] | select(.type == \"PodResizePending\" and .reason == \"Infeasible\")" >/dev/null'
+}
+
+case_previous_log() {
+  once before Always 'if [ -e /kept/x ]; then echo second; exec sleep infinity; fi; touch /kept/x; echo first; exit 4'
+  eventually 60 sh -c '[ "$(kubectl -n "$NS" get pod before -o "jsonpath={.status.containerStatuses[0].restartCount}")" = 1 ]'
+  ready before
+  same first "$(k logs before --previous)" "the log of the run before"
+}
+
 case_job() {
   k create job sum --image="$BUSYBOX" -- sh -c 'echo $((6*7))' >/dev/null
   k wait --for=condition=Complete job/sum --timeout=90s >/dev/null || fail "the job does not end"
@@ -333,5 +357,5 @@ case_private_image() {
 }
 
 EACH_ALONE=1 # no case needs the pods of another
-suite logs exec exec_tty copy port_forward variables files workdir scratch_volumes missing_secret restart_never restart_on_failure restart_always \
-  grace liveness resources job statefulset refusal_told private_image
+suite logs exec exec_tty copy port_forward variables files workdir scratch_volumes missing_secret restart_never restart_on_failure restart_always previous_log \
+  grace liveness resources resize job statefulset refusal_told private_image

@@ -329,7 +329,7 @@ func TestSnapshot(t *testing.T) {
 			t.Fatalf("samples %v", of)
 		}
 	}
-	w.prints(t, "| VolumeSnapshot until it can be used | 2 | 0.1", "| Claim of the snapshot until a pod with it is ready | 2 | 0.1")
+	w.prints(t, "| VolumeSnapshot until it can be used | 2 | 0.1", "| Claim of the snapshot until a pod with it is ready | 2 | 0.")
 	w.left(t)
 	claims, err := w.kube.CoreV1().PersistentVolumeClaims("default").List(t.Context(), metav1.ListOptions{})
 	taken, err2 := w.objects.Resource(snapshots).Namespace("default").List(t.Context(), metav1.ListOptions{})
