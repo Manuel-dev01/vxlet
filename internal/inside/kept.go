@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/virtual-kubelet/virtual-kubelet/errdefs"
@@ -23,6 +24,39 @@ const maxKept = 10 << 20
 
 // LogDraft begins the name of a log's file while KeepLog writes it.
 const LogDraft = ".log-"
+
+const (
+	// quotedLines and quotedBytes are the most of a log that a pod's status quotes, as the kubelet does.
+	quotedLines, quotedBytes = 80, 2 << 10
+	// logSlack is how far the time of a line may be from that of the command's start or end.
+	logSlack = 500 * time.Millisecond
+)
+
+// LastLines are the last lines that the container's command wrote in a run from one time to another.
+func (s *Streams) LastLines(ctx context.Context, machine string, from, to time.Time) (string, error) {
+	stream, err := s.client.Inside.Logs(ctx, &insidepb.LogsRequest{
+		Machine: machine, Follow: proto.Bool(false), Tail: proto.Uint32(4 * quotedLines), // a later run has some of them
+	})
+	if err != nil {
+		return "", logsError(err)
+	}
+	var lines []string
+	for {
+		line, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return "", logsError(err)
+		}
+		if at := line.GetAt().AsTime(); !at.Before(from.Add(-logSlack)) && !at.After(to.Add(logSlack)) {
+			lines = append(lines, string(line.GetLine())+"\n")
+		}
+	}
+	// Nobody says whether the last line ended in a newline, so it has none.
+	text := strings.TrimSuffix(strings.Join(lines[max(0, len(lines)-quotedLines):], ""), "\n")
+	return strings.ToValidUTF8(text[max(0, len(text)-quotedBytes):], ""), nil
+}
 
 // KeepLog writes what the container's command wrote to a file, since the cluster gives no log of a machine that is
 // stopped. When there is more than fits, the newest lines are kept.

@@ -266,3 +266,32 @@ func TestTimesOfARunThatEndedWhileNoControllerRan(t *testing.T) {
 		t.Errorf("it ended at %v, and Kubernetes is told %v", ended, end.FinishedAt)
 	}
 }
+
+// A command that fails without a last word has the end of its log for one, when the pod asks for it.
+func TestTheLogAsALastWord(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name   string
+		policy corev1.TerminationMessagePolicy
+		code   int32
+		want   string
+	}{
+		{"failed", corev1.TerminationMessageFallbackToLogsOnError, 1, "no such table"},
+		{"done", corev1.TerminationMessageFallbackToLogsOnError, 0, ""},
+		{"not asked for", corev1.TerminationMessageReadFile, 1, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			pod := podOf("job", policy(corev1.RestartPolicyNever), func(p *corev1.Pod) { p.Spec.Containers[0].TerminationMessagePolicy = c.policy })
+			r.create(pod)
+			r.until("there is a machine", func() bool { return len(r.machines()) == 1 })
+			r.cluster.Log(r.machines()[0].GetId(), insidepb.Line_STREAM_OUTPUT, "no such table")
+			r.runs(func(runs *guest.Runs) { ran(-1, 0, c.code, 0)(runs); runs.Held = true })
+			r.until("the pod has ended", func() bool { return r.container(pod).State.Terminated != nil })
+			if got := r.container(pod).State.Terminated.Message; got != c.want {
+				t.Errorf("its last word is %q, want %q", got, c.want)
+			}
+		})
+	}
+}

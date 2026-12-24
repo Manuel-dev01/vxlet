@@ -116,11 +116,12 @@ type worker struct {
 	prober    *inside.Prober
 	endProber func()
 
-	runsAnew bool      // this controller saw the container run, and dropped the log of a run before
-	logged   bool      // the log was kept
-	logTries time.Time // when it was first tried to keep it
-	farewell runs      // what the agent said last of a container that is being stopped
-	silent   bool      // the agent did not answer while the container was being stopped
+	runsAnew bool             // this controller saw the container run, and dropped the log of a run before
+	logged   bool             // the log was kept
+	logTries time.Time        // when it was first tried to keep it
+	quoted   map[int64]string // the ends of the logs of the last runs that failed, by when they began
+	farewell runs             // what the agent said last of a container that is being stopped
+	silent   bool             // the agent did not answer while the container was being stopped
 	halt     halt
 	kill     *kill // set while the container is stopped to be started again
 	down     bool  // the machine was seen stopped, and not since to be on its way up
@@ -968,6 +969,7 @@ func (w *worker) serve(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 	status, err := agent.Status(call, &agentv1.StatusRequest{})
 	if err == nil {
 		w.look(pod, status, seen)
+		w.quote(call, pod, machine, seen.runs.last)
 		w.await(agent, seen.runs.now())
 	}
 	if handled, after, err := w.ailing(ctx, pod, machine, err); handled {

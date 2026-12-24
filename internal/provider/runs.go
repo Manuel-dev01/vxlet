@@ -81,6 +81,30 @@ func (r runs) ended(end int, moment metav1.Time) *agentv1.Run {
 	return nil
 }
 
+// quote gives each run that failed without a last word the end of its log for one, when the pod asks for that.
+func (w *worker) quote(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed, last []*agentv1.Run) {
+	if len(pod.Spec.Containers) == 0 || pod.Spec.Containers[0].TerminationMessagePolicy != corev1.TerminationMessageFallbackToLogsOnError {
+		return
+	}
+	quoted := map[int64]string{} // of these runs alone, so that it does not grow
+	for _, run := range last {
+		if run.EndedUnixMs == 0 || run.ExitCode == 0 || run.Message != "" {
+			continue
+		}
+		text, known := w.quoted[run.StartedUnixMs]
+		if !known {
+			var err error
+			text, err = w.p.streams.LastLines(ctx, machine.GetId(), time.UnixMilli(run.StartedUnixMs), time.UnixMilli(run.EndedUnixMs))
+			if err != nil {
+				w.log.Warn("the end of the container's log could not be read", "error", err)
+				continue // the next look tries again
+			}
+		}
+		quoted[run.StartedUnixMs], run.Message = text, text
+	}
+	w.quoted = quoted
+}
+
 // terminated is what Kubernetes says of a run that has ended.
 func terminated(run *agentv1.Run, id string) *corev1.ContainerStateTerminated {
 	end := &corev1.ContainerStateTerminated{
@@ -204,6 +228,7 @@ func (w *worker) lastWords(ctx context.Context, machine *clusterpb.Placed) {
 		return // what its memory has is of another pod
 	}
 	if runs := runsOf(status); runs.now() != nil {
+		w.quote(call, w.pod(), machine, runs.last)
 		w.farewell = runs
 	}
 	if last := w.farewell.now(); last != nil && last.EndedUnixMs == 0 {
