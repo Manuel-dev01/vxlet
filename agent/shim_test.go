@@ -142,6 +142,24 @@ func TestShimKeepsTheLastWord(t *testing.T) {
 	}
 }
 
+// The shim of a managed command is root, and the command need not be. In a directory of its own, such as a volume, it can
+// put a link where its last word is looked for.
+func TestShimDoesNotFollowALinkForTheLastWord(t *testing.T) {
+	runs := inPod(t)
+	path, secret := filepath.Join(t.TempDir(), "word"), filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(secret, []byte("not for this container"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shim([]string{"--message=" + path, "--", "sh", "-c", `ln -s "$1" "$0"; exit 1`, path, secret})
+	if got := runs().Last[0].Message; got != "" {
+		t.Errorf("the pod's status has %q", got)
+	}
+	shim([]string{"--message=" + path, "--", "true"})
+	if text, _ := os.ReadFile(secret); len(text) == 0 {
+		t.Error("the file behind the link was emptied")
+	}
+}
+
 func TestShimWaitsBeforeTheCommandStartsAgain(t *testing.T) {
 	runs := inPod(t)
 	had := runs()

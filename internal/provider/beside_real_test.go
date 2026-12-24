@@ -12,6 +12,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/Manuel-dev01/vxlet/agent/guest"
 	"github.com/Manuel-dev01/vxlet/agent/guest/guesttest"
@@ -282,18 +283,16 @@ func TestFilesAreRenewedWhileAnInitContainerRuns(t *testing.T) {
 			r.shows(pod, c.want)
 			now := pod.DeepCopy()
 			now.Labels["team"], now.Status = "second", r.status(pod)
+			if _, err := r.kube.CoreV1().Pods("default").Update(t.Context(), now, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
 			_ = r.pods.Update(now)
 			if err := r.UpdatePod(t.Context(), now); err != nil {
 				t.Fatal(err)
 			}
 			r.until("the file has the new label", func() bool {
-				return slices.ContainsFunc(r.cluster.Calls("Secret.SetAll"), func(call fakecontrol.Call) bool {
-					for _, value := range call.Request.(*secretpb.SetAllRequest).GetSecrets() {
-						if strings.Contains(string(value), "second") {
-							return true
-						}
-					}
-					return false
+				return slices.ContainsFunc(r.cluster.Calls("Secret.Set"), func(call fakecontrol.Call) bool {
+					return strings.Contains(string(call.Request.(*secretpb.SetRequest).GetValue()), "second")
 				})
 			})
 		})
@@ -380,5 +379,69 @@ func TestEndIsAskedAgainWhenTheAgentWasAway(t *testing.T) {
 		if runs := one.GetRuns(); len(runs) > 0 && runs[len(runs)-1].GetEndedUnixMs() == 0 {
 			t.Errorf("the machine was told to stop while %s ran, which nobody had told to end", one.GetName())
 		}
+	}
+}
+
+// A container can end by itself while its preStop hook runs, as many do because of the hook, and the agent starts it again
+// at once. The end that was for the run before is not for this one.
+func TestKillIsForTheRunWhoseProbeFailed(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"main", "log"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRealRig(t, ends("migrate", 0))
+			var healed atomic.Bool
+			runsOf := func(machine string) (n int) {
+				of, _ := r.agents.Load(machine)
+				status, err := of.(inGuest).Machine.Status(t.Context(), &agentv1.StatusRequest{})
+				if err != nil {
+					return 0
+				}
+				if name == "main" {
+					return len(status.GetRuns())
+				}
+				for _, one := range status.GetContainers() {
+					if one.GetName() == name {
+						n = len(one.GetRuns())
+					}
+				}
+				return n
+			}
+			r.cluster.OnExec(func(ctx context.Context, command fakecontrol.Command) (fakecontrol.Ran, error) {
+				switch {
+				case slices.Contains(command.Args, "alive") && !healed.Load():
+					return fakecontrol.Ran{Code: 1}, nil
+				case slices.Contains(command.Args, "goodbye"):
+					healed.Store(true)
+					of, _ := r.agents.Load(command.Machine)
+					sleep(ctx, 1100*time.Millisecond) // the times in a status are in seconds
+					if m := of.(inGuest).Machine; name == "main" { // as its shim does when init starts it again
+						m.Runs(func(runs *guest.Runs) { runs.End(time.Now(), 0, 0, ""); runs.Begin(time.Now()) })
+					} else {
+						m.EndContainer(name, 0)
+					}
+					for runsOf(command.Machine) < 2 && sleep(ctx, time.Millisecond) {
+					}
+				}
+				return fakecontrol.Ran{}, nil
+			})
+			pod := podOf("web", withOthers, func(p *corev1.Pod) {
+				for i := range p.Spec.Containers {
+					if one := &p.Spec.Containers[i]; one.Name == name {
+						one.LivenessProbe = probeBy("alive")
+						one.Lifecycle = &corev1.Lifecycle{PreStop: hookBy("goodbye")}
+					}
+				}
+			})
+			r.create(pod)
+			r.until("the container was started again", func() bool {
+				one := statusOf(new(r.status(pod)), name)
+				return one != nil && one.RestartCount == 1
+			})
+			time.Sleep(time.Second)
+			if one := statusOf(new(r.status(pod)), name); one.State.Running == nil || one.RestartCount != 1 {
+				t.Errorf("the new run was ended for the one before: %+v", one)
+			}
+		})
 	}
 }
