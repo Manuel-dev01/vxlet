@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -261,9 +262,14 @@ func (m *machine) held(name string) func() bool {
 	return func() bool { return m.container(name).GetHeld() }
 }
 
-// inPod is the agent's program as init starts it: for the main command, and for the controller's Exec.
+// inPod is the agent's program as init starts it: for the main command, and for the controller's Exec. Exec's is in the
+// main container's PID namespace, where the processes of the others are not seen.
 func (m *machine) inPod(args ...string) *exec.Cmd {
-	return exec.Command("nsenter", append([]string{"--mount=/proc/" + strconv.Itoa(m.pod.Process.Pid) + "/ns/mnt", "--wdns=/", m.agent}, args...)...)
+	program := []string{"--mount=/proc/" + strconv.Itoa(m.pod.Process.Pid) + "/ns/mnt", "--wdns=/"}
+	if args[0] == agentv1.CommandEnter && args[1] != "--container=main" {
+		program = append(program, "unshare", "--pid", "--fork", "--mount-proc")
+	}
+	return exec.Command("nsenter", append(append(program, m.agent), args...)...)
 }
 
 func (m *machine) run(args ...string) (string, int) {
@@ -577,6 +583,91 @@ func unixMountWork() error {
 }
 
 // A disk that is mounted later than the agent looks for it.
+// TestKernelEnter runs commands in a container as Exec does it, from another PID namespace.
+func TestKernelEnter(t *testing.T) {
+	m := newMachine(t, nil, agentv1.ConfigContainer{Name: "web", Kind: agentv1.KindApp, Command: []string{"exec sleep 789"}})
+	m.until("running", m.runs("web"))
+	if got := m.enter("web", "ps | grep -c '[s]leep 789'"); got != "1\n" {
+		t.Errorf("the container's own process is seen %q times", got)
+	}
+	if out, code := m.run("enter", "--container=web", "--", "sh", "-c", "echo no >&2; exit 7"); code != 7 || out != "no\n" {
+		t.Errorf("exit code %d, %q", code, out)
+	}
+	if out, code := m.run("enter", "--container=web", "--", "/no/such"); code != 127 {
+		t.Errorf("a command that is not there: %d, %s", code, out)
+	}
+	if _, code := m.run("enter", "--container=web", "--", "sh", "-c", "kill -9 $$"); code == 0 {
+		t.Error("a command that was killed ended well")
+	}
+
+	input := m.inPod("enter", "--container=web", "--", "wc", "-c")
+	input.Env, input.Stdin = []string{"PATH=/usr/bin:/bin"}, strings.NewReader(strings.Repeat("x", 300_000))
+	if out, err := input.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "300000" {
+		t.Errorf("what goes in: %v, %s", err, out)
+	}
+
+	begin := func(command *exec.Cmd, sleep string) (client int) {
+		t.Helper()
+		command.Env = []string{"PATH=/usr/bin:/bin"}
+		if err := command.Start(); err != nil {
+			t.Fatal(err)
+		}
+		m.until("a command goes on", func() bool {
+			for _, pid := range pidsOf(sleep) {
+				words, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+				if strings.HasPrefix(string(words), m.agent+"\x00enter\x00--container") {
+					client = pid
+				}
+			}
+			for _, pid := range pidsOf(sleep) {
+				if words, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid)); strings.HasPrefix(string(words), "sleep\x00") {
+					return client != 0
+				}
+			}
+			return false
+		})
+		return client
+	}
+	gone := func(what, sleep string, command *exec.Cmd) {
+		t.Helper()
+		m.until(what, func() bool { return len(pidsOf(sleep)) == 0 })
+		_ = command.Wait()
+	}
+	signalled := m.inPod("enter", "--container=web", "--", "sleep", "791")
+	_ = unix.Kill(begin(signalled, "sleep 791"), unix.SIGTERM)
+	gone("ended by a signal", "sleep 791", signalled)
+	left := m.inPod("enter", "--container=web", "--", "sleep", "792")
+	_ = unix.Kill(begin(left, "sleep 792"), unix.SIGKILL)
+	gone("ended with the one who asked", "sleep 792", left)
+
+	// With a terminal, whose keys go to the command.
+	keys, err := os.OpenFile("/dev/ptmx", os.O_RDWR|unix.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer keys.Close()
+	n, err := unix.IoctlGetInt(int(keys.Fd()), unix.TIOCGPTN)
+	if err := errors.Join(err, unix.IoctlSetPointerInt(int(keys.Fd()), unix.TIOCSPTLCK, 0)); err != nil {
+		t.Fatal(err)
+	}
+	screen, err := os.OpenFile(fmt.Sprintf("/dev/pts/%d", n), os.O_RDWR|unix.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Close()
+	typed := m.inPod("enter", "--container=web", "--", "sleep", "793")
+	typed.Stdin, typed.Stdout, typed.Stderr = screen, screen, screen
+	typed.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+	begin(typed, "sleep 793")
+	if _, err := keys.WriteString("\x03"); err != nil {
+		t.Fatal(err)
+	}
+	gone("interrupted from the terminal", "sleep 793", typed)
+	if n := len(pidsOf("sleep 789")); n == 0 {
+		t.Error("the container did not live through it")
+	}
+}
+
 func TestKernelContainerWithoutItsDisk(t *testing.T) {
 	m := newMachine(t, func(m *machine) {
 		if err := unix.Unmount(agentv1.ContainerRoot("late"), unix.MNT_DETACH); err != nil {
