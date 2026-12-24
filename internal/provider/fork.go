@@ -73,7 +73,7 @@ func (w *worker) digestNow(pod *corev1.Pod) string {
 
 // offer gives a pod that is ready to those who may start others from it.
 func (w *worker) offer(pod *corev1.Pod, machine *clusterpb.Placed) {
-	if !w.scales(pod) || machine.GetLabels()[state.LabelInputsHash] == resizedInputs {
+	if !w.scales(pod) || machine.GetLabels()[state.LabelInputsHash] == resizedInputs || w.sizing.release != nil { // which it soon has
 		return
 	}
 	objects, err := w.p.objects(pod.Namespace)

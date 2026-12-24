@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -423,6 +424,74 @@ func TestResizedReplicaIsNoSource(t *testing.T) {
 		t.Errorf("the point has %d and is of %s", got.GetShape().GetMemory(), got.GetLabels()[state.LabelPod])
 	}
 	r.has(second, 1, 1024, "1", "1Gi")
+}
+
+// A replica that is resized while it is captured is captured with the size that the others are to have.
+func TestResizeWhileCaptured(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, fakecontrol.PointsReadyAtOnce())
+	r.cluster.Latency("Machine.Capture", 500*time.Millisecond)
+	first, second := replica(0, limited("1", "1Gi")), replica(1, limited("1", "1Gi"))
+	r.scale(first)
+	r.until("it is being captured", func() bool { return len(r.cluster.Calls("Machine.Capture")) == 1 })
+	r.change(first, limited("1", "2Gi"))
+	r.pending(first, corev1.PodReasonDeferred, "captured")
+	r.noResize(first, "2Gi")
+	r.has(first, 1, 2048, "1", "2Gi")
+	r.scale(second)
+	if r.forked(second) != 1 {
+		t.Error("the second replica was not forked")
+	}
+	r.has(second, 1, 1024, "1", "1Gi")
+	if has := r.machineOf(first).GetLabels(); has[state.LabelInputsHash] != resizedInputs || has[forkscale.LabelCaptures] != "1" {
+		t.Errorf("the machine has the labels %v", has)
+	}
+}
+
+// The others wait for the first replica to be captured. Once it is resized that will not be, and another goes first.
+func TestResizeWhileOthersWait(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, fakecontrol.PointsReadyAtOnce())
+	var warm atomic.Bool
+	r.cluster.OnExec(func(ctx context.Context, _ fakecontrol.Command) (fakecontrol.Ran, error) {
+		if warm.CompareAndSwap(false, true) {
+			<-ctx.Done()
+		}
+		return fakecontrol.Ran{}, nil
+	})
+	warmed := func(p *corev1.Pod) { p.Annotations[forkscale.AnnotationWarmup] = "warm" }
+	first, second := replica(0, limited("1", "1Gi"), warmed), replica(1, limited("1", "1Gi"), warmed)
+	r.scale(first)
+	r.until("it warms up", warm.Load)
+	r.create(second)
+	r.until("the other waits", func() bool { return strings.Contains(waitingMessage(r.status(second)), "first replica") })
+	r.change(first, limited("1", "2Gi"))
+	r.noResize(first, "2Gi")
+	r.ready(second)
+	r.until("there is a point", func() bool { return len(r.points()) == 1 })
+	if got := r.points()[0]; got.GetShape().GetMemory() != 1<<30 || got.GetLabels()[state.LabelPod] != second.Name {
+		t.Errorf("the point has %d and is of %s", got.GetShape().GetMemory(), got.GetLabels()[state.LabelPod])
+	}
+}
+
+// A resize that is taken back before the machine was marked for it leaves the pod one that others can start from.
+func TestResizeTakenBack(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, fakecontrol.PointsReadyAtOnce())
+	r.cluster.Latency("Machine.Capture", 500*time.Millisecond)
+	first := replica(0, limited("1", "1Gi"))
+	r.scale(first)
+	r.until("it is being captured", func() bool { return len(r.cluster.Calls("Machine.Capture")) == 1 })
+	r.change(first, limited("1", "2Gi"))
+	r.pending(first, corev1.PodReasonDeferred, "captured")
+	r.change(first, limited("1", "1Gi"))
+	r.noResize(first, "1Gi")
+	r.until("there is a point", func() bool { return len(r.points()) == 1 })
+	if _, err := r.api.Point.Remove(t.Context(), &pointpb.RemoveRequest{Point: r.points()[0].GetId()}); err != nil {
+		t.Fatal(err)
+	}
+	r.until("there is another point", func() bool { r.Wake(); return len(r.points()) == 1 })
+	r.has(first, 1, 1024, "1", "1Gi")
 }
 
 func TestStatusWithoutResources(t *testing.T) {
