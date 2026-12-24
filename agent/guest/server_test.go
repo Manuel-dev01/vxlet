@@ -24,6 +24,7 @@ import (
 
 // fake is a kernel that keeps a list of what was done to it.
 type fake struct {
+	crewKernel
 	mu       sync.Mutex
 	address  string
 	boot     string
@@ -131,12 +132,19 @@ type pod struct {
 func newPod(t *testing.T) *pod {
 	t.Helper()
 	p := &pod{t: t, root: t.TempDir(), machine: "mch_1", kernel: &fake{address: "10.64.0.10", boot: "boot-1", mounted: map[string]string{}}}
+	p.kernel.crewKernel = newCrewKernel(p)
 	p.restart()
+	t.Cleanup(func() { p.Close(); p.kernel.settled() })
 	return p
 }
 
 // restart is an agent that ends and is started again, in the same machine.
-func (p *pod) restart() { p.Server = New(Options{System: p.kernel, Root: p.root}) }
+func (p *pod) restart() {
+	if p.Server != nil {
+		p.Close()
+	}
+	p.Server = New(Options{System: p.kernel, Root: p.root})
+}
 
 func (p *pod) configure(config agentv1.Config) {
 	p.t.Helper()
@@ -230,7 +238,9 @@ func TestReadyWithoutServices(t *testing.T) {
 
 func TestConfigureRefuses(t *testing.T) {
 	p := newPod(t)
-	for _, text := range []string{"", "[]", `{"v":3,"generation":1}`, `{"v":1}`, `{"v":1,"token":"very-secret","generation":"x"}`} {
+	for _, text := range []string{"", "[]", `{"v":4,"generation":1}`, `{"v":1}`, `{"v":1,"token":"very-secret","generation":"x"}`,
+		`{"v":3,"generation":1,"containers":[{"name":"../x","kind":"app","command":["true"]}]}`, `{"v":3,"generation":1,"containers":[{"name":"x","kind":"y","command":["true"]}]}`,
+		`{"v":3,"generation":1,"containers":[{"name":"x","kind":"app"}]}`} {
 		_, err := p.Configure(t.Context(), &initpb.ConfigureRequest{Config: text})
 		wantCode(t, err, codes.InvalidArgument)
 		if strings.Contains(err.Error(), "very-secret") {

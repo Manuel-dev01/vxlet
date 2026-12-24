@@ -13,6 +13,7 @@ import (
 // System is what the agent does to the guest's kernel. Files are apart from it: they go by
 // Options.Root.
 type System interface {
+	Runtime
 	// Address is the IPv4 address of eth0 now.
 	Address() (netip.Addr, error)
 	// BootID is the kernel's id of this boot.
