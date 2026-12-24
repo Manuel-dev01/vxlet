@@ -50,6 +50,8 @@ type Relay struct {
 	// MaxConns is how many connections may be open at once. One over the limit is
 	// closed at once: a caller left waiting could not tell why.
 	MaxConns int
+	// Announce has the target told first where each connection is from and which port it came to (Header).
+	Announce bool
 	Log      *slog.Logger
 }
 
@@ -150,6 +152,13 @@ func (r *Relay) relay(ctx context.Context, log *slog.Logger, client *net.TCPConn
 	}
 	stop := context.AfterFunc(ctx, func() { abort(client, target) })
 	defer stop()
+	if r.Announce {
+		if _, err := io.WriteString(target, Header(client.RemoteAddr(), client.LocalAddr())); err != nil {
+			log.Warn("the target did not take the connection", "target", r.Target, "error", err)
+			abort(client)
+			return
+		}
+	}
 
 	log.Debug("connection opened")
 	var both sync.WaitGroup

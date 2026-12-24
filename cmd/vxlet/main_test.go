@@ -104,7 +104,7 @@ func TestListenAddress(t *testing.T) {
 	}
 }
 
-func TestReadTarget(t *testing.T) {
+func TestReadConfig(t *testing.T) {
 	for _, c := range []struct{ name, config, want string }{
 		{"loopback", `{"target":"127.0.0.1:10250"}`, "127.0.0.1:10250"},
 		{"a host name", `{"target":"controller:10250"}`, "controller:10250"},
@@ -114,19 +114,26 @@ func TestReadTarget(t *testing.T) {
 		{"no host", `{"target":":10250"}`, ""},
 		{"port out of range", `{"target":"127.0.0.1:70000"}`, ""},
 		{"not JSON", `target = 1`, ""},
+		{"wakes too", `{"target":"127.0.0.1:10250","wake_ports":"20000-20511","wake_target":"127.0.0.1:10251"}`, "127.0.0.1:10250"},
+		{"no target to wake by", `{"target":"127.0.0.1:10250","wake_ports":"20000-20511"}`, ""},
+		{"no ports to wake by", `{"target":"127.0.0.1:10250","wake_target":"127.0.0.1:10251"}`, ""},
+		{"the kubelet's port among them", `{"target":"127.0.0.1:10250","wake_ports":"10000-20511","wake_target":"127.0.0.1:10251"}`, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config")
 			if err := os.WriteFile(path, []byte(c.config), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			got, err := readTarget(path)
-			if got != c.want || (err == nil) != (c.want != "") {
+			got, ports, err := readConfig(path)
+			if got.Target != c.want || (err == nil) != (c.want != "") {
 				t.Errorf("got %q, %v; want %q", got, err, c.want)
+			}
+			if wakes := strings.HasPrefix(c.name, "wakes"); wakes == ports.Empty() || wakes != (got.WakeTarget != "") {
+				t.Errorf("it wakes by %v and %q", ports, got.WakeTarget)
 			}
 		})
 	}
-	if _, err := readTarget(filepath.Join(t.TempDir(), "absent")); err == nil {
+	if _, _, err := readConfig(filepath.Join(t.TempDir(), "absent")); err == nil {
 		t.Error("a config file that is not there was taken")
 	}
 }
