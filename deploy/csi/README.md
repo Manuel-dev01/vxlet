@@ -2,8 +2,6 @@
 
 vxlet serves a CSI driver, `vxlet.dev`, on the socket `/run/vxlet/csi.sock`. The parts that watch Kubernetes and call it are the CSI project's own: `csi-provisioner` for claims, `csi-snapshotter` and `snapshot-controller` for snapshots, `csi-resizer` for claims that grow. They run on the host beside vxlet, because pods cannot reach vxlet's socket. There is no node part: vxlet makes a pod's machine with its disks.
 
-These steps have not been run on a server yet.
-
 **1. The snapshot CRDs, then the classes**
 
 ```bash
