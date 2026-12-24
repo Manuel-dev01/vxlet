@@ -211,6 +211,12 @@ func (r *logReader) write(which, tail int, follow bool) error {
 		time.Sleep(followEvery)
 		runs = logged(r.dir)
 	}
+	if follow { // before what is there already is read, which can take long
+		if open, err := os.Open(r.dir); err == nil {
+			defer open.Close()
+			_ = unix.Flock(int(open.Fd()), unix.LOCK_SH) // the agent waits for it when the pod ends: guest.Linux.Followed
+		}
+	}
 	at := len(runs) - 1 + which
 	if at < 0 {
 		if which == 0 {
@@ -242,10 +248,6 @@ func (r *logReader) write(which, tail int, follow bool) error {
 	}
 	if !follow {
 		return nil
-	}
-	if open, err := os.Open(r.dir); err == nil {
-		defer open.Close()
-		_ = unix.Flock(int(open.Fd()), unix.LOCK_SH) // the agent waits for it when the pod ends: guest.Linux.Followed
 	}
 	file := parts[len(parts)-1]
 	parts = nil
