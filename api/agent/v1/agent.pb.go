@@ -478,13 +478,16 @@ func (x *ServiceTable) GetServices() []*Service {
 }
 
 type Service struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Namespace     string                 `protobuf:"bytes,1,opt,name=namespace,proto3" json:"namespace,omitempty"`
-	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	ClusterIp     string                 `protobuf:"bytes,3,opt,name=cluster_ip,json=clusterIp,proto3" json:"cluster_ip,omitempty"`
-	Ports         []*ServicePort         `protobuf:"bytes,4,rep,name=ports,proto3" json:"ports,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Namespace string                 `protobuf:"bytes,1,opt,name=namespace,proto3" json:"namespace,omitempty"`
+	Name      string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	ClusterIp string                 `protobuf:"bytes,3,opt,name=cluster_ip,json=clusterIp,proto3" json:"cluster_ip,omitempty"`
+	Ports     []*ServicePort         `protobuf:"bytes,4,rep,name=ports,proto3" json:"ports,omitempty"`
+	// sessionAffinity ClientIP: for so many seconds after its last connection, a client gets the endpoint
+	// it had. 0 is without.
+	AffinitySeconds uint32 `protobuf:"varint,5,opt,name=affinity_seconds,json=affinitySeconds,proto3" json:"affinity_seconds,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *Service) Reset() {
@@ -543,6 +546,13 @@ func (x *Service) GetPorts() []*ServicePort {
 		return x.Ports
 	}
 	return nil
+}
+
+func (x *Service) GetAffinitySeconds() uint32 {
+	if x != nil {
+		return x.AffinitySeconds
+	}
+	return 0
 }
 
 type ServicePort struct {
@@ -1762,13 +1772,14 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\fServiceTable\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x04R\aversion\x123\n" +
-	"\bservices\x18\x03 \x03(\v2\x17.vxlet.agent.v1.ServiceR\bservices\"\x8d\x01\n" +
+	"\bservices\x18\x03 \x03(\v2\x17.vxlet.agent.v1.ServiceR\bservices\"\xb8\x01\n" +
 	"\aService\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1d\n" +
 	"\n" +
 	"cluster_ip\x18\x03 \x01(\tR\tclusterIp\x121\n" +
-	"\x05ports\x18\x04 \x03(\v2\x1b.vxlet.agent.v1.ServicePortR\x05ports\"\xa3\x01\n" +
+	"\x05ports\x18\x04 \x03(\v2\x1b.vxlet.agent.v1.ServicePortR\x05ports\x12)\n" +
+	"\x10affinity_seconds\x18\x05 \x01(\rR\x0faffinitySeconds\"\xa3\x01\n" +
 	"\vServicePort\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x124\n" +
 	"\bprotocol\x18\x02 \x01(\x0e2\x18.vxlet.agent.v1.ProtocolR\bprotocol\x12\x12\n" +

@@ -83,6 +83,9 @@ func text(table *agentv1.ServiceTable) string {
 	for _, s := range table.GetServices() {
 		for _, p := range s.GetPorts() {
 			line := fmt.Sprintf("%s/%s %s %s:%d/%s ->", s.GetNamespace(), s.GetName(), p.GetName(), s.GetClusterIp(), p.GetPort(), kubernetesName(p.GetProtocol()))
+			if t := s.GetAffinitySeconds(); t > 0 {
+				line = strings.Replace(line, " ->", fmt.Sprintf(" for %d s ->", t), 1)
+			}
 			for _, e := range p.GetEndpoints() {
 				line += fmt.Sprintf(" %s:%d", e.GetAddress(), e.GetPort())
 			}
@@ -259,8 +262,19 @@ func TestBuildTable(t *testing.T) {
 					s.Spec.InternalTrafficPolicy = new(corev1.ServiceInternalTrafficPolicyCluster)
 				}),
 			},
-			want:    "default/affine  10.43.0.1:80/TCP ->\ndefault/local  10.43.0.2:80/TCP ->\ndefault/node  10.43.0.3:80/TCP ->\ndefault/plain  10.43.0.4:80/TCP ->",
-			skipped: "affine  SessionAffinityIgnored served\nlocal  InternalTrafficPolicyIgnored served\nnode  OutsideAccessIgnored served",
+			want:    "default/affine  10.43.0.1:80/TCP for 10800 s ->\ndefault/local  10.43.0.2:80/TCP ->\ndefault/node  10.43.0.3:80/TCP ->\ndefault/plain  10.43.0.4:80/TCP ->",
+			skipped: "local  InternalTrafficPolicyIgnored served\nnode  OutsideAccessIgnored served",
+		},
+		{
+			name: "with affinity, for three hours or as long as it says",
+			services: []*corev1.Service{
+				with(service("day", "10.43.0.1", tcp("", 80)), func(s *corev1.Service) {
+					s.Spec.SessionAffinity = corev1.ServiceAffinityClientIP
+					s.Spec.SessionAffinityConfig = &corev1.SessionAffinityConfig{ClientIP: &corev1.ClientIPConfig{TimeoutSeconds: new(int32(86400))}}
+				}),
+				with(service("plain", "10.43.0.2", tcp("", 80)), func(s *corev1.Service) { s.Spec.SessionAffinity = corev1.ServiceAffinityClientIP }),
+			},
+			want: "default/day  10.43.0.1:80/TCP for 86400 s ->\ndefault/plain  10.43.0.2:80/TCP for 10800 s ->",
 		},
 		{
 			name: "left to another proxy",

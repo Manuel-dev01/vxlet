@@ -39,6 +39,14 @@ type servicePort struct {
 	protocol  string
 	at        netip.AddrPort
 	endpoints []endpoint
+	// affinity is for how many seconds a client keeps its endpoint; 0 for a port without that.
+	affinity uint32
+}
+
+// memory is a set of the kernel's with the clients that were last sent to one endpoint of one port.
+type memory struct {
+	name    string
+	seconds uint32
 }
 
 // Render writes the whole ruleset for a table, for nft -f, whatever is in force before it. It is for
@@ -109,7 +117,14 @@ func (w *writer) change(before, after []servicePort) {
 	oldChains, newChains := served(before), served(after)
 	oldEndpoints, hadEndpoint := endpointsOf(before)
 	newEndpoints, hasEndpoint := endpointsOf(after)
+	oldMemories, hadMemory := memoriesOf(before)
+	newMemories, hasMemory := memoriesOf(after)
 
+	for _, m := range newMemories {
+		if !hadMemory[m] {
+			w.line("add set ip %s %s { type ipv4_addr; size 65535; flags dynamic,timeout; timeout %ds; }", Table, m.name, m.seconds)
+		}
+	}
 	for _, to := range newEndpoints {
 		if hadEndpoint[to] {
 			continue
@@ -125,7 +140,7 @@ func (w *writer) change(before, after []servicePort) {
 		switch {
 		case !there:
 			w.line("add chain ip %s %s", Table, port.chain)
-		case slices.Equal(old.endpoints, port.endpoints):
+		case slices.Equal(old.endpoints, port.endpoints) && old.affinity == port.affinity:
 			continue
 		default:
 			w.line("flush chain ip %s %s", Table, port.chain)
@@ -152,20 +167,60 @@ func (w *writer) change(before, after []servicePort) {
 			w.line("delete chain ip %s %s", Table, endpointChain(to))
 		}
 	}
+	for _, m := range oldMemories {
+		if !hasMemory[m] {
+			w.line("delete set ip %s %s", Table, m.name)
+		}
+	}
 }
 
 // choose writes the rules that send a connection to one of a port's endpoints, each as likely as
 // the others: the first of n takes one in n, the next one in n-1 of the rest, the last all that is
 // left. A verdict map would do it in one rule, but a rule's own map is retired with the rule, and a
 // packet still on the old rule then finds nothing in it.
+//
+// With affinity, a client that an endpoint's set still has goes there again, and each connection
+// starts its time anew. The sets of the endpoints that stay are kept over an update.
 func (w *writer) choose(port servicePort) {
-	for i, to := range port.endpoints {
-		if left := len(port.endpoints) - i; left > 1 {
-			w.line("add rule ip %s %s numgen random mod %d == 0 goto %s", Table, port.chain, left, endpointChain(to))
-		} else {
-			w.line("add rule ip %s %s goto %s", Table, port.chain, endpointChain(to))
+	remember := func(endpoint) string { return "" }
+	if port.affinity > 0 {
+		remember = func(to endpoint) string {
+			return fmt.Sprintf("update @%s { ip saddr } ", port.memory(to).name)
+		}
+		for _, to := range port.endpoints {
+			w.line("add rule ip %s %s ip saddr @%s %sgoto %s", Table, port.chain, port.memory(to).name, remember(to), endpointChain(to))
 		}
 	}
+	for i, to := range port.endpoints {
+		if left := len(port.endpoints) - i; left > 1 {
+			w.line("add rule ip %s %s numgen random mod %d == 0 %sgoto %s", Table, port.chain, left, remember(to), endpointChain(to))
+		} else {
+			w.line("add rule ip %s %s %sgoto %s", Table, port.chain, remember(to), endpointChain(to))
+		}
+	}
+}
+
+// memory is the set of an endpoint's clients. The time is in its name, since a set's time cannot be
+// changed: with another time it is another set.
+func (p servicePort) memory(to endpoint) memory {
+	hash := p.chain[strings.LastIndexByte(p.chain, '-')+1:]
+	return memory{fmt.Sprintf("aff-%s-%s-%d", hash, strings.TrimPrefix(endpointChain(to), "ep-"), p.affinity), p.affinity}
+}
+
+// memoriesOf are the sets of all ports, in order and as a set.
+func memoriesOf(ports []servicePort) (all []memory, seen map[memory]bool) {
+	seen = map[memory]bool{}
+	for _, port := range ports {
+		if port.affinity == 0 {
+			continue
+		}
+		for _, to := range port.endpoints {
+			m := port.memory(to)
+			seen[m] = true
+			all = append(all, m)
+		}
+	}
+	return all, seen
 }
 
 // key is the port's key in the service-ips map.
@@ -209,6 +264,9 @@ func collect(table *agentv1.ServiceTable, serviceCIDR netip.Prefix) ([]servicePo
 		if err != nil {
 			return nil, fmt.Errorf("%w: service %q: cluster IP: %w", ErrRefused, who, err)
 		}
+		if most := uint32(86400); service.GetAffinitySeconds() > most {
+			return nil, fmt.Errorf("%w: service %q: an affinity of %d s is more than a day", ErrRefused, who, service.GetAffinitySeconds())
+		}
 		if !serviceCIDR.Contains(ip) {
 			return nil, fmt.Errorf("%w: service %q: cluster IP %s is outside %s", ErrRefused, who, ip, serviceCIDR)
 		}
@@ -225,6 +283,7 @@ func collect(table *agentv1.ServiceTable, serviceCIDR netip.Prefix) ([]servicePo
 				chain:    serviceChain(service.GetNamespace(), service.GetName(), port.GetName(), protocol, number),
 				protocol: protocol,
 				at:       netip.AddrPortFrom(ip, number),
+				affinity: service.GetAffinitySeconds(),
 			}
 			key := protocol + " " + entry.at.String()
 			if other, there := taken[key]; there {

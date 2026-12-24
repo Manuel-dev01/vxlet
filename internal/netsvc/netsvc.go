@@ -32,8 +32,6 @@ type Reason string
 const (
 	// ReasonProtocol: the port is neither TCP nor UDP.
 	ReasonProtocol Reason = "UnsupportedProtocol"
-	// ReasonSessionAffinity: sessionAffinity ClientIP is not applied.
-	ReasonSessionAffinity Reason = "SessionAffinityIgnored"
 	// ReasonTrafficPolicy: internalTrafficPolicy Local is not applied.
 	ReasonTrafficPolicy Reason = "InternalTrafficPolicyIgnored"
 	// ReasonOutside: the node ports, external IPs or load balancer of a Service are not served.
@@ -184,7 +182,7 @@ func (b *builder) service(service *corev1.Service, endpointSlices []*discoveryv1
 
 	spec := &service.Spec
 	if spec.SessionAffinity == corev1.ServiceAffinityClientIP {
-		skip("", ReasonSessionAffinity, true, "sessionAffinity ClientIP is not applied: each connection may go to a different endpoint")
+		entry.AffinitySeconds = affinitySeconds(spec.SessionAffinityConfig)
 	}
 	if policy := spec.InternalTrafficPolicy; policy != nil && *policy == corev1.ServiceInternalTrafficPolicyLocal {
 		skip("", ReasonTrafficPolicy, true, "internalTrafficPolicy Local is not applied: connections go to the endpoints of every node")
@@ -193,6 +191,17 @@ func (b *builder) service(service *corev1.Service, endpointSlices []*discoveryv1
 		skip("", ReasonOutside, true, "only the cluster IP is served: node ports, external IPs and load balancers are not")
 	}
 	return entry
+}
+
+// affinitySeconds is how long a client keeps its endpoint. The API server lets in 1 s to a day, and
+// fills in three hours for a Service that says nothing.
+func affinitySeconds(config *corev1.SessionAffinityConfig) uint32 {
+	if config != nil && config.ClientIP != nil {
+		if s := value(config.ClientIP.TimeoutSeconds, 0); s > 0 && s <= 86400 {
+			return uint32(s)
+		}
+	}
+	return uint32(corev1.DefaultClientIPServiceAffinitySeconds)
 }
 
 func headless(service *corev1.Service) bool {

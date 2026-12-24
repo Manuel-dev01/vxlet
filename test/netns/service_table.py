@@ -76,6 +76,19 @@ for i in range(150): apply("swap-1.to.swap-2" if i % 2 == 0 else "swap-2.to.swap
 apply("swap-1.to.swap-2"); done = True; [t.join() for t in ts]
 check("150 updates under load, no failed connect", not errors and seen > 100, f"{seen} connects, {len(errors)} errors {errors[:2]}")
 check("after the swap the removed endpoint gets nothing", {get("10.43.0.50") for _ in range(100)} == {"10.64.0.22"})
+apply("sticky"); first = get("10.43.0.50")
+check("affinity: one endpoint for all connections", {get("10.43.0.50") for _ in range(100)} == {first})
+firsts = collections.Counter()
+for _ in range(40): apply("sticky"); firsts[get("10.43.0.50")] += 1
+check("affinity: the first choice is still spread", len(firsts) == 2, dict(firsts))
+apply("sticky-2"); check("affinity: with one endpoint", get("10.43.0.50") == "10.64.0.22")
+apply("sticky-2.to.sticky"); check("affinity: kept when an endpoint is added", {get("10.43.0.50") for _ in range(100)} == {"10.64.0.22"})
+apply("sticky"); [apply("sticky") for _ in iter(lambda: get("10.43.0.50") == "10.64.0.21", True)]
+apply("sticky.to.sticky-2"); check("affinity: another endpoint once its own is gone", get("10.43.0.50") == "10.64.0.22")
+apply("sticky-1s"); seen = set()
+for _ in range(12): seen.add(get("10.43.0.50")); time.sleep(1.3)
+check("affinity: ends after its time", len(seen) == 2, seen)
+apply("sticky-1s.to.swap-1"); check("affinity: off again", len({get("10.43.0.50") for _ in range(100)}) == 2)
 subprocess.run(f"{nft} delete table ip vxlet", shell=True)
 r = socket.socket(); r.settimeout(1)
 try: r.connect(("10.43.0.50", 80)); ok = False

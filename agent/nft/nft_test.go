@@ -67,6 +67,9 @@ func TestRenderGolden(t *testing.T) {
 			m.Services[0].ClusterIp = "10.43.0.60"
 			return m
 		}()},
+		{"sticky", sticky(60, "10.64.0.21:8080", "10.64.0.22:8080")},
+		{"sticky-2", sticky(60, "10.64.0.22:8080")},
+		{"sticky-1s", sticky(1, "10.64.0.21:8080", "10.64.0.22:8080")},
 		{"no-endpoints", table(service("default", "nobody", "10.43.9.9", port("http", tcp, 80)))},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -113,6 +116,11 @@ func TestUpdateGolden(t *testing.T) {
 		{"moved.to.cluster", moved, cluster()},
 		{"cluster.to.empty", cluster(), table()},
 		{"empty.to.swap-1", table(), one},
+		{"swap-1.to.sticky", one, sticky(60, "10.64.0.21:8080", "10.64.0.22:8080")},
+		{"sticky.to.sticky-2", sticky(60, "10.64.0.21:8080", "10.64.0.22:8080"), sticky(60, "10.64.0.22:8080")},
+		{"sticky-2.to.sticky", sticky(60, "10.64.0.22:8080"), sticky(60, "10.64.0.21:8080", "10.64.0.22:8080")},
+		{"sticky.to.sticky-1s", sticky(60, "10.64.0.21:8080", "10.64.0.22:8080"), sticky(1, "10.64.0.21:8080", "10.64.0.22:8080")},
+		{"sticky-1s.to.swap-1", sticky(1, "10.64.0.21:8080", "10.64.0.22:8080"), one},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got, err := Update(c.old, c.new, cidr)
@@ -292,6 +300,13 @@ func TestStaleUDP(t *testing.T) {
 			}
 		})
 	}
+}
+
+// sticky is swap with an affinity.
+func sticky(seconds uint32, web ...string) *agentv1.ServiceTable {
+	t := swap(web...)
+	t.Services[0].AffinitySeconds = seconds
+	return t
 }
 
 func swap(web ...string) *agentv1.ServiceTable {

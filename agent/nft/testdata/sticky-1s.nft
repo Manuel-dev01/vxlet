@@ -1,0 +1,38 @@
+table ip vxlet
+delete table ip vxlet
+table ip vxlet {
+  map service-ips {
+    type ipv4_addr . inet_proto . inet_service : verdict
+  }
+  chain nat-output {
+    type nat hook output priority -100; policy accept;
+    ip daddr 10.43.0.0/16 ip daddr . meta l4proto . th dport vmap @service-ips
+  }
+  chain filter-output {
+    type filter hook output priority 0; policy accept;
+    ip daddr 10.43.0.0/16 meta l4proto tcp reject with tcp reset
+    ip daddr 10.43.0.0/16 reject with icmp type port-unreachable
+  }
+}
+add set ip vxlet aff-76337f45-tcp-10-64-0-21-8080-1 { type ipv4_addr; size 65535; flags dynamic,timeout; timeout 1s; }
+add set ip vxlet aff-76337f45-tcp-10-64-0-22-8080-1 { type ipv4_addr; size 65535; flags dynamic,timeout; timeout 1s; }
+add chain ip vxlet ep-tcp-10-64-0-21-8080
+add rule ip vxlet ep-tcp-10-64-0-21-8080 meta l4proto tcp dnat to 10.64.0.21:8080
+add chain ip vxlet ep-tcp-10-64-0-22-8080
+add rule ip vxlet ep-tcp-10-64-0-22-8080 meta l4proto tcp dnat to 10.64.0.22:8080
+add chain ip vxlet ep-udp-10-64-0-21-5353
+add rule ip vxlet ep-udp-10-64-0-21-5353 meta l4proto udp dnat to 10.64.0.21:5353
+add chain ip vxlet ep-tcp-10-64-0-10-8080
+add rule ip vxlet ep-tcp-10-64-0-10-8080 meta l4proto tcp dnat to 10.64.0.10:8080
+add chain ip vxlet svc-default-web-76337f45
+add rule ip vxlet svc-default-web-76337f45 ip saddr @aff-76337f45-tcp-10-64-0-21-8080-1 update @aff-76337f45-tcp-10-64-0-21-8080-1 { ip saddr } goto ep-tcp-10-64-0-21-8080
+add rule ip vxlet svc-default-web-76337f45 ip saddr @aff-76337f45-tcp-10-64-0-22-8080-1 update @aff-76337f45-tcp-10-64-0-22-8080-1 { ip saddr } goto ep-tcp-10-64-0-22-8080
+add rule ip vxlet svc-default-web-76337f45 numgen random mod 2 == 0 update @aff-76337f45-tcp-10-64-0-21-8080-1 { ip saddr } goto ep-tcp-10-64-0-21-8080
+add rule ip vxlet svc-default-web-76337f45 update @aff-76337f45-tcp-10-64-0-22-8080-1 { ip saddr } goto ep-tcp-10-64-0-22-8080
+add chain ip vxlet svc-default-echo-d9a1e0a3
+add rule ip vxlet svc-default-echo-d9a1e0a3 goto ep-udp-10-64-0-21-5353
+add chain ip vxlet svc-default-self-0448ea7a
+add rule ip vxlet svc-default-self-0448ea7a goto ep-tcp-10-64-0-10-8080
+add element ip vxlet service-ips { 10.43.0.50 . tcp . 80 : goto svc-default-web-76337f45 }
+add element ip vxlet service-ips { 10.43.0.51 . udp . 53 : goto svc-default-echo-d9a1e0a3 }
+add element ip vxlet service-ips { 10.43.0.52 . tcp . 80 : goto svc-default-self-0448ea7a }

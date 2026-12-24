@@ -87,6 +87,9 @@ message Service {
   string name = 2;
   string cluster_ip = 3;
   repeated ServicePort ports = 4;
+  // sessionAffinity ClientIP: for so many seconds after its last connection, a client gets the endpoint
+  // it had. 0 is without.
+  uint32 affinity_seconds = 5;
 }
 
 enum Protocol {

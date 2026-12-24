@@ -141,7 +141,7 @@ These do not work:
 
 - `kubectl attach`, and `kubectl logs --previous`;
 - reaching a Service from outside the cluster: node ports, external IPs and load balancers. `kubectl port-forward` works;
-- `sessionAffinity: ClientIP` and `internalTrafficPolicy: Local` on a Service;
+- `internalTrafficPolicy: Local` on a Service;
 - a size limit of an `emptyDir` at `/run`, where virtax's init keeps files of its own.
 
 And these follow from the design:
