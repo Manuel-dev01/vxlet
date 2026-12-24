@@ -96,6 +96,8 @@ type sight struct {
 
 	started, ready bool
 	message        string // why it is not ready
+	// unstarted says that nothing is known yet of a run of the main command, in a machine that has an agent.
+	unstarted bool
 	// runs is what the agent says of the main command, and forked that the machine came out of another pod's.
 	runs   runs
 	forked bool
@@ -199,6 +201,9 @@ func podStatus(pod *corev1.Pod, hostIP string, now metav1.Time, seen sight) core
 	}
 	running := container.State.Running
 	container.State.Running = nil
+	// As with the kubelet, a pod only counts as running once its command has started. This is for the first start.
+	starts := up && seen.unstarted && !several(pod) && !ran && before.State.Terminated == nil &&
+		before.LastTerminationState.Terminated == nil && (status.Phase == "" || status.Phase == corev1.PodPending)
 	// timed fills in what only the time of the look tells.
 	timed := func(end *corev1.ContainerStateTerminated) {
 		if !end.FinishedAt.IsZero() {
@@ -236,7 +241,7 @@ func podStatus(pod *corev1.Pod, hostIP string, now metav1.Time, seen sight) core
 		container.State.Waiting = &corev1.ContainerStateWaiting{Reason: reasonCrashLoop, Message: "the command has ended, and is started again after a wait"}
 		container.Started = new(bool)
 		status.Phase = corev1.PodRunning
-	case up:
+	case up && !starts:
 		container.RestartCount += seen.restarts
 		if !ran && before.LastTerminationState.Terminated != nil && container.RestartCount == before.RestartCount {
 			container.RestartCount++ // the machine was started again
@@ -258,6 +263,8 @@ func podStatus(pod *corev1.Pod, hostIP string, now metav1.Time, seen sight) core
 			waiting.Reason, waiting.Message = seen.waiting.Reason, seen.waiting.Message
 		} else if why := seen.machine.GetWaiting(); why != "" {
 			waiting.Message = why
+		} else if starts {
+			waiting.Message = seen.message
 		}
 		container.State.Waiting = waiting
 		if status.Phase == "" {
@@ -299,7 +306,7 @@ func podStatus(pod *corev1.Pod, hostIP string, now metav1.Time, seen sight) core
 		reason, message = "PodCompleted", ""
 	}
 	set(corev1.PodScheduled, true, "", "")
-	set(corev1.PodReadyToStartContainers, container.State.Running != nil || several(pod) && up, "", "")
+	set(corev1.PodReadyToStartContainers, container.State.Running != nil || (several(pod) || starts) && up, "", "")
 	set(corev1.PodInitialized, len(uninitialized) == 0, "ContainersNotInitialized", fmt.Sprintf("containers with incomplete status: %s", uninitialized))
 	set(corev1.ContainersReady, container.Ready, reason, message)
 

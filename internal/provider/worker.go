@@ -1006,6 +1006,7 @@ func (w *worker) serve(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 		w.await(agent, seen.runs.now(), status.GetRunsDigest())
 		w.tend(call, agent, config.Token, pod, machine, status, seen)
 	}
+	seen.unstarted = seen.runs.now() == nil
 	if handled, after, err := w.ailing(ctx, pod, machine, err); handled {
 		w.serves(seen)
 		return after, err

@@ -178,14 +178,19 @@ func TestRestartsBeforeTheFirstLook(t *testing.T) {
 	}
 }
 
-// The container is told to run before the agent has said a word.
+// The machine runs, and the agent has not said a word. As with the kubelet, the pod does not count as running before its
+// command has started: whoever sees it run without a readiness probe takes it for ready.
 func TestRestartsWhileTheAgentIsSilent(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	r.hangs.Store(true)
 	pod := podOf("web")
 	r.create(pod)
-	r.until("it is told to run", func() bool { return r.status(pod).Phase == corev1.PodRunning })
+	r.until("the machine runs", func() bool { return r.status(pod).PodIP != "" })
+	time.Sleep(300 * time.Millisecond)
+	if got := r.status(pod); got.Phase != corev1.PodPending || got.ContainerStatuses[0].State.Waiting == nil || got.ContainerStatuses[0].State.Waiting.Reason != "ContainerCreating" {
+		t.Errorf("told before anything is known of its command: %+v", got)
+	}
 	r.runs(ran(1, 2, 7, 0))
 	r.runs(func(runs *guest.Runs) { runs.Begin(time.Now().Add(3 * time.Second)) })
 	r.hangs.Store(false)
@@ -193,6 +198,13 @@ func TestRestartsWhileTheAgentIsSilent(t *testing.T) {
 	r.until("the restart is told", func() bool { return r.container(pod).RestartCount == 1 })
 	if last := r.container(pod).LastTerminationState.Terminated; last == nil || last.ExitCode != 7 {
 		t.Errorf("the run before ended as %+v", last)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, told := range r.told {
+		if is := told.Status; is.Phase == corev1.PodRunning && is.ContainerStatuses[0].State.Running != nil && !is.ContainerStatuses[0].Ready {
+			t.Errorf("without a readiness probe it was told to run and not to be ready: %+v", is)
+		}
 	}
 }
 
