@@ -89,6 +89,7 @@ spec:
           cat /proc/sys/kernel/random/uuid >/dev/shm/mark
           echo started
           exec httpd -f -p 8080 -h /tmp/www
+        startupProbe: {httpGet: {path: /, port: 8080}, periodSeconds: 1, failureThreshold: 60} # it makes its ballast first
         readinessProbe: {httpGet: {path: /, port: 8080}, periodSeconds: 2}
         livenessProbe: {httpGet: {path: /, port: 8080}, periodSeconds: 2, failureThreshold: 2}
         volumeMounts: [{name: ballast, mountPath: /ballast}]

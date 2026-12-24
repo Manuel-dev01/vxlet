@@ -84,6 +84,7 @@ func (s *script) tell(status *agentv1.PodStatus) {
 	if len(status.Runs) == 0 {
 		status.NotReady = "the init containers are not through"
 	}
+	status.Containers = nil // the agent itself runs them as well, and nobody asks it
 	for _, name := range s.names {
 		status.Containers = append(status.Containers, &agentv1.Container{
 			Name: name, Runs: slices.Clone(s.runs[name]), Held: s.held[name], Restarts: uint32(max(len(s.runs[name]), 1) - 1),

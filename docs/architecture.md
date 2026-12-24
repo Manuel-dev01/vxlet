@@ -154,7 +154,7 @@ A fork that has no identity after 30 seconds is destroyed without running its ho
 **Not every pod may be forked** ([forksafe.go](../internal/forkscale/forksafe.go)). vxlet starts these from their image and says why in the event `ForkUnsafe`:
 
 - pods that belong to no ReplicaSet, or whose restart policy is not `Always`;
-- pods with several containers or init containers, which are refused in any case; <!-- main session: update when merged -->
+- pods with several containers or init containers;
 - pods that use their own name, UID or IP in a variable, command, `subPath` or file;
 - pods with a persistent volume.
 

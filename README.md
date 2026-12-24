@@ -130,17 +130,17 @@ Hardware: <!-- CPU, cores, RAM, disk -->. virtax build: <!-- hash -->. vxlet com
 ## Limits
 A pod that asks for one of these is refused with a reason:
 
-- more than one container, or init containers;
 - `hostNetwork`, `hostPID`, `hostIPC`, `hostPort`, and operating systems other than Linux;
 - `hostPath`, raw block volumes, and volumes of other CSI drivers;
 - an `emptyDir` or a claim at `/`, `/run` or `/var/run`, unless it is there whole, once and to write.
 
 These parts of a pod are not applied. The pod runs, and vxlet's log says so:
 
-- `securityContext`: `fsGroup`, `supplementalGroups`, `sysctls`, `readOnlyRootFilesystem` and `capabilities.drop`;
+- `securityContext`: `sysctls`, and seccomp, AppArmor and SELinux settings;
+- `hostUsers: false`, `runtimeClassName`, ephemeral containers (`kubectl debug`), and `stdin` and `tty` of a container's own command;
 - the `sizeLimit` of an `emptyDir` that is not in memory.
 
-These are not applied either, and nothing says so yet: `privileged`, `capabilities.add`, `allowPrivilegeEscalation`, and seccomp, AppArmor and SELinux settings. [docs/mapping.md](docs/mapping.md#left-out-without-notice) has the whole list.
+[docs/mapping.md](docs/mapping.md) has every field, and a [short list](docs/mapping.md#left-out-without-notice) of those that are left out without a word.
 
 These do not work:
 
@@ -153,6 +153,7 @@ These do not work:
 And these follow from the design:
 
 - **A pod needs its whole memory limit free on a worker at the moment it starts**, although it then uses only what it touches. That is virtax's rule for new machines. Give pods a realistic limit.
+- A pod with several containers always starts from its images, never by fork.
 - A fork shares memory only until it writes to it, so what a replica costs grows as it works.
 - Live migration needs two or more workers. <!-- TODO(Day 9): nothing has been moved between two real workers yet. -->
 - `vxlet` runs on a host and not in a pod, because a machine cannot reach virtax's control API.
@@ -166,7 +167,7 @@ Pods in virtual machines, copies of running machines and live migration all exis
 | [vk-cocoon](https://github.com/cocoonstack/vk-cocoon) | The closest in design: a virtual-kubelet provider that runs pods as micro-VMs. It clones VMs from snapshots, forks a running one, and repairs the clone's network afterwards. | It scales out through [a resource of its own](https://github.com/cocoonstack/cocoon-operator/blob/main/docs/cocoonset.md), `CocoonSet`; forking the replicas of a Deployment is not described. A pod changes nodes by a snapshot and a new pod, not live. Services and volume claims are not described. It has Windows and macOS guests, hibernation and `kubectl attach`, which vxlet has not. |
 | [GKE Pod snapshots](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/pod-snapshots) | The closest in purpose: pods start from a snapshot that includes memory, to scale out faster. | A managed service that needs GKE Sandbox (gVisor) and not a VM for each pod. Snapshots are in Cloud Storage, and can be restored on another node with the same kind of processor. Memory shared between replicas is not described. |
 | [Kata Containers](https://github.com/kata-containers/kata-containers) | Each pod in a light VM. [VM templating](https://github.com/kata-containers/kata-containers/blob/main/docs/how-to/what-is-vm-templating-and-how-do-I-use-it.md) starts VMs as clones that share memory. | A container runtime under the normal kubelet, and not a node of its own. What the clones share is the kernel, the initramfs and the agent's memory; a running application in the template is not described. [No checkpoint or restore](https://github.com/kata-containers/kata-containers/blob/main/docs/Limitations.md). |
-| [AWS Fargate on EKS](https://docs.aws.amazon.com/eks/latest/userguide/fargate.html) | Each pod in a VM of its own, with no nodes to look after. | A managed service. Pods with several containers work. A start from memory and live migration are not described. |
+| [AWS Fargate on EKS](https://docs.aws.amazon.com/eks/latest/userguide/fargate.html) | Each pod in a VM of its own, with no nodes to look after. | A managed service. A start from memory and live migration are not described. |
 | [KubeVirt](https://github.com/kubevirt/user-guide/blob/main/docs/compute/live_migration.md) | Live migration of running VMs under Kubernetes. | The VMs are custom resources with their own disks and guest systems, not ordinary pods. The migrated VM runs in a new pod on the target node. |
 | [Cast AI live migration](https://docs.cast.ai/docs/clm-overview) | Moves ordinary running pods to another node. | It uses CRIU on containers, not VMs. A Deployment's pod gets a new name. Whether the IP stays depends on the cluster's network. |
 | [Kubelet checkpoint API (KEP-2008)](https://www.kubernetes.dev/resources/keps/2008/) | Saves the memory of a running container. | One container and not a pod, meant for forensic analysis. Kubernetes has no call to restore it. |
