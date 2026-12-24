@@ -98,7 +98,8 @@ func startPorter(conn *net.UnixConn) error {
 	}
 	defer file.Close()
 	porter := exec.Command("/proc/self/exe", agentv1.CommandEnter, optionPorter)
-	porter.Dir, porter.Env, porter.Stderr = "/", []string{"PATH=" + guest.Path}, os.Stderr
+	// It has none of the agent's outputs: whoever waits for the agent's end can wait until those are closed.
+	porter.Dir, porter.Env = "/", []string{"PATH=" + guest.Path}
 	porter.ExtraFiles = []*os.File{file}
 	porter.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := porter.Start(); err != nil {
