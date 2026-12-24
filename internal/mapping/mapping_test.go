@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/yaml"
 
+	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
 	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 )
@@ -301,7 +302,6 @@ func TestEnv(t *testing.T) {
 		{"secret missing", corev1.EnvVar{Name: "P", ValueFrom: secretKey("nope", "K", nil)}, ReasonConfig, "MandatorySecretNotFound", `secret "nope" not found`, true},
 		{"key missing", corev1.EnvVar{Name: "P", ValueFrom: secretKey("db", "K", nil)}, ReasonConfig, "MandatorySecretKeyNotFound", "couldn't find key K in Secret shop/db", true},
 		{"config map missing", corev1.EnvVar{Name: "P", ValueFrom: configKey("nope", "K", nil)}, ReasonConfig, "MandatoryConfigMapNotFound", `configmap "nope" not found`, true},
-		{"pod IP not known", corev1.EnvVar{Name: "P", ValueFrom: field("status.podIP")}, ReasonUnsupported, ReasonUnsupported, "status.podIP", false},
 		{"unknown field", corev1.EnvVar{Name: "P", ValueFrom: field("spec.magic")}, ReasonUnsupported, ReasonUnsupported, "spec.magic", false},
 		{"unknown source", corev1.EnvVar{Name: "P", ValueFrom: &corev1.EnvVarSource{}}, ReasonUnsupported, ReasonUnsupported, "P", false},
 	} {
@@ -361,6 +361,24 @@ func TestPodIPWhenChosen(t *testing.T) {
 	}
 	if got := plan.request.GetDevices()[0].GetNet().GetAddress(); got != "10.64.0.77" {
 		t.Errorf("the net's address = %q", got)
+	}
+}
+
+// A pod's address is not known when its machine is asked for. The agent puts it there.
+func TestPodIPLater(t *testing.T) {
+	plan := mustPlan(t, input(func(_ *corev1.Pod, c *corev1.Container) {
+		c.Env = []corev1.EnvVar{
+			{Name: "IP", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "status.podIP"}}},
+			{Name: "URL", Value: "http://$(IP):80"},
+		}
+		c.Args = []string{"--at=$(IP)"}
+	}))
+	env := inside(plan).GetEnvironment().GetEnv()
+	if ip, url := env["IP"].GetValue(), env["URL"].GetValue(); ip != agentv1.PodIPHere || url != "http://"+agentv1.PodIPHere+":80" {
+		t.Errorf("IP = %q, URL = %q", ip, url)
+	}
+	if args := inside(plan).GetRun().GetArgs(); args[len(args)-1] != "--at="+agentv1.PodIPHere {
+		t.Errorf("args = %q", args)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/Manuel-dev01/vxlet/agent/guest"
+	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
 )
 
 const (
@@ -79,7 +81,11 @@ func shim(args []string) int {
 	}
 	runs.Held = false
 	runs.Begin(time.Now())
-	command, err := start(args, dir)
+	err := putAddress(args)
+	var command *exec.Cmd
+	if err == nil {
+		command, err = start(args, dir)
+	}
 	keep(&runs)
 	told := false
 	var code, by int32
@@ -128,6 +134,34 @@ func shim(args []string) int {
 			}
 		}
 	}
+}
+
+// podAddress is the machine's address. It is a variable for the tests.
+var podAddress = func() (string, error) {
+	address, err := guest.Linux{Device: device}.Address()
+	return address.String(), err
+}
+
+// putAddress puts the pod's address where the variables and the command name it.
+func putAddress(args []string) error {
+	names := func(text string) bool { return strings.Contains(text, agentv1.PodIPHere) }
+	environ := os.Environ()
+	if !slices.ContainsFunc(environ, names) && !slices.ContainsFunc(args, names) {
+		return nil
+	}
+	address, err := podAddress()
+	if err != nil {
+		return fmt.Errorf("the pod's address, which the command is to be told: %w", err)
+	}
+	for i := range args {
+		args[i] = strings.ReplaceAll(args[i], agentv1.PodIPHere, address)
+	}
+	for _, one := range environ {
+		if name, value, _ := strings.Cut(one, "="); names(value) {
+			err = errors.Join(err, os.Setenv(name, strings.ReplaceAll(value, agentv1.PodIPHere, address)))
+		}
+	}
+	return err
 }
 
 // lastWord is what the command left in its file, or its end when that is long, as in the kubelet.
@@ -220,7 +254,7 @@ func start(args []string, dir string) (*exec.Cmd, error) {
 		return nil, err
 	}
 	command := &exec.Cmd{
-		Path: path, Args: args, Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
+		Path: path, Args: args, Env: os.Environ(), Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
 		// In a group of its own, a script's `kill 0` does not reach the shim. On a terminal only the group in front may
 		// read, so there it stays in the shim's.
 		SysProcAttr: &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL, Setpgid: !onTerminal()},

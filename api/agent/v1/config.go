@@ -32,6 +32,10 @@ type Config struct {
 	Debug *ConfigDebug `json:"debug,omitempty"`
 }
 
+// PodIPHere stands for the pod's address in the variables and arguments of its command. The machine is asked for
+// before it has an address, so the agent puts the address there when it starts the command.
+const PodIPHere = "{vxlet.dev/pod-ip}"
+
 // ConfigPod is who the pod is.
 type ConfigPod struct {
 	Namespace string `json:"namespace"`

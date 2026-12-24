@@ -13,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
+	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 )
 
@@ -142,6 +143,10 @@ func (b *builder) env(env corev1.EnvVar) error {
 		}
 		b.vars[env.Name] = variable{string(value), &modelpb.SecretRef{Store: b.secretStore(secret), Name: ref.Key}}
 	case source.FieldRef != nil:
+		if of := source.FieldRef.FieldPath; b.in.PodIP == "" && (of == "status.podIP" || of == "status.podIPs") {
+			b.vars[env.Name] = variable{text: agentv1.PodIPHere}
+			return nil
+		}
 		value, err := b.field(source.FieldRef.FieldPath)
 		if err != nil {
 			return err

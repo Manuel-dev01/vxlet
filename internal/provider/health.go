@@ -3,11 +3,13 @@ package provider
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
 
+	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
 	"github.com/Manuel-dev01/vxlet/internal/chaos"
 	"github.com/Manuel-dev01/vxlet/internal/inside"
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
@@ -91,7 +93,17 @@ func (w *worker) event(kind, reason, format string, args ...any) {
 // execOptions have a command run as the machine's own.
 func execOptions(machine *clusterpb.Placed) inside.ExecOptions {
 	run := machine.GetInside().GetRun()
-	return inside.ExecOptions{User: run.GetUser(), Cwd: mapping.Workdir(run)}
+	options := inside.ExecOptions{User: run.GetUser(), Cwd: mapping.Workdir(run)}
+	// The agent tells only the pod's own command its address.
+	for name, value := range machine.GetInside().GetEnvironment().GetEnv() {
+		if text := value.GetValue(); strings.Contains(text, agentv1.PodIPHere) {
+			if options.Env == nil {
+				options.Env = map[string]string{}
+			}
+			options.Env[name] = strings.ReplaceAll(text, agentv1.PodIPHere, addressOf(machine))
+		}
+	}
+	return options
 }
 
 // known is what an earlier controller said last of the pod's container, when it ran.

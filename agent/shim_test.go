@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Manuel-dev01/vxlet/agent/guest"
+	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
 )
 
 // inPod makes the files of a pod that is ready.
@@ -210,5 +211,28 @@ func TestShimIsStoppedWhileItWaits(t *testing.T) {
 		case <-time.After(3 * time.Second):
 			t.Fatalf("%v does not end the wait", by)
 		}
+	}
+}
+
+// What names the pod's address gets it, and the rest stays as it is.
+func TestShimPutsTheAddressThere(t *testing.T) {
+	inPod(t)
+	was := podAddress
+	t.Cleanup(func() { podAddress = was })
+	podAddress = func() (string, error) { return "10.64.0.9", nil }
+	t.Setenv("IP", agentv1.PodIPHere)
+	t.Setenv("URL", "http://"+agentv1.PodIPHere+"/?a=b")
+	out := filepath.Join(t.TempDir(), "out")
+	if code := shim([]string{"--", "sh", "-c", `echo "$IP $URL $1" >"$0"`, out, "at " + agentv1.PodIPHere}); code != 0 {
+		t.Fatalf("exit code %d", code)
+	}
+	if got, _ := os.ReadFile(out); string(got) != "10.64.0.9 http://10.64.0.9/?a=b at 10.64.0.9\n" {
+		t.Errorf("the command was told %q", got)
+	}
+
+	// Without an address it does not start with a wrong one.
+	podAddress = func() (string, error) { return "", os.ErrDeadlineExceeded }
+	if code := shim([]string{"--", "true", agentv1.PodIPHere}); code == 0 {
+		t.Error("it ran without the address")
 	}
 }

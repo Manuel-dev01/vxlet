@@ -30,6 +30,8 @@ import (
 var version = "dev"
 
 const (
+	// device is the net device that every pod's machine has.
+	device = "eth0"
 	maxLog = 1 << 20
 	// The Service table of a large cluster is more than grpc-go's 4 MiB.
 	maxRequest = 64 << 20
@@ -64,7 +66,7 @@ func serve(socket string) error {
 		return err
 	}
 	server := guest.New(guest.Options{
-		System: guest.Linux{Nft: guest.FindNft(filepath.Dir(self)), Device: "eth0"},
+		System: guest.Linux{Nft: guest.FindNft(filepath.Dir(self)), Device: device},
 		Log:    log,
 	})
 
