@@ -67,6 +67,7 @@ type Server struct {
 	served   bool                  // a Service table was in force, so the main command may start
 	missing  string                // why a volume of the pod is not there, and empty when all are
 	retrying bool                  // the volumes will be tried again
+	giving   bool                  // the volumes are given to the pod's group just now
 
 	noting   sync.Mutex // apart, since a warning can come under any lock
 	warnings []string
@@ -194,6 +195,7 @@ func (s *Server) Configure(ctx context.Context, request *initpb.ConfigureRequest
 	defer s.mu.Unlock()
 	s.served = s.served || served
 	s.makeTerminationLog(config.TerminationLog)
+	s.keepMain()
 	s.makeVolumes()
 	s.settle()
 	return &initpb.ConfigureAnswer{Configured: true}, nil
@@ -279,6 +281,10 @@ func (s *Server) keepOwner() {
 // cannot be made.
 func (s *Server) makeVolumes() {
 	err := s.mountVolumes(s.config)
+	if err == nil && !s.given() {
+		s.missing = "the volumes do not have the pod's group yet"
+		return
+	}
 	if err == nil {
 		s.missing = ""
 		s.makeMainDir()                 // a volume can be over it now

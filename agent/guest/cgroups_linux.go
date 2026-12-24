@@ -234,6 +234,12 @@ func commandOf(name string) (command int, all []process, err error) {
 	return 0, all, errors.New("its command does not run")
 }
 
+// MainCommand is the main command's process.
+func MainCommand() (int, error) {
+	command, _, err := commandOf("")
+	return command, err
+}
+
 // MainEnvironment is what the machine's own command was given by init, and so every other one in the machine that init
 // starts. It is empty when the command has no shim.
 func MainEnvironment() []string {

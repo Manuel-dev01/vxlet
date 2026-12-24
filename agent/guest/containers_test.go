@@ -23,8 +23,8 @@ type crewKernel struct {
 	boot func() string
 
 	guard    *sync.Mutex
+	ending   *sync.Mutex // held while a run ends
 	did      []string
-	last     time.Time
 	running  map[string]chan struct{} // closed when the run is over
 	ends     map[string][]int32       // how the next runs end by themselves; those after them go on
 	deaf     map[string]bool          // containers that take no notice of their stop signal
@@ -35,26 +35,12 @@ type crewKernel struct {
 func (k *crewKernel) locked(do func()) {
 	k.guard.Lock()
 	defer k.guard.Unlock()
-	k.last = time.Now()
 	do()
 }
 
 func (k *crewKernel) events() (did []string) {
 	k.locked(func() { did = slices.Clone(k.did) })
 	return did
-}
-
-// settled waits until the goroutines of a server that was closed do nothing any more.
-func (k *crewKernel) settled() {
-	for {
-		k.guard.Lock()
-		quiet := time.Since(k.last)
-		k.guard.Unlock()
-		if quiet > 30*time.Millisecond {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 }
 
 func (k *crewKernel) MakeCgroups() error { return k.lockless }
@@ -104,8 +90,10 @@ func (k *crewKernel) AwaitShim(ctx context.Context, name string) error {
 
 // end ends a run. The main command's shim holds the machine when the pod ends.
 func (k *crewKernel) end(name string, code, signal int32) {
+	k.ending.Lock()
+	defer k.ending.Unlock()
 	var over chan struct{}
-	k.locked(func() { over = k.running[name]; delete(k.running, name) })
+	k.locked(func() { over = k.running[name] })
 	if name == "" {
 		runs := ReadRuns(k.root, k.boot())
 		runs.End(time.Now(), code, signal, "")
@@ -119,6 +107,7 @@ func (k *crewKernel) end(name string, code, signal int32) {
 	runs := ReadContainerRuns(k.root, k.boot(), name)
 	runs.End(time.Now(), code, signal, "")
 	_ = runs.KeepContainer(k.root, name)
+	k.locked(func() { delete(k.running, name) }) // only once it is written down, as a shim ends
 	close(over)
 }
 
@@ -139,7 +128,7 @@ func (k *crewKernel) KillContainer(name string) error {
 
 func newCrewKernel(p *pod) crewKernel {
 	return crewKernel{
-		root: p.root, boot: func() string { return p.kernel.boot }, guard: &sync.Mutex{},
+		root: p.root, boot: func() string { return p.kernel.boot }, guard: &sync.Mutex{}, ending: &sync.Mutex{},
 		running: map[string]chan struct{}{}, ends: map[string][]int32{}, deaf: map[string]bool{}, unready: map[string]error{},
 	}
 }
@@ -301,7 +290,7 @@ func TestAgentRestartsAmongContainers(t *testing.T) {
 	again() // it still knows that the sidecar is up
 	p.kernel.end("first", 0, 0)
 	p.until("at the last", func() bool { return p.starts("last") == 1 })
-	p.Close()
+	p.halt()
 	p.kernel.end("last", 0, 0) // no agent sees it
 	again()
 	p.until("at the app", func() bool { return p.starts("web") == 1 && p.isReady() })
@@ -312,14 +301,13 @@ func TestAgentRestartsAmongContainers(t *testing.T) {
 	}
 
 	// A container that ended while there was no agent is started again by the next one.
-	p.Close()
+	p.halt()
 	p.kernel.end("web", 1, 0)
 	again()
 	p.until("started again", func() bool { return p.starts("web") == 2 })
 
 	// After a reboot all of it runs once more.
-	p.Close()
-	p.kernel.settled()
+	p.halt()
 	p.kernel.locked(func() { clear(p.kernel.running); p.kernel.crewKernel.did = nil })
 	p.kernel.boot = "boot-2"
 	again()
@@ -612,5 +600,66 @@ func TestStatsOfContainers(t *testing.T) {
 	}
 	if got := stats.GetContainers()[0]; got.GetName() != "web" || got.GetCpuUsageCoreNanoseconds() != 5 || got.GetMemoryWorkingSetBytes() != 6 || got.GetMemoryUsageBytes() != 7 || got.GetMemoryRssBytes() != 8 {
 		t.Errorf("got %v", got)
+	}
+}
+
+// The volumes get the pod's group before anything of the pod runs, once in a boot, however long that takes.
+func TestFSGroup(t *testing.T) {
+	p := newPod(t)
+	group := int64(2000)
+	config := containersConfig(agentv1.ConfigContainer{Name: "web", Kind: app, Binds: []agentv1.ConfigBind{{Path: "/d", From: "/disk", Disk: true}, {Path: "/s", From: "/secret"}}})
+	config.FSGroup, config.FSGroupOnRootMismatch = &group, true
+	config.EmptyDirs = []agentv1.ConfigEmptyDir{{Path: "/cache"}}
+	config.Binds = []agentv1.ConfigBind{{Path: "/data", From: "/disk", SubPath: "x", Disk: true}}
+	p.kernel.mounted[filepath.ToSlash(p.root)+"/disk"] = "disk"
+	p.kernel.give = errors.New("no such group")
+	gave := func() (did []string) {
+		p.kernel.mu.Lock()
+		defer p.kernel.mu.Unlock()
+		for _, one := range p.kernel.did {
+			if strings.HasPrefix(one, "give ") {
+				did = append(did, one)
+			}
+		}
+		return did
+	}
+	p.configure(config)
+	p.until("told", func() bool { return strings.Contains(p.status().GetNotReady(), "no such group") })
+	if p.isReady() || p.starts("web") > 0 || !Held(p.root, "boot-1") {
+		t.Error("it runs with volumes that are not its group's")
+	}
+	p.kernel.mu.Lock()
+	p.kernel.give, p.kernel.did = nil, nil
+	p.kernel.mu.Unlock()
+	p.until("started", func() bool { return p.isReady() && p.starts("web") == 1 })
+	want := []string{"give cache to 2000 true", "give disk to 2000 true"}
+	if did := gave(); !slices.Equal(did, want) {
+		t.Errorf("did %q", did)
+	}
+	p.restart()
+	p.configure(config)
+	time.Sleep(still)
+	if did := gave(); !slices.Equal(did, want) || p.status().GetNotReady() != "" {
+		t.Errorf("another agent did %q", did)
+	}
+}
+
+// The shim is told how to run the main command, before it may start.
+func TestMainContainer(t *testing.T) {
+	p := newPod(t)
+	config := containersConfig()
+	config.Main = &agentv1.ConfigContainer{Name: "main", User: "web", ReadOnlyRoot: true}
+	config.TerminationLog = "/word"
+	config.EmptyDirs = []agentv1.ConfigEmptyDir{{Path: "/cache"}}
+	if _, known := ReadMain(p.root, "boot-1"); known {
+		t.Error("known before the agent has its configuration")
+	}
+	p.configure(config)
+	main, known := ReadMain(p.root, "boot-1")
+	if !known || main.Container.User != "web" || !slices.Equal(main.Writable, []string{"/cache", "/word"}) || !p.isReady() {
+		t.Errorf("%v, %+v", known, main)
+	}
+	if _, known := ReadMain(p.root, "boot-2"); known {
+		t.Error("known after a reboot")
 	}
 }

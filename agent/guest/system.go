@@ -31,6 +31,10 @@ type System interface {
 	MountEmpty(path, backing string, size int64) error
 	// Bind mounts the file or directory from over path as well.
 	Bind(from, path string, readOnly bool) error
+	// GiveToGroup gives a volume's files to a group, which may then read and write them all. What is mounted inside of
+	// it is left as it is, and so is a volume that can only be read. With onMismatch, nothing is done when the top
+	// directory is the group's already.
+	GiveToGroup(dir string, group int, onMismatch bool) error
 	// Mounted says whether something is mounted at path.
 	Mounted(path string) bool
 	// Sync writes the root file system's changes to its disk.

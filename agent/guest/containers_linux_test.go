@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -101,6 +102,7 @@ func newMachine(t *testing.T, change func(m *machine), containers ...agentv1.Con
 }
 
 func removeCgroups() {
+	_ = write(cgroupDir+"/vxlet/cgroup.kill", "1")
 	var dirs []string
 	_ = filepath.WalkDir(cgroupDir+"/vxlet", func(path string, entry os.DirEntry, err error) error {
 		if err == nil && entry.IsDir() {
@@ -314,6 +316,15 @@ func TestKernelContainers(t *testing.T) {
 		t.Errorf("the log of the run before: %q", got)
 	}
 	pids := pidsOf("run --container=first")
+	// Nothing that ends the agent's group, session or cgroup may end a run.
+	for _, one := range processes() {
+		if one.pid == pids[0] && (one.session != one.pid || one.group != one.pid) {
+			t.Errorf("the shim is in the agent's session: %+v", one)
+		}
+	}
+	if text, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pids[0])); !strings.HasSuffix(string(text), "/vxlet/shims\n") {
+		t.Errorf("the shim is in the cgroup %q", text)
+	}
 	m.restart()
 	time.Sleep(200 * time.Millisecond)
 	if now := pidsOf("run --container=first"); len(now) != 1 || !slices.Equal(now, pids) {
@@ -355,6 +366,11 @@ func TestKernelContainers(t *testing.T) {
 		t.Errorf("there are %d mounts and there were %d", now, before)
 	}
 
+	for _, pid := range pidsOf("web >>/work/order") {
+		if text, _ := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid)); len(text) == 0 || strings.Contains(string(text), "SECRET") {
+			t.Errorf("the container's variables: %q", text)
+		}
+	}
 	// A command that is run for the controller has the container's variables, and not the machine's.
 	command := exec.Command(m.agent, "enter", "--container=web", "--", "env")
 	command.Env = []string{"PATH=/of/the/machine", "MAINS_SECRET=x", "TERM=vt100", "GIVEN=1"}
@@ -433,6 +449,7 @@ func TestKernelContainerRoot(t *testing.T) {
 		m.until("running", m.runs(name))
 		for script, want := range map[string]string{
 			"pwd":                              "/srv/app\n",
+			"umask":                            "0022\n",
 			"cat /etc/hostname":                "many\n",
 			"grep -c many /etc/hosts":          "1\n",
 			"grep nameserver /etc/resolv.conf": "nameserver 10.43.0.10\n",
@@ -729,5 +746,125 @@ func TestKernelSignalNumber(t *testing.T) {
 		if got, err := signalNumber(name); got != unix.SIGTERM || err == nil {
 			t.Errorf("%q: %d, %v", name, got, err)
 		}
+	}
+}
+
+// The main command with what init cannot give it.
+func TestKernelManagedMain(t *testing.T) {
+	const plain, memory = "/plain dir", "/memory"
+	for _, readOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("read-only root %v", readOnly), func(t *testing.T) {
+			m := newMachine(t, func(m *machine) {
+				m.config.EmptyDirs = append(m.config.EmptyDirs, agentv1.ConfigEmptyDir{Path: plain}, agentv1.ConfigEmptyDir{Path: memory, Memory: true})
+				m.config.TerminationLog = "/last word"
+				m.config.Main = &agentv1.ConfigContainer{Name: "main", User: "4242:4243", Groups: []int64{1234}, NoNewPrivileges: true, ReadOnlyRoot: readOnly,
+					DropCapabilities: []string{"ALL"}, KeepCapabilities: []string{"NET_RAW"}, StopSignal: "SIGUSR1"}
+			})
+			defer func() { _ = os.RemoveAll(plain); _ = unix.Unmount(memory, 0); _ = os.Remove("/last word") }()
+			// Anyone may write there, so that what refuses it is the mount.
+			if err := os.MkdirAll("/open", 0o777); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod("/open", 0o777); err != nil {
+				t.Fatal(err)
+			}
+			_ = os.Chmod("/tmp", 0o1777)
+			_ = os.Chmod("/run", 0o777)
+			script := `trap 'echo bye >"/last word"; exit 8' USR1; (id -u; id -g; id -G; pwd; echo $HOME $A $1; grep -E "^(Cap|NoNew)" /proc/self/status
+				for at in "` + plain + `" ` + memory + ` /dev/shm /open /tmp /run; do touch "$at/new" 2>/dev/null && echo "$at open" || echo "$at closed"; done) >` + memory + `/report; : >` + memory + `/done; while :; do sleep 0.05; done`
+			shim := exec.Command(m.agent, "exec", "--managed", "--message=/last word", "--cwd=/usr", "--", "sh", "-c", script, "sh", "at "+agentv1.PodIPHere)
+			shim.Env = []string{"PATH=/usr/bin:/bin", "A=" + agentv1.PodIPHere, "HOME=/root"}
+			shim.Stderr = os.Stderr
+			if err := shim.Start(); err != nil {
+				t.Fatal(err)
+			}
+			ended := make(chan struct{})
+			go func() { _ = shim.Wait(); close(ended) }()
+			defer func() { _ = shim.Process.Kill(); <-ended }()
+			m.until("written", func() bool { _, err := os.Stat(memory + "/done"); return err == nil })
+			report, _ := os.ReadFile(memory + "/report")
+			closed := "open"
+			if readOnly {
+				closed = "closed"
+			}
+			identity := "4242\n4243\n1234 4243\n"
+			caps := fmt.Sprintf("CapInh:\t%016x\nCapPrm:\t%016x\nCapEff:\t%016x\nCapBnd:\t%016x\nCapAmb:\t%016x\nNoNewPrivs:\t1\n", 0, 0, 0, 1<<13, 0)
+			want := identity + "/usr\n/ " + podAddress + " at " + podAddress + "\n" + caps +
+				plain + " open\n" + memory + " open\n/dev/shm open\n/open " + closed + "\n/tmp " + closed + "\n/run " + closed + "\n"
+			if got := strings.Replace(string(report), "4243 1234\n", "1234 4243\n", 1); got != want {
+				t.Errorf("got\n%swant\n%s", got, want)
+			}
+			if err := os.WriteFile("/open/of-the-machine", nil, 0o644); err != nil {
+				t.Errorf("the machine itself can no longer write: %v", err)
+			}
+
+			// A command for the controller sees what the main command sees.
+			got := strings.Replace(m.enter("main", `id -u; id -g; id -G; grep -E "^(Cap|NoNew)" /proc/self/status; touch /open/x 2>/dev/null && echo open || echo closed`), "4243 1234\n", "1234 4243\n", 1)
+			if got != identity+caps+closed+"\n" {
+				t.Errorf("entered as\n%s", got)
+			}
+			if out, code := m.run("enter", "--container=main", "--", "/no/such"); code != 127 {
+				t.Errorf("a command that is not there: %d, %s", code, out)
+			}
+
+			if _, err := m.Kill(t.Context(), &agentv1.KillRequest{Token: "a", GraceMs: 5000}); err != nil {
+				t.Fatal(err)
+			}
+			<-ended
+			if run := m.status().GetRuns()[0]; run.GetExitCode() != 8 || run.GetMessage() != "bye\n" || shim.ProcessState.ExitCode() != 8 {
+				t.Errorf("the run %v, and the shim ended with %d", run, shim.ProcessState.ExitCode())
+			}
+			if out, code := m.run("exec", "--managed", "--", "/no/such"); code != 127 || !strings.Contains(out, "/no/such") {
+				t.Errorf("a main command that is not there: %d, %s", code, out)
+			}
+		})
+	}
+}
+
+func TestKernelGiveToGroup(t *testing.T) {
+	system, _ := rig(t)
+	dir := "/given"
+	if err := os.MkdirAll(dir+"/a/b", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	secret := dir + "/a/secret"
+	for _, err := range []error{
+		os.WriteFile(dir+"/a/b/file", nil, 0o600), os.WriteFile(dir+"/a/program", nil, 0o600), os.Chmod(dir+"/a/program", 0o711|os.ModeSetuid),
+		os.WriteFile("/not-its-own", nil, 0o600), os.Symlink("/not-its-own", dir+"/a/link"),
+		os.Mkdir(secret, 0o755), unix.Mount("tmpfs", secret, "tmpfs", 0, "mode=0755"), os.WriteFile(secret+"/file", nil, 0o400),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer unix.Unmount(secret, 0)
+	look := func(path string) string {
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("%v %d", info.Mode(), info.Sys().(*syscall.Stat_t).Gid)
+	}
+	if err := system.GiveToGroup(dir, 2000, true); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{
+		dir: "dgrwxrwx--- 2000", dir + "/a": "dgrwxrwx--- 2000", dir + "/a/b": "dgrwxrwx--- 2000", dir + "/a/b/file": "-rw-rw---- 2000", dir + "/a/program": "urwxrwx--x 2000",
+		"/not-its-own": "-rw------- 0", secret: "drwxr-xr-x 0", secret + "/file": "-r-------- 0",
+	} {
+		if got := look(path); got != want {
+			t.Errorf("%s is %s, want %s", path, got, want)
+		}
+	}
+	if err := os.WriteFile(dir+"/later", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chown(dir+"/later", 0, 0)
+	if err := system.GiveToGroup(dir, 2000, true); err != nil || !strings.HasSuffix(look(dir+"/later"), " 0") {
+		t.Errorf("the top was right, and yet: %s, %v", look(dir+"/later"), err)
+	}
+	if err := system.GiveToGroup(dir, 2000, false); err != nil || !strings.HasSuffix(look(dir+"/later"), " 2000") {
+		t.Errorf("always is always: %s, %v", look(dir+"/later"), err)
 	}
 }

@@ -44,7 +44,8 @@ type Config struct {
 	// sidecar come first, in the pod's order. The agent runs them.
 	Containers []ConfigContainer `json:"containers,omitempty"`
 	// Main has the agent's shim run the main command with what virtax's init cannot do. Its Command, Env, Binds,
-	// Restart and Root stay empty: they come from the machine. Without it, init has set the user already.
+	// Restart and Root stay empty: they come from the machine, which then runs "agent exec --managed" as root. Without
+	// it, init has set the user already.
 	Main *ConfigContainer `json:"main,omitempty"`
 	// Generation counts the identities a machine's memory has had: 1 for a pod started cold, and
 	// one more for each fork.

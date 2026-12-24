@@ -60,7 +60,7 @@ func main() {
 	case len(args) > 0 && strings.HasPrefix(args[len(args)-1], "/"):
 		err = serve(args[len(args)-1]) // init adds the socket as the last argument
 	default:
-		err = errors.New("usage: agent SOCKET, agent exec [--hold=ended|succeeded] [--message=FILE] -- COMMAND ARGS..., " +
+		err = errors.New("usage: agent SOCKET, agent exec [--hold=ended|succeeded] [--message=FILE] [--cwd=DIR] [--managed] -- COMMAND ARGS..., " +
 			"agent enter --container=NAME [--cwd=DIR] -- COMMAND ARGS..., agent logs --container=NAME [--run=N] [--tail=N] [--follow], or agent version")
 	}
 	if err != nil {

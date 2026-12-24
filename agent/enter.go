@@ -43,6 +43,9 @@ func enter(args []string) int {
 		return 2
 	}
 	err := func() error {
+		if main, known := guest.ReadMain(root, guest.Linux{}.BootID()); known && name == main.Container.Name {
+			return enterMain(main.Container, args, dir)
+		}
 		config, err := guest.ReadContainer(root, name)
 		if errors.Is(err, fs.ErrNotExist) || err == nil && !guest.ContainerRuns(name) {
 			return errors.New("the container " + name + " does not run") // and not 127: the command is not what is missing
@@ -56,6 +59,27 @@ func enter(args []string) int {
 	}()
 	fmt.Fprintln(os.Stderr, "vxlet-agent:", err)
 	return int(refused(err))
+}
+
+// enterMain runs a command as one of the main container's. Init has given it that one's variables.
+func enterMain(main agentv1.ConfigContainer, args []string, dir string) error {
+	command, err := guest.MainCommand()
+	if err != nil {
+		return errors.New("the main container does not run")
+	}
+	if dir == "" {
+		dir = main.Workdir
+	}
+	if dir == "" {
+		if dir, err = os.Getwd(); err != nil { // that of the machine, as Exec has it
+			return err
+		}
+	}
+	runtime.LockOSThread()
+	if err := guest.JoinMounts(command); err != nil {
+		return fmt.Errorf("the main container's mounts: %w", err)
+	}
+	return become(person{config: main}, args, dir)
 }
 
 // givenByExec gives the variables that Exec was given for this command. Init adds those of the machine, which are the
@@ -73,7 +97,7 @@ func givenByExec() (given []string) {
 // person is what a process of a container has to be.
 type person struct {
 	config agentv1.ConfigContainer
-	root   string   // the container's root directory
+	root   string   // the container's root directory, or nothing for the main one, which has the machine's
 	given  []string // variables besides its own, which come before these
 	// withShim has the kernel end it with its shim.
 	withShim bool
@@ -169,6 +193,13 @@ func secrets(of agentv1.ConfigContainer) (map[string]string, error) {
 
 // setEnvironment replaces this process's variables with the container's, and adds what every one has.
 func setEnvironment(as person, secret map[string]string, home string) error {
+	if as.root == "" {
+		// Init gave the main command its variables, with the home of root, as whom it runs the shim.
+		if now := os.Getenv("HOME"); now == "" || now == "/root" {
+			return os.Setenv("HOME", home)
+		}
+		return nil
+	}
 	hostname, _ := os.Hostname()
 	all := map[string]string{"PATH": guest.Path, "HOME": home, "HOSTNAME": hostname}
 	maps.Copy(all, as.config.Env)

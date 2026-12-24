@@ -36,6 +36,7 @@ type fake struct {
 	shell    func() (string, int, error)
 	mounted  map[string]string
 	mount    error
+	give     error
 	hostname string
 }
 
@@ -96,6 +97,12 @@ func (f *fake) Bind(from, path string, readOnly bool) error {
 	}
 	return f.mount
 }
+func (f *fake) GiveToGroup(dir string, group int, onMismatch bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.did = append(f.did, fmt.Sprintf("give %s to %d %v", filepath.Base(dir), group, onMismatch))
+	return f.give
+}
 func (f *fake) Mounted(path string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -134,14 +141,17 @@ func newPod(t *testing.T) *pod {
 	p := &pod{t: t, root: t.TempDir(), machine: "mch_1", kernel: &fake{address: "10.64.0.10", boot: "boot-1", mounted: map[string]string{}}}
 	p.kernel.crewKernel = newCrewKernel(p)
 	p.restart()
-	t.Cleanup(func() { p.Close(); p.kernel.settled() })
+	t.Cleanup(func() { p.halt() })
 	return p
 }
+
+// halt ends the agent, and what it does by itself.
+func (p *pod) halt() { p.Close(); p.crew.work.Wait() }
 
 // restart is an agent that ends and is started again, in the same machine.
 func (p *pod) restart() {
 	if p.Server != nil {
-		p.Close()
+		p.halt()
 	}
 	p.Server = New(Options{System: p.kernel, Root: p.root})
 }

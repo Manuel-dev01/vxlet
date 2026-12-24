@@ -272,3 +272,67 @@ func (t *tree) mountFrom(dir int, from, at string, recursive uint, attr unix.Mou
 	}
 	return nil
 }
+
+// CloseRoot gives this thread its own view of the machine's mounts, in which only /dev, /proc, the volumes and what is
+// named can be written to. The thread is to be locked and to go on as the main command.
+func CloseRoot(writable []string) error {
+	const mounts = "/proc/thread-self/mountinfo" // self is the process's first thread
+	if err := unix.Unshare(unix.CLONE_NEWNS); err != nil {
+		return fmt.Errorf("unshare: %w", err)
+	}
+	// What the machine mounts later comes in here, and nothing goes out.
+	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_SLAVE, ""); err != nil {
+		return fmt.Errorf("the mounts could not be parted from the machine's: %w", err)
+	}
+	for _, at := range append([]string{RunDir}, writable...) {
+		if mountedIn(mounts, at) {
+			continue
+		}
+		// On a mount of its own, it does not follow the one that it is in.
+		if err := unix.Mount(at, at, "", unix.MS_BIND|unix.MS_REC, ""); err != nil {
+			return fmt.Errorf("%s: %w", at, err)
+		}
+	}
+	readOnly := &unix.MountAttr{Attr_set: unix.MOUNT_ATTR_RDONLY}
+	// These two are init's, in memory, and the image's own otherwise. A volume there is another kind of mount, or named.
+	for _, at := range []string{"/tmp", "/run"} {
+		var on unix.Statfs_t
+		if slices.Contains(writable, at) || !mountedIn(mounts, at) || unix.Statfs(at, &on) != nil || on.Type != unix.TMPFS_MAGIC {
+			continue
+		}
+		if err := unix.MountSetattr(unix.AT_FDCWD, at, 0, readOnly); err != nil {
+			return fmt.Errorf("%s could not be made read-only: %w", at, err)
+		}
+	}
+	if mountedIn(mounts, "/sys") {
+		if err := unix.MountSetattr(unix.AT_FDCWD, "/sys", unix.AT_RECURSIVE, readOnly); err != nil {
+			return fmt.Errorf("/sys could not be made read-only: %w", err)
+		}
+	}
+	if err := unix.MountSetattr(unix.AT_FDCWD, "/", 0, readOnly); err != nil {
+		return fmt.Errorf("the root file system could not be made read-only: %w", err)
+	}
+	return nil
+}
+
+// JoinMounts gives this thread the mounts that a process sees. The thread is to be locked.
+func JoinMounts(process int) error {
+	path := "/proc/" + strconv.Itoa(process) + "/ns/mnt"
+	theirs, err := os.Readlink(path)
+	if err != nil {
+		return err
+	}
+	if ours, err := os.Readlink("/proc/thread-self/ns/mnt"); err != nil || ours == theirs {
+		return err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	// The threads of a program share their root and directory, and the kernel changes no namespace under several.
+	if err := unix.Unshare(unix.CLONE_FS); err != nil {
+		return err
+	}
+	return unix.Setns(int(file.Fd()), unix.CLONE_NEWNS)
+}

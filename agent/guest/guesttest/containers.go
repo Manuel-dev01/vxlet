@@ -16,6 +16,7 @@ type containers struct {
 	root string
 	boot func() string
 
+	ending  sync.Mutex // held while a run ends
 	mu      sync.Mutex
 	running map[string]chan struct{} // closed when the run is over
 	ends    map[string][]int32
@@ -80,9 +81,10 @@ func (c *containers) AwaitShim(ctx context.Context, name string) error {
 }
 
 func (c *containers) end(name string, code, signal int32) error {
+	c.ending.Lock()
+	defer c.ending.Unlock()
 	c.mu.Lock()
 	over := c.running[name]
-	delete(c.running, name)
 	c.mu.Unlock()
 	if over == nil && name != "" {
 		return errors.New("its command does not run")
@@ -94,7 +96,10 @@ func (c *containers) end(name string, code, signal int32) error {
 		runs.End(time.Now(), code, signal, "")
 		runs.Held = name == "" && guest.Ending(c.root, c.boot())
 	})
-	if over != nil {
+	if over != nil { // only once it is written down, as a shim ends
+		c.mu.Lock()
+		delete(c.running, name)
+		c.mu.Unlock()
 		close(over)
 	}
 	return err

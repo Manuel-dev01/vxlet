@@ -69,12 +69,7 @@ func runContainer(args []string) int {
 	runs.Begin(time.Now())
 	command, err := startContainer(name, log)
 	if err != nil {
-		var no refusal
-		code := int32(126)
-		if errors.As(err, &no) {
-			code = no.code
-		}
-		runs.End(time.Now(), code, 0, err.Error())
+		runs.End(time.Now(), refused(err), 0, err.Error())
 		return keep()
 	}
 	if keep() != 0 {
@@ -91,6 +86,20 @@ func runContainer(args []string) int {
 	runs.End(at, code, by, lastWord(word))
 	runs.Last[len(runs.Last)-1].OOMKilled = guest.OOMKills(name) > killed
 	return keep()
+}
+
+func becomeMain(command []string, dir string) error {
+	runtime.LockOSThread()
+	main, known := guest.ReadMain(root, guest.Linux{}.BootID())
+	if !known {
+		return errors.New("the agent has not said how the main command is to run")
+	}
+	if main.Container.ReadOnlyRoot {
+		if err := guest.CloseRoot(main.Writable); err != nil {
+			return err
+		}
+	}
+	return become(person{config: main.Container, withShim: true}, command, dir)
 }
 
 // refusal is why a command could not be started, with the code that a shell would give.
@@ -147,29 +156,61 @@ func startContainer(name string, log *runLog) (*running, error) {
 		over.Stop()
 		log.close()
 	}
+	if err := hasBegun(command, ours[2]); err != nil {
+		drain()
+		return nil, err
+	}
+	return &running{command, drain}, nil
+}
+
+// hasBegun waits until a process that this program started has turned into its command, or gives why it could not.
+func hasBegun(command *exec.Cmd, fail *os.File) error {
+	defer fail.Close()
 	// The pipe closes by itself when the command is executed.
-	text, _ := io.ReadAll(io.LimitReader(ours[2], maxMessage))
-	ours[2].Close()
+	text, _ := io.ReadAll(io.LimitReader(fail, maxMessage))
 	if len(text) == 0 {
-		return &running{command, drain}, nil
+		return nil
 	}
 	_ = command.Wait()
-	drain()
 	number, why, _ := strings.Cut(string(text), " ")
 	code, err := strconv.Atoi(number)
 	if err != nil {
 		code = 126
 	}
-	return nil, refusal{int32(code), why}
+	return refusal{int32(code), why}
 }
 
-// becomeContainer is what a container's shim starts. It returns only when the command cannot be started.
+// startManaged starts the main command in a pod with Config.Main, by a child that turns into it.
+func startManaged(args []string, dir string) (*exec.Cmd, error) {
+	fail, theirs, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	command := exec.Command("/proc/self/exe", append([]string{commandStart, "--main", dir}, args...)...)
+	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
+	command.ExtraFiles, command.SysProcAttr = []*os.File{theirs}, ofTheCommand()
+	err = command.Start()
+	theirs.Close()
+	if err != nil {
+		fail.Close()
+		return nil, err
+	}
+	return command, hasBegun(command, fail)
+}
+
+// becomeContainer is what a shim starts: "agent start --container=NAME", or "agent start --main DIR COMMAND ARGS..." for
+// the main command. It returns only when the command cannot be started.
 func becomeContainer(args []string) int {
 	unix.CloseOnExec(failFile)
-	name, _ := strings.CutPrefix(strings.Join(args, " "), "--container=")
-	config, err := guest.ReadContainer(root, name)
-	if err == nil {
-		err = become(person{config: config, root: agentv1.ContainerRoot(name), withShim: true}, config.Command, config.Workdir)
+	err := errors.New("usage: agent start is for the agent's own use")
+	if len(args) > 2 && args[0] == "--main" {
+		err = becomeMain(args[2:], args[1])
+	} else if len(args) == 1 {
+		name, _ := strings.CutPrefix(args[0], "--container=")
+		var config agentv1.ConfigContainer
+		if config, err = guest.ReadContainer(root, name); err == nil {
+			err = become(person{config: config, root: agentv1.ContainerRoot(name), withShim: true}, config.Command, config.Workdir)
+		}
 	}
 	code := refused(err)
 	fmt.Fprintf(os.NewFile(failFile, "fail"), "%d %s", code, err)

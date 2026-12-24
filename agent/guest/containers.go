@@ -70,6 +70,8 @@ type ContainerUse struct{ CPUNanoseconds, WorkingSet, Memory, RSS uint64 }
 
 // crew is the pod's containers besides the main one.
 type crew struct {
+	work sync.WaitGroup // what goes on by itself until the server is closed
+
 	mu   sync.Mutex
 	news chan struct{} // closed, and made anew, when something changes
 	all  []*container  // in the configuration's order
@@ -243,7 +245,7 @@ func (s *Server) assemble() bool {
 		if !passed {
 			s.crew.awaits = "the containers of the pod are not started yet"
 		}
-		go s.conduct(passed)
+		s.crew.work.Go(func() { s.conduct(passed) })
 	}
 	return passed
 }
@@ -281,7 +283,7 @@ func (s *Server) conduct(passed bool) {
 		switch {
 		case config.Kind == agentv1.KindSidecar:
 			s.await("the sidecar "+config.Name+" to start", passed)
-			go s.tend(one)
+			s.crew.work.Go(func() { s.tend(one) })
 			if !passed && !s.awaitStart(one) {
 				return
 			}
@@ -309,7 +311,7 @@ func (s *Server) conduct(passed bool) {
 	}
 	for _, one := range all {
 		if config, _ := s.crew.look(one); config.Kind == agentv1.KindApp {
-			go s.tend(one)
+			s.crew.work.Go(func() { s.tend(one) })
 		}
 	}
 }
@@ -522,7 +524,7 @@ func (s *Server) stopStarting() {
 	s.crew.tell()
 	for _, one := range s.crew.all {
 		if !one.tended {
-			go s.tend(one)
+			s.crew.work.Go(func() { s.tend(one) })
 		}
 	}
 }
@@ -662,7 +664,7 @@ func (s *Server) End(ctx context.Context, request *agentv1.EndRequest) (*agentv1
 		}
 		end = &ending{deadline: deadline, done: make(chan struct{})}
 		s.crew.ending = end
-		go s.finishAll(end)
+		s.crew.work.Go(func() { s.finishAll(end) })
 	} else if deadline.Before(end.deadline) {
 		end.deadline = deadline
 	}
@@ -732,10 +734,10 @@ func (s *Server) Kill(ctx context.Context, request *agentv1.KillRequest) (*agent
 	}
 	deadline := time.Now().Add(time.Duration(request.GetGraceMs()) * time.Millisecond)
 	done := make(chan struct{})
-	go func() { // also when the caller goes away
+	s.crew.work.Go(func() { // also when the caller goes away
 		defer close(done)
 		s.stopRun(name, signal, func() time.Time { return deadline })
-	}()
+	})
 	select {
 	case <-done:
 		return &agentv1.ContainerAnswer{}, nil
