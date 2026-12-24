@@ -281,7 +281,7 @@ func printFigures(to io.Writer, dirs []string) error {
 			cell(figureAllReady, k, "%.2f s", false), cell(figureAllReady, k, "%.2f s", true), cell(figurePodReady, k, "%.2f s", false),
 			forked, len(runs)*(k.n-k.from), times(figureAllReady, k))
 	}
-	fmt.Fprintln(to, "\nMemory per extra replica, from the server's MemAvailable; in brackets as virtax counts it.\n\n| Scale | Mode | Idle, MiB | After work, MiB | Replicas per GiB (idle) | Density against cold |\n|---|---|---|---|---|---|")
+	fmt.Fprintln(to, "\nMemory per extra replica, from the server's MemAvailable; in brackets virtax's own count, in which forks added nothing in our runs.\n\n| Scale | Mode | Idle, MiB | After work, MiB | Replicas per GiB (idle) | Density against cold |\n|---|---|---|---|---|---|")
 	for _, k := range kinds {
 		density := "not measured"
 		if is, ok := get(figureHostIdle, k); ok && is.Median > 0 {
