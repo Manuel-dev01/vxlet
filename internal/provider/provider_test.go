@@ -612,6 +612,15 @@ func TestNoRoom(t *testing.T) {
 		return waits(status) == reasonCreating && status.ContainerStatuses[0].State.Waiting.Message != ""
 	})
 	r.ready(pod)
+	told := 0
+	for len(r.events.Events) > 0 {
+		if e := <-r.events.Events; strings.Contains(e, eventNoRoom) && strings.Contains(e, "no worker has 1 GiB") {
+			told++
+		}
+	}
+	if told != 1 {
+		t.Errorf("%d events say that there is no room, want 1 for both failures", told)
+	}
 	if m, d, s := r.left(); m != 1 || d != 1 || s != 1 {
 		t.Errorf("%d machines, %d disks, %d stores", m, d, s)
 	}

@@ -36,6 +36,7 @@ const (
 	eventBackOff    = "BackOff"
 	eventPostStart  = "FailedPostStartHook"
 	eventPreStop    = "FailedPreStopHook"
+	eventNoRoom     = "NoRoom"
 	reasonCrashLoop = "CrashLoopBackOff"
 )
 

@@ -43,6 +43,8 @@ const (
 	agentTime = 5 * time.Second
 	// firstPoll and lastPoll bound the wait for an agent that is not ready yet.
 	firstPoll, lastPoll = 25 * time.Millisecond, 2 * time.Second
+	// crowdedTime is how often a pod that waits for room says so.
+	crowdedTime = 5 * time.Minute
 	// callTime is how long one step may take. Images can be large.
 	callTime = 15 * time.Minute
 	// defaultGrace is for a pod that does not say how long it takes to stop.
@@ -86,21 +88,22 @@ type worker struct {
 	probes  inside.Probes // the connections of the probes, for sleep.go
 
 	// The rest is for the worker's own goroutine.
-	last    *clusterpb.Placed // the machine as last seen
-	image   string            // the pod's image by digest, when this controller fetched it
-	renewAt time.Time
-	about   [sha256.Size]byte // of the labels and annotations that the pod's files have, as this controller wrote them
-	files   [sha256.Size]byte // of which files its volumes have, once the machine has them
-	gone    []string          // files that were removed from the machine, and that it was not yet told not to have
-	poll    time.Duration
-	waits   *Waiting  // what the pod waits for that has no machine yet
-	said    string    // why it cannot be as it is asked for, as an event told last
-	making  *made     // what its machine was made with, until a fork has it all
-	forming time.Time // since when a fork runs without an identity of its own
-	doomed  *doomed   // a fork that failed and is to be removed
-	tried   bool      // a disk was made for the pod, or may have been
-	parted  bool      // the others of its ReplicaSet know that it is no first replica
-	marked  bool      // the pod says which one it was forked from, and its point is gone
+	last      *clusterpb.Placed // the machine as last seen
+	image     string            // the pod's image by digest, when this controller fetched it
+	renewAt   time.Time
+	about     [sha256.Size]byte // of the labels and annotations that the pod's files have, as this controller wrote them
+	files     [sha256.Size]byte // of which files its volumes have, once the machine has them
+	gone      []string          // files that were removed from the machine, and that it was not yet told not to have
+	poll      time.Duration
+	waits     *Waiting  // what the pod waits for that has no machine yet
+	said      string    // why it cannot be as it is asked for, as an event told last
+	crowdedAt time.Time // when an event last told that no worker has room
+	making    *made     // what its machine was made with, until a fork has it all
+	forming   time.Time // since when a fork runs without an identity of its own
+	doomed    *doomed   // a fork that failed and is to be removed
+	tried     bool      // a disk was made for the pod, or may have been
+	parted    bool      // the others of its ReplicaSet know that it is no first replica
+	marked    bool      // the pod says which one it was forked from, and its point is gone
 
 	times Start // when each step of the pod's start was over
 	kept  bool  // they were kept, once it was ready
@@ -476,6 +479,7 @@ func (w *worker) live(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 			w.waits = nil
 			w.tell(sight{waiting: waitingFor(err), waitingOf: containerOf(err)})
 			w.refused(err)
+			w.noRoom(err)
 			return 0, err
 		}
 		w.tell(sight{waiting: w.waits})
@@ -520,6 +524,23 @@ func (w *worker) refused(err error) {
 		w.said = why.Message
 		w.event(corev1.EventTypeWarning, why.Event, "%s", why.Message)
 	}
+}
+
+// noRoom has an event tell that the pod waits for room on a worker: kubectl describe shows the reason of a container that
+// waits, but not the message. It is told again from time to time, since Kubernetes forgets events after an hour.
+func (w *worker) noRoom(err error) {
+	if !client.Is(err, "no-room") || !w.crowdedAt.IsZero() && time.Since(w.crowdedAt) < crowdedTime {
+		return
+	}
+	w.crowdedAt = time.Now()
+	why := err.Error()
+	if failure, ok := errors.AsType[*client.Failure](client.FromError(err)); ok {
+		why = failure.Message
+		if room, ok := failure.Detail.(*modelpb.NoRoom); ok && room.GetWhy() != "" {
+			why += ": " + room.GetWhy()
+		}
+	}
+	w.event(corev1.EventTypeWarning, eventNoRoom, "%s. A pod starts only where its whole memory limit is free. It is tried again until there is room", why)
 }
 
 // find is the pod's machine, or nil when there is none. When a create was tried again although it had

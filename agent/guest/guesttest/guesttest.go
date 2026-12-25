@@ -4,7 +4,9 @@ package guesttest
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -108,6 +110,9 @@ func copyFiles(t testing.TB, to, from string) {
 	for range 20 {
 		if err = os.CopyFS(to, os.DirFS(from)); err == nil {
 			return
+		}
+		if _, gone := os.Stat(from); errors.Is(gone, fs.ErrNotExist) {
+			return // the test is over, and took its directories away while a fork was still starting
 		}
 		time.Sleep(10 * time.Millisecond)
 		entries, _ := os.ReadDir(to)

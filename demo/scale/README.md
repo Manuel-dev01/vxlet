@@ -1,0 +1,13 @@
+# A Deployment scales out by fork
+
+```sh
+kubectl apply -f demo/model-server/ -f demo/scale/client.yaml
+kubectl rollout status deployment/model-server
+kubectl vxlet points                       # wait until the ready-point is "pinned"
+demo/scale/scale.sh model-server 10        # scales, and counts the Ready replicas with the time
+demo/scale/who.sh                          # asks every replica for its name, its address and its marker
+```
+
+`who.sh` needs `jq`. The marker is random and only in the memory of the model server. So all forks give the first replica's, and each has a name and an address of its own. It ends with an error when one has not.
+
+A replica of the model server has a limit of 2 GiB, and virtax starts a machine only where that much is free. Where it is not, the pod waits and `kubectl describe pod` shows the event `NoRoom`.

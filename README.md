@@ -133,15 +133,16 @@ Hardware: <!-- CPU, cores, RAM, disk -->. virtax build: <!-- hash -->. vxlet com
 | Memory per extra replica | | | |
 
 ## Tests
-On 24 December 2026, all of them on commit `927783b`. The suites on a real cluster ran on one small server, itself a virtual machine (4 processors, 8 GB), with virtax 0.1.18 and k3s v1.37.4. [docs/testing.md](docs/testing.md) says what each proves, what it does not, and how to run it.
+On 25 December 2026, all of them on commit `c1e2254` but the script for live moves. The suites on a real cluster ran on one small server, itself a virtual machine (4 processors, 8 GB), with virtax 0.1.18 and k3s v1.37.4. [docs/testing.md](docs/testing.md) says what each proves, what it does not, and how to run it.
 
 | Suite | Against | Passed | Failed | Notes |
 |---|---|---|---|---|
 | Unit | a fake virtax | all | 0 | `go test` in both Go modules |
 | Crashes: vxlet and the agent killed at fixed and at random points | a real API server, a fake virtax | all | 0 | |
-| End to end, 9 scripts | a real cluster | all | 0 | One case skipped: it needs a private registry. A tenth script, for live moves, has not run: it needs two workers |
+| End to end, 9 scripts | a real cluster | all | 0 | One case skipped: it needs a private registry |
+| End to end, live moves | a real cluster of two small servers | all | 0 | On commit `26a9290`. The 100 moves under load afterwards were on `c1e2254` |
 | Part of Kubernetes' conformance tests, 160 chosen | a real cluster | 159 | 1 | The one that fails needs a file of the host. This is not a certification |
-| virtual-kubelet's suite for providers | a real cluster | 6 | 3 | Two expect the provider to run in a pod. One fails at times, when nginx ignores the signal to stop |
+| virtual-kubelet's suite for providers | a real cluster | 7 | 2 | The two expect the provider to run in a pod. A third fails at times, when nginx ignores the signal to stop |
 | Negative controls: checks that have to notice a fault | a real cluster | 5 | 0 | |
 
 ## Limits
@@ -170,7 +171,7 @@ These do not work:
 
 And these follow from the design:
 
-- **A pod needs its whole memory limit free on a worker at the moment it starts**, although it then uses only what it touches. That is virtax's rule for new machines. Give pods a realistic limit.
+- **A pod needs its whole memory limit free on a worker at the moment it starts**, although it then uses only what it touches. That is virtax's rule for new machines. Until there is room the pod waits, and the event `NoRoom` says so. Give pods a realistic limit.
 - A pod with several containers always starts from its images, never by fork.
 - A fork shares memory only until it writes to it, so what a replica costs grows as it works.
 - Live migration needs two or more workers that share a storage pool. Sessions of `kubectl exec` and `logs -f` with the pod end when it moves; connections to the pod itself stay open.
