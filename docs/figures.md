@@ -24,13 +24,14 @@ Two Deployments are compared that differ only in the annotation `vxlet.dev/scale
 - **Time until all are ready** runs from just before the call that scales the Deployment until a watch has shown each new pod Ready. The bench uses its own clock, because Kubernetes' conditions have a resolution of one second.
 - **Time of one pod** is the same for each new replica by itself. vxlet's own record of each start splits it into steps: until vxlet has the pod, until its disk is asked for, the disk's copy, the machine's creation, the fork's new identity, the Service table and probes, and the status. The steps add up to the whole.
 - **Memory for each new replica** is the fall in the server's `MemAvailable`, divided by the number of new replicas. It is read 30 seconds after all are ready, and again after each has answered 20 requests, because a fork takes memory of its own as it works. What virtax itself reports as used is given beside it. In our runs that grew by the whole size of a machine that started from an image, and by nothing for a fork, so it does not measure what a fork takes.
+- **First request.** After the first reading of the memory, each new replica answers 20 requests from inside its own machine, one after another, up to eight replicas at once. The first is given apart from the median of the rest, because a fork loads memory that it had not touched before.
 - **How many were forked.** Pods that vxlet started from the image after all are counted, so a slow figure is not taken for a fork's.
 
 After each run the bench asks every replica for a number that the first replica made up at random and has only in its memory. A fork must have the same number, and a cold start must not. Each must have its own hostname and address. A run that fails this check ends with an error. `bench markercheck` does the check alone. Against the cold Deployment it has to fail, which shows that it can.
 
 **What it does not show**
 
-- **Ready is not the same as fast.** A fork is Ready before it has touched most of its memory. Its first real request can be slow, as the results below show.
+- **Ready is not the same as fast.** A fork is Ready before it has touched most of its memory. Its first real request can be slow, as the results below show. That is why the bench times it.
 - The first replica and its point are a fixed cost that is not in the figure for each new replica.
 - The time before Kubernetes decides to scale is not in it. That is what `bench hpa` measures.
 - The bench runs on the server that it measures and takes a little of it.

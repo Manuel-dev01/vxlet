@@ -7,6 +7,8 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
 
+	"github.com/Manuel-dev01/vxlet/bench/figures"
 	"github.com/Manuel-dev01/vxlet/internal/forkscale"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
@@ -38,6 +41,8 @@ const (
 	figureHostWork = "scale.mem_host_work"  // the same after each has worked
 	figureUsedIdle = "scale.mem_total_idle" // the same as the first, as virtax counts it
 	figureUsedWork = "scale.mem_total_work"
+	figureFirst    = "scale.first_request" // the first request to each new replica, when all have been ready for some time
+	figureLater    = "scale.later_request" // the median of its requests after that
 )
 
 const (
@@ -294,8 +299,15 @@ func (b *bench) once(ctx context.Context, out *results, pods *watched, mode stri
 	}
 	failed = append(failed, perReplica(figureHostIdle, figureUsedIdle))
 	if b.work > 0 {
-		if err := b.haveWork(ctx, fresh); err != nil {
+		took, err := b.haveWork(ctx, fresh)
+		if err != nil {
 			return err
+		}
+		for i, pod := range fresh {
+			failed = append(failed, sample(figureFirst, i, took[i][0], "s", pod.Name))
+			if later, err := figures.Summarize(took[i][1:]); err == nil {
+				failed = append(failed, sample(figureLater, i, later.Median, "s", pod.Name))
+			}
 		}
 		failed = append(failed, perReplica(figureHostWork, figureUsedWork))
 	}
@@ -404,13 +416,28 @@ func (b *bench) memory(ctx context.Context) (available, used uint64, err error) 
 	return available, totals.GetMemoryUsed(), err
 }
 
-// haveWork has each pod answer some requests, from inside it.
-func (b *bench) haveWork(ctx context.Context, pods []*corev1.Pod) error {
-	const request = `curl -sf -o /dev/null -X POST -H 'Content-Type: application/json' -d '{"input":"What is a ready-point?"}' http://127.0.0.1:8080/embed`
+// haveWork has each pod answer some requests, one after another and from inside it, and gives how many seconds
+// each took.
+func (b *bench) haveWork(ctx context.Context, pods []*corev1.Pod) ([][]float64, error) {
+	const request = `curl -sf -o /dev/null -w '%{time_total}\n' -X POST -H 'Content-Type: application/json' -d '{"input":"What is a ready-point?"}' http://127.0.0.1:8080/embed`
 	command := fmt.Sprintf("i=0; while [ $i -lt %d ]; do %s || exit 1; i=$((i+1)); done", b.work, request)
-	return each(pods, func(_ int, pod *corev1.Pod) error {
-		_, err := b.exec(ctx, pod, "sh", "-c", command)
-		return err
+	took := make([][]float64, len(pods))
+	return took, each(pods, func(i int, pod *corev1.Pod) error {
+		said, err := b.exec(ctx, pod, "sh", "-c", command)
+		if err != nil {
+			return err
+		}
+		for _, one := range strings.Fields(string(said)) {
+			seconds, err := strconv.ParseFloat(one, 64)
+			if err != nil {
+				return fmt.Errorf("the time of a request: %w", err)
+			}
+			took[i] = append(took[i], seconds)
+		}
+		if len(took[i]) != b.work {
+			return fmt.Errorf("%d of %d requests gave their time", len(took[i]), b.work)
+		}
+		return nil
 	})
 }
 

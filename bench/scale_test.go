@@ -49,6 +49,7 @@ type world struct {
 	worked map[string]int
 	broken string // a pod that has the host name of another
 	cold   string // a pod that started cold whatever was asked
+	silent string // a pod that answers fewer requests than it is sent
 	// started is what vxlet says of the pods, but for unknown.
 	started []provider.Start
 	unknown string
@@ -175,7 +176,10 @@ func (w *world) answer(_ context.Context, pod *corev1.Pod, command ...string) ([
 	defer w.mu.Unlock()
 	if command[0] == "sh" {
 		w.worked[pod.Name]++
-		return nil, nil
+		if pod.Name == w.silent {
+			return []byte("0.5\n"), nil
+		}
+		return []byte("0.5\n" + strings.Repeat("0.01\n", w.work-1)), nil
 	}
 	is := said{Marker: "cold " + pod.Name, Hostname: pod.Name, IP: pod.Status.PodIP, Counter: 1}
 	if w.fork && pod.Name != w.cold {
@@ -264,7 +268,8 @@ func TestScale(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"| 1 → 4 | fork | 2 |", "| 6 of 6 |", "| 1 → 4 | cold | 2 |", "| 0 of 6 | – |", "| 51.2 | 5.0× |", "| 20 (0) | 30 (0) |",
-		"| 1 → 4 | fork | Variables, files and identity | 0.005 s | 0.005 s |", "| 1 → 4 | cold | Disk copied | 0.003 s | 0.003 s |"} {
+		"| 1 → 4 | fork | Variables, files and identity | 0.005 s | 0.005 s |", "| 1 → 4 | cold | Disk copied | 0.003 s | 0.003 s |",
+		"| 1 → 4 | fork | 6 | 0.500 s | 0.500 s | 0.010 s |"} {
 		if !strings.Contains(table.String(), want) {
 			t.Errorf("no %q in\n%s", want, table.String())
 		}
@@ -280,6 +285,7 @@ func TestScaleThatIsNotWhatItSays(t *testing.T) {
 		"a fork with the name of its source": {func(w *world) { w.broken = "model-3" }, "model-3: its host name is model-1"},
 		"one started cold":                   {func(w *world) { w.cold = "model-2" }, "model-2 was not forked"},
 		"vxlet does not know one":            {func(w *world) { w.unknown = "model-3" }, "vxlet's timeline does not have the pod model-3"},
+		"one answers too few requests":       {func(w *world) { w.silent = "model-3" }, "model-3: 1 of 20 requests gave their time"},
 		"they are never ready":               {func(w *world) { w.takes, w.limit = time.Second, 1500*time.Millisecond }, "only 1 of 3 new replicas"},
 	} {
 		t.Run(name, func(t *testing.T) {

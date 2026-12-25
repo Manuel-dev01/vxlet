@@ -28,7 +28,7 @@ What a run does:
 
 1. It waits until one replica is ready, for a fork also until the ready-point is on every worker, and then for 10 quiet seconds.
 2. It scales, and takes the time from just before that call until its watch of the pods has shown each new replica Ready.
-3. After 30 s it reads the server's `MemAvailable` and virtax's `memory_used`. It reads them again after each replica has answered 20 requests, since a fork shares less memory once it works.
+3. After 30 s it reads the server's `MemAvailable` and virtax's `memory_used`. It reads them again after each replica has answered 20 requests, since a fork shares less memory once it works. The first of these requests gets a figure of its own, because it is slower in a fork.
 4. It asks each new replica for its marker, a random number that only the server's memory holds. In a fork it must be that of the first replica, and in a cold start another. The host name and the address must be the replica's own. A run that fails this check ends with an error.
 5. It asks vxlet how each new replica came to be ready, step by step (`/debug/timeline` on 127.0.0.1:9464). The steps of a replica add up to the time that the bench itself saw.
 6. It scales back, and waits until the machines are gone.

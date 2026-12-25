@@ -293,6 +293,18 @@ func printFigures(to io.Writer, dirs []string) error {
 	}
 	headed := false
 	for _, k := range kinds {
+		if len(values[figureFirst][k]) == 0 {
+			continue
+		}
+		if !headed {
+			headed = true
+			fmt.Fprintln(to, "\nRequests to the new replicas, from inside each and to at most eight at once, when all have been ready for some time.\n\n| Scale | Mode | Replicas | First request, median | First request, slowest | Later requests, median |\n|---|---|---|---|---|---|")
+		}
+		fmt.Fprintf(to, "| %d → %d | %s | %d | %s | %s | %s |\n", k.from, k.n, k.mode, len(values[figureFirst][k]),
+			cell(figureFirst, k, "%.3f s", false), cell(figureFirst, k, "%.3f s", true), cell(figureLater, k, "%.3f s", false))
+	}
+	headed = false
+	for _, k := range kinds {
 		for _, s := range stages {
 			if len(values[s.figure][k]) == 0 {
 				continue
