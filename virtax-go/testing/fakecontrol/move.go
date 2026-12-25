@@ -64,6 +64,15 @@ func (c *Control) HoldStill(ms uint64) {
 	c.heldStill = ms
 }
 
+// MovesPassAPoint has moves switch through a point, as virtax does when the other worker was not ready in time. The
+// machine runs nowhere then until it has arrived. That its phase says so is inferred and was not seen: a pod was told
+// not to run after the one such move among 150 on v0.1.18.
+func (c *Control) MovesPassAPoint() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.throughPoint = true
+}
+
 // MovesTake has the memory of each machine that moves take this long to be copied.
 func (c *Control) MovesTake(span time.Duration) {
 	c.mu.Lock()
@@ -108,12 +117,18 @@ func (c *Control) moves(m *machine) bool {
 		}
 		m.move.say(machinepb.MoveProgress_STEP_SWITCHING_OVER)
 		m.On, m.Moving, m.HeldStillAtMost, m.Arriving = m.Moving, nil, nil, &clusterpb.Arriving{From: m.move.from}
+		if c.throughPoint {
+			c.phaseIs(m, modelpb.Phase_PHASE_STOPPED)
+		}
 		return true
 	case machinepb.MoveProgress_STEP_SWITCHING_OVER:
 		if c.holdMoves == MoveArrives {
 			return false
 		}
 		m.Arriving = nil
+		if m.Phase != m.Wanted {
+			c.phaseIs(m, m.Wanted)
+		}
 		m.move.say(machinepb.MoveProgress_STEP_DONE).HeldStill = proto.Uint64(cmp.Or(c.heldStill, HeldStill))
 		m.remember()
 		c.happen(&clusterapi.Event{What: &clusterapi.Event_MachineMoved{MachineMoved: &clusterapi.MachineMoved{Machine: m.Id, From: m.move.from, To: m.move.to}}})

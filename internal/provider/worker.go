@@ -107,6 +107,7 @@ type worker struct {
 
 	on         string    // the worker that the machine was last seen on, as was told
 	mover      *mover    // the move that is under way
+	between    time.Time // since when its machine runs on no worker
 	answered   string    // the last request for a move that was taken out of the annotations, and
 	answeredAt time.Time // when
 	askedAt    time.Time // when it was taken up
@@ -874,6 +875,9 @@ func (w *worker) root(ctx context.Context, pod *corev1.Pod, image *modelpb.Disk,
 // watch sees to a machine that is there.
 func (w *worker) watch(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed) (time.Duration, error) {
 	w.moving(pod, machine)
+	if left := w.nowhere(machine); left > 0 {
+		return left, nil
+	}
 	seen := sight{machine: machine, forked: w.comesWarm(pod, machine)}
 	if machine.GetPhase() != modelpb.Phase_PHASE_RUNNING {
 		w.unawait()

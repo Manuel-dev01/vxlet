@@ -90,7 +90,8 @@ func (w *worker) moving(pod *corev1.Pod, machine *clusterpb.Placed) {
 			time.AfterFunc(left+time.Millisecond, w.wake)
 		}
 	}
-	if phase != modelpb.Phase_PHASE_RUNNING && phase != modelpb.Phase_PHASE_PAUSED || machine.GetWanted() == modelpb.Phase_PHASE_STOPPED {
+	if runsNow := phase == modelpb.Phase_PHASE_RUNNING || phase == modelpb.Phase_PHASE_PAUSED; !runsNow && machine.Arriving == nil ||
+		machine.GetWanted() == modelpb.Phase_PHASE_STOPPED {
 		w.on = "" // it can start again anywhere
 		return
 	}
@@ -114,6 +115,23 @@ func (w *worker) moving(pod *corev1.Pod, machine *clusterpb.Placed) {
 		defer m.end(nil)
 		w.move(ctx, pod, machine, m)
 	}()
+}
+
+// nowhere says for how long yet a machine that runs on no worker is taken to be on its way, and its pod to be as it
+// was. virtax can switch a machine over through a point, when the new worker was not ready in time. Then the machine is
+// told to be stopped until it runs there, and a pod that is told so loses its Service for some requests.
+func (w *worker) nowhere(machine *clusterpb.Placed) time.Duration {
+	runs := func(phase modelpb.Phase) bool {
+		return phase == modelpb.Phase_PHASE_RUNNING || phase == modelpb.Phase_PHASE_PAUSED
+	}
+	if w.mover == nil || runs(machine.GetPhase()) || !runs(machine.GetWanted()) || machine.GetEnded() != nil {
+		w.between = time.Time{}
+		return 0
+	}
+	if w.between.IsZero() {
+		w.between = time.Now()
+	}
+	return w.p.arriveTime - time.Since(w.between)
 }
 
 // unmovable answers the request on a pod that has ended.
@@ -238,6 +256,12 @@ func (w *worker) follow(ctx context.Context, machine *clusterpb.Placed) (end Mov
 			end.settle(now.GetMoving())
 		default:
 			if on := now.GetOn(); on != end.From {
+				if now.GetPhase() == modelpb.Phase_PHASE_STOPPED && now.GetEnded() == nil && (switched.IsZero() || time.Since(switched) < w.p.arriveTime) {
+					if switched.IsZero() {
+						switched = time.Now()
+					}
+					break // it is there and does not run yet
+				}
 				end.settle(on) // or somebody took it further
 				return end, true
 			}

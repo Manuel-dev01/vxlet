@@ -77,20 +77,21 @@ type Control struct {
 	ids     uint64
 	workers []*worker
 
-	machines  table[*machine]
-	disks     table[*modelpb.Disk]
-	points    table[*point]
-	networks  table[*modelpb.Network]
-	stores    table[*store]
-	addresses map[string]uint32 // the last address given out, by network
-	images    map[string]image
-	exec      func(context.Context, Command) (Ran, error)
-	tunnel    func(machine, address string, port uint32) string
-	read      func(machine, path string) ([]byte, error)
-	holdMoves MoveStep
-	moveSpan  time.Duration
-	heldStill uint64   // what moves say of it, and 0 for HeldStill
-	offMoves  []string // why the next moves are called off
+	machines     table[*machine]
+	disks        table[*modelpb.Disk]
+	points       table[*point]
+	networks     table[*modelpb.Network]
+	stores       table[*store]
+	addresses    map[string]uint32 // the last address given out, by network
+	images       map[string]image
+	exec         func(context.Context, Command) (Ran, error)
+	tunnel       func(machine, address string, port uint32) string
+	read         func(machine, path string) ([]byte, error)
+	holdMoves    MoveStep
+	moveSpan     time.Duration
+	heldStill    uint64   // what moves say of it, and 0 for HeldStill
+	throughPoint bool     // moves switch through a point
+	offMoves     []string // why the next moves are called off
 
 	events    []*clusterapi.Event // the ring, oldest first
 	at        uint64              // the position of the newest event

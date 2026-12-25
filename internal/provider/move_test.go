@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -273,6 +274,46 @@ func TestMoveThatDoesNotArrive(t *testing.T) {
 	r.cluster.HoldMoves(fakecontrol.MoveGoes)
 	if all := r.said("worker-1 → worker-2"); len(all) != 1 {
 		t.Errorf("it said %q", all)
+	}
+}
+
+// A machine that switches through a point runs nowhere for a moment. The pod goes on as before, unless that lasts.
+func TestMoveThroughAPoint(t *testing.T) {
+	for _, lasts := range []bool{false, true} {
+		t.Run(fmt.Sprint("lasts ", lasts), func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, fakecontrol.Workers("worker-1", "worker-2"))
+			if lasts {
+				r.arriveTime = 100 * time.Millisecond
+			}
+			pod := podOf("web")
+			r.create(pod)
+			r.ready(pod)
+			before := r.status(pod)
+			r.cluster.MovesPassAPoint()
+			r.cluster.HoldMoves(fakecontrol.MoveArrives)
+			r.asks("web", "worker-2")
+			r.until("it runs nowhere", func() bool { return r.machines()[0].GetPhase() == modelpb.Phase_PHASE_STOPPED })
+			if lasts {
+				r.until("the pod is not ready", func() bool { return !is(r.status(pod), corev1.PodReady) })
+			} else {
+				time.Sleep(200 * time.Millisecond)
+			}
+			r.cluster.HoldMoves(fakecontrol.MoveGoes)
+			r.said("worker-1 → worker-2")
+			r.answered("web")
+			r.ready(pod)
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			for _, one := range r.told {
+				if !lasts && one.UID == pod.UID && is(before, corev1.PodReady) && one.Status.Phase == corev1.PodRunning && one.Status.ContainerStatuses[0].State.Running == nil {
+					t.Errorf("it was told not to run: %+v", one.Status)
+				}
+				if one.Status.ContainerStatuses != nil && one.Status.ContainerStatuses[0].RestartCount != 0 {
+					t.Errorf("it was told to have been started again: %+v", one.Status.ContainerStatuses[0])
+				}
+			}
+		})
 	}
 }
 

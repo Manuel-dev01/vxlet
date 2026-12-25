@@ -117,6 +117,8 @@ func (c *Control) step(m *machine) bool {
 	case len(m.captures) > 0:
 		c.takeMemory(m)
 		return true
+	case m.Arriving != nil && m.Phase == modelpb.Phase_PHASE_STOPPED && m.move.goesOn():
+		return c.moves(m)
 	case m.Phase == m.Wanted:
 		switch m.Phase {
 		case modelpb.Phase_PHASE_RUNNING:
@@ -149,8 +151,13 @@ func (c *Control) step(m *machine) bool {
 }
 
 func (c *Control) setPhase(m *machine, to modelpb.Phase) {
+	m.Wanted, m.Waiting = to, nil
+	c.phaseIs(m, to)
+}
+
+func (c *Control) phaseIs(m *machine, to modelpb.Phase) {
 	from := m.Phase
-	m.Phase, m.Wanted, m.Waiting = to, to, nil
+	m.Phase = to
 	c.happen(&clusterapi.Event{What: &clusterapi.Event_MachinePhase{MachinePhase: &clusterapi.MachinePhase{Machine: m.Id, From: from, To: to}}})
 }
 
