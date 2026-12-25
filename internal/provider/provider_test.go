@@ -652,6 +652,51 @@ func TestSameNameAgain(t *testing.T) {
 	}
 }
 
+// A pod that waits for its image says so, and one whose image is there says nothing.
+func TestPullIsTold(t *testing.T) {
+	r := newRig(t)
+	r.pullTime = 50 * time.Millisecond
+	block := make(chan struct{})
+	r.Image = func(ctx context.Context, _ *corev1.Pod, container *corev1.Container) (*modelpb.Disk, error) {
+		if container.Image == "slow" {
+			select {
+			case <-block:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return r.image, nil
+	}
+	next := func() string {
+		select {
+		case e := <-r.events.Events:
+			return e
+		case <-time.After(10 * time.Second):
+			return "no event"
+		}
+	}
+	slow := podOf("slow", func(p *corev1.Pod) { p.Spec.Containers[0].Image = "slow" })
+	r.create(slow)
+	if e := next(); !strings.Contains(e, `Pulling Pulling image "slow"`) {
+		t.Errorf("while it waits: %s", e)
+	}
+	close(block)
+	if e := next(); !strings.Contains(e, `Pulled Successfully pulled image "slow" in `) {
+		t.Errorf("when the image is there: %s", e)
+	}
+	r.ready(slow)
+
+	r.pullTime = time.Minute
+	quick := podOf("quick", func(p *corev1.Pod) { p.UID = "6f1c2d3e-0000-4000-8000-0000000000fe" })
+	r.create(quick)
+	r.ready(quick)
+	for len(r.events.Events) > 0 {
+		if e := <-r.events.Events; strings.Contains(e, "Pull") {
+			t.Errorf("of an image that is there: %s", e)
+		}
+	}
+}
+
 func TestDeletedBeforeItRan(t *testing.T) {
 	r := newRig(t)
 	block := make(chan struct{})

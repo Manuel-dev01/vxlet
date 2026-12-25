@@ -111,7 +111,7 @@ func (w *worker) fetchBeside(ctx context.Context, pod *corev1.Pod) (map[string]*
 	disks, failed := make([]*modelpb.Disk, len(all)), make([]error, len(all))
 	var wait sync.WaitGroup
 	for i, container := range all {
-		wait.Go(func() { disks[i], failed[i] = w.p.Image(ctx, pod, container) })
+		wait.Go(func() { disks[i], failed[i] = w.imageOf(ctx, pod, container) })
 	}
 	wait.Wait()
 	found := map[string]*modelpb.Disk{}

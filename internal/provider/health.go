@@ -26,11 +26,15 @@ const (
 	leastGrace = 2 * time.Second
 	// forceAgain is how long after a forced stop it is asked for again.
 	forceAgain = 5 * time.Second
+	// pullTime is how long a pod waits for an image until its user is told. A disk that is there takes less.
+	pullTime = 2 * time.Second
 )
 
 // The reasons of the kubelet's events that the provider makes too.
 const (
 	eventCreated    = "Created"
+	eventPulling    = "Pulling"
+	eventPulled     = "Pulled"
 	eventUnhealthy  = "Unhealthy"
 	eventKilling    = "Killing"
 	eventBackOff    = "BackOff"

@@ -95,7 +95,8 @@ type Provider struct {
 	look     chan struct{} // has room for one: everything is to be looked at
 	// The kubelet's own, and shorter in tests.
 	crashFirst, crashMost time.Duration
-	formTime, arriveTime  time.Duration // the constants, and shorter in tests
+	// The constants, and shorter in tests.
+	formTime, arriveTime, pullTime time.Duration
 
 	workers sync.WaitGroup // those that run
 	largest largest
@@ -118,7 +119,7 @@ func New(ctx context.Context, config Config) *Provider {
 	}
 	return &Provider{
 		Config: config, ctx: ctx, began: time.Now(), streams: inside.NewStreams(config.Virtax),
-		creating: make(chan struct{}, createsAtOnce), look: make(chan struct{}, 1), crashFirst: crashFirst, crashMost: crashMost, formTime: formTime, arriveTime: arriveTime,
+		creating: make(chan struct{}, createsAtOnce), look: make(chan struct{}, 1), crashFirst: crashFirst, crashMost: crashMost, formTime: formTime, arriveTime: arriveTime, pullTime: pullTime,
 		keeping: make(chan struct{}, maxKeeping),
 		pods:    map[types.UID]*worker{}, names: map[types.NamespacedName]types.UID{}, machines: map[string]*worker{}, draining: map[string]context.CancelFunc{},
 	}

@@ -221,6 +221,8 @@ func TestRebootIsCounted(t *testing.T) {
 func TestDraftsOfLogsAreRemoved(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
+	r.stopNow() // it looks for drafts too, and could take this one before its time is set
+	r.workers.Wait()
 	draft := filepath.Join(r.LogDir, ".log-123")
 	if err := os.WriteFile(draft, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)

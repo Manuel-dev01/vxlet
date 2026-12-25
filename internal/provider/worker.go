@@ -773,7 +773,7 @@ func (w *worker) ask(ctx context.Context, pod *corev1.Pod, image *modelpb.Disk, 
 func (w *worker) fetch(ctx context.Context, pod *corev1.Pod) (*modelpb.Disk, error) {
 	ctx, cancel := w.whileWanted(ctx, pod)
 	defer cancel(nil)
-	image, err := w.p.Image(ctx, pod, &pod.Spec.Containers[0])
+	image, err := w.imageOf(ctx, pod, &pod.Spec.Containers[0])
 	if err != nil && context.Cause(ctx) == errUnwanted {
 		return nil, errUnwanted
 	}
@@ -785,6 +785,28 @@ func (w *worker) fetch(ctx context.Context, pod *corev1.Pod) (*modelpb.Disk, err
 		w.p.digests.Store(pod.Spec.Containers[0].Image, digest)
 	}
 	return image, err
+}
+
+// imageOf waits for the disk of a container's image. When that takes a while, events tell the pod's user, as the
+// kubelet's do. Otherwise the pod would wait for minutes without a word.
+func (w *worker) imageOf(ctx context.Context, pod *corev1.Pod, container *corev1.Container) (*modelpb.Disk, error) {
+	path := "spec.containers{" + container.Name + "}"
+	if slices.ContainsFunc(pod.Spec.InitContainers, func(c corev1.Container) bool { return c.Name == container.Name }) {
+		path = "spec.initContainers{" + container.Name + "}"
+	}
+	began, told := time.Now(), make(chan struct{})
+	timer := time.AfterFunc(w.p.pullTime, func() {
+		defer close(told)
+		w.eventOf(path, corev1.EventTypeNormal, eventPulling, "Pulling image %q and making a disk of it", container.Image)
+	})
+	disk, err := w.p.Image(ctx, pod, container)
+	if !timer.Stop() {
+		<-told // so that the two events keep their order
+		if err == nil {
+			w.eventOf(path, corev1.EventTypeNormal, eventPulled, "Successfully pulled image %q in %s", container.Image, time.Since(began).Round(100*time.Millisecond))
+		}
+	}
+	return disk, err
 }
 
 // whileWanted ends a wait, which changes nothing, when the pod is deleted or its time is over.
