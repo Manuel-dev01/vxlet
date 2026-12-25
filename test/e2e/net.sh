@@ -133,4 +133,28 @@ case_replica_replaced() {
   [ "$failed" -le 2 ] || fail "$failed of 100 requests failed while a replica was replaced"
 }
 
-suite cluster_ip dns headless readiness_gates service_at_start api_server outside replica_replaced
+# A machine's kernel remembers each connection for two minutes after its end. By itself it has room for 1024 of them in
+# 128 MiB, and drops the ones that come then.
+case_many_connections() {
+  client
+  k apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: small}
+spec:
+  terminationGracePeriodSeconds: 1
+  containers:
+  - name: main
+    image: $BUSYBOX
+    command: [sh, -c, 'mkdir /www; echo small >/www/index.html; exec httpd -f -p 8080 -h /www']
+    resources: {limits: {memory: 128Mi, cpu: "1"}}
+YAML
+  ready small
+  local ip failed
+  ip=$(k get pod small -o 'jsonpath={.status.podIP}')
+  eventually 10 fetch "http://$ip:8080/" >/dev/null
+  failed=$(k exec client -- sh -c "n=0; for i in \$(seq 1500); do wget -T 2 -qO- http://$ip:8080/ >/dev/null 2>&1 || n=\$((n+1)); [ \$n -lt 5 ] || break; done; echo \$n")
+  same 0 "$failed" "the number of 1500 connections that failed"
+}
+
+suite cluster_ip dns headless readiness_gates service_at_start api_server outside replica_replaced many_connections

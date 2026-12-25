@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -67,6 +68,48 @@ func (Linux) BootID() string {
 
 // SetHostname sets the kernel's host name.
 func (Linux) SetHostname(name string) error { return unix.Sethostname([]byte(name)) }
+
+// OpenLowPorts does what container runtimes do in a pod's network. Images run as another user than root and still
+// listen on port 80 or 53, and with allowPrivilegeEscalation: false no capability of their file helps them to.
+func (Linux) OpenLowPorts() error {
+	var failed []error
+	for name, value := range map[string]string{"ip_unprivileged_port_start": "0", "ping_group_range": "0 2147483647"} {
+		if err := os.WriteFile("/proc/sys/net/ipv4/"+name, []byte(value), 0o644); !errors.Is(err, fs.ErrNotExist) {
+			failed = append(failed, err)
+		}
+	}
+	return errors.Join(failed...)
+}
+
+// mostFlows is what kube-proxy gives a node at least. An entry is about 320 bytes, so a machine with less than
+// 512 MiB gets one for each 4 KiB of its memory: full, they take a twelfth of it.
+const mostFlows = 128 << 10
+
+// TrackFlows does what kube-proxy does for a node. The kernel gives a machine of 256 MiB 2048 entries, and each
+// connection keeps one for two minutes after its end: at 20 a second they run out, and new ones are dropped.
+func (Linux) TrackFlows() error {
+	var info unix.Sysinfo_t
+	if err := unix.Sysinfo(&info); err != nil {
+		return err
+	}
+	want := min(mostFlows, uint64(info.Totalram)*uint64(info.Unit)/4096)
+	return errors.Join(raise("/proc/sys/net/netfilter/nf_conntrack_max", want), raise("/proc/sys/net/netfilter/nf_conntrack_buckets", want/4))
+}
+
+// raise sets a number of the kernel's, unless it is as high already. One that is not there is let be.
+func raise(name string, to uint64) error {
+	text, err := os.ReadFile(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if is, err := strconv.ParseUint(strings.TrimSpace(string(text)), 10, 64); err != nil || is >= to {
+		return err
+	}
+	return os.WriteFile(name, []byte(strconv.FormatUint(to, 10)), 0o644)
+}
 
 // NFT gives nft the script on its standard input.
 func (l Linux) NFT(ctx context.Context, script string) error {

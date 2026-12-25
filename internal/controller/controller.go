@@ -141,7 +141,7 @@ func Run(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("the kubelet API's certificate: %w", err)
 	}
 
-	broadcaster := record.NewBroadcaster(record.WithContext(ctx))
+	broadcaster := record.NewBroadcaster(record.WithContext(ctx), record.WithCorrelatorOptions(correlation))
 	defer broadcaster.Shutdown()
 	broadcaster.StartRecordingToSink(&corev1client.EventSinkImpl{Interface: cfg.Kube.CoreV1().Events("")})
 	events := broadcaster.NewRecorder(scheme.Scheme, corev1.EventSource{Component: "vxlet", Host: name})

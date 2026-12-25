@@ -38,6 +38,8 @@ type fake struct {
 	mount    error
 	give     error
 	hostname string
+	lowPorts bool
+	tracks   bool
 }
 
 func (f *fake) note(what string) { f.mu.Lock(); f.did = append(f.did, what); f.mu.Unlock() }
@@ -53,6 +55,8 @@ func (f *fake) SetHostname(name string) error {
 	f.note("hostname " + name)
 	return nil
 }
+func (f *fake) OpenLowPorts() error { f.lowPorts = true; return nil }
+func (f *fake) TrackFlows() error   { f.tracks = true; return nil }
 func (f *fake) NFT(_ context.Context, script string) error {
 	f.scripts = append(f.scripts, script)
 	if strings.Contains(script, "fib saddr") {
@@ -231,6 +235,12 @@ func TestColdPod(t *testing.T) {
 	}
 	if got := p.file("/etc/machine-id"); got != "6f1c2d3e0000400080000000000000aa\n" {
 		t.Errorf("machine-id %q", got)
+	}
+	if !p.kernel.lowPorts {
+		t.Error("ports below 1024 are for root alone")
+	}
+	if !p.kernel.tracks {
+		t.Error("conntrack has only the few entries that the kernel gives a small machine")
 	}
 	if p.kernel.hostname != "source" || p.file("/etc/hostname") != "source\n" {
 		t.Error("the host name is not the pod's")

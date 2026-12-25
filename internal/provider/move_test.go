@@ -373,6 +373,30 @@ func TestHeldStillOfTwoMoves(t *testing.T) {
 	}
 }
 
+// Until the worker has begun with a move, it goes on telling how the last one off it ended.
+func TestHeldStillIsNotOfAnEarlierMove(t *testing.T) {
+	r := newRig(t, fakecontrol.Workers("worker-1", "worker-2"))
+	pod := podOf("web")
+	r.create(pod)
+	r.ready(pod)
+	r.cluster.MovesTake(300 * time.Millisecond)
+	for _, to := range []string{"worker-2", "worker-1"} {
+		r.asks("web", to)
+		r.said("→ " + to + ", held still 12 ms")
+		r.answered("web")
+	}
+	r.cluster.HoldStill(34)
+	r.cluster.HoldMoves(fakecontrol.MovePrepares)
+	asked := len(r.cluster.Calls("Machine.Moving"))
+	r.asks("web", "worker-2")
+	r.until("it was listened to too early", func() bool { return len(r.cluster.Calls("Machine.Moving")) > asked })
+	time.Sleep(50 * time.Millisecond)
+	r.cluster.HoldMoves(fakecontrol.MoveGoes)
+	if all := r.said("→ worker-2"); !strings.HasSuffix(all[len(all)-1], "worker-1 → worker-2, held still 34 ms") {
+		t.Errorf("it said %q", all)
+	}
+}
+
 // A pod ends while a move of it is asked for.
 func TestMoveOfEndedPod(t *testing.T) {
 	r := newRig(t, fakecontrol.Workers("worker-1", "worker-2"))

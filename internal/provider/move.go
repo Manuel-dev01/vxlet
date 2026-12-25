@@ -261,16 +261,21 @@ func (m *Move) settle(to string) {
 	}
 }
 
-// progress listens to how a move goes until nothing more is said, or for some time, and gives the last of it.
+// progress listens to how a move goes until nothing more is said, or for some time, and gives the last of it. Until
+// the worker has begun with the move it says once more how the last one off it ended, which may have gone to the same
+// place. So an end counts only when something was heard before it.
 func (w *worker) progress(ctx context.Context, id string) *machinepb.MoveProgress {
 	ctx, cancel := context.WithTimeout(ctx, listenTime)
 	defer cancel()
-	last := &machinepb.MoveProgress{}
+	last, begun := &machinepb.MoveProgress{}, false
 	stream, err := w.p.Virtax.Machine.Moving(ctx, &machinepb.MovingRequest{Machine: id})
 	for err == nil {
 		var one *machinepb.MoveProgress
 		if one, err = stream.Recv(); err == nil {
-			last = one
+			begun = begun || one.GetStep() != machinepb.MoveProgress_STEP_DONE && one.GetStep() != machinepb.MoveProgress_STEP_FAILED
+			if begun {
+				last = one
+			}
 			w.log.Debug("the machine moves", "machine", id, "from", one.GetFrom(), "to", one.GetTo(), "step", one.GetStep(),
 				"round", one.GetRound(), "remaining", one.GetRemaining())
 		}

@@ -89,6 +89,7 @@ type Control struct {
 	read      func(machine, path string) ([]byte, error)
 	holdMoves MoveStep
 	moveSpan  time.Duration
+	heldStill uint64   // what moves say of it, and 0 for HeldStill
 	offMoves  []string // why the next moves are called off
 
 	events    []*clusterapi.Event // the ring, oldest first

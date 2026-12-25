@@ -124,7 +124,7 @@ A pod's boundary is the virtual machine. The security context is about the insid
 | `supplementalGroups` | Applied | |
 | `supplementalGroupsPolicy` | No notice | |
 | `readOnlyRootFilesystem: true` | Applied | |
-| `sysctls` | Warning | Not applied. |
+| `sysctls` | Warning | Not applied. As with Docker and k3s, every user may listen on ports below 1024 and send pings. |
 | `capabilities.drop`, and `capabilities.add` beside it | Applied | |
 | `privileged`, `capabilities.add` alone | Nothing to do | A process has every capability of its own machine unless they are dropped. |
 | `allowPrivilegeEscalation: false` | Applied | |

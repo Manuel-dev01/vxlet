@@ -11,6 +11,7 @@ import (
 	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
 	clusterapi "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/cluster"
 	insidepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/inside"
+	machinepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/machine"
 	initpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/init"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 )
@@ -26,7 +27,8 @@ type machine struct {
 	hostname  string // as init set it at the last start
 	from      *point // what it starts from at its first start, when that is a point
 	captures  []*point
-	move      *move // the last one
+	move      *move                              // the last one
+	told      map[string]*machinepb.MoveProgress // the last word of the last move off each worker
 	ending    *end
 
 	guests map[string]*guest // what its memory holds, so nil when it is stopped

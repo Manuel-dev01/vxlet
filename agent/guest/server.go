@@ -212,6 +212,12 @@ func (s *Server) take(ctx context.Context, request *initpb.ConfigureRequest, con
 	s.log.Info("configured", "machine", request.GetMachine(), "why", request.GetWhy().String(),
 		"pod", config.Pod.Namespace+"/"+config.Pod.Name, "generation", config.Generation)
 	s.config = config
+	if err := s.system.OpenLowPorts(); err != nil {
+		s.warn("a user other than root cannot listen on a port below 1024", err)
+	}
+	if err := s.system.TrackFlows(); err != nil {
+		s.warn("the pod may lose connections when it has many", err)
+	}
 	s.crew.take(config.Containers, func(name string) bool { return marked(s.root, startedFile(name), s.system.BootID()) })
 	s.machine = request.GetMachine()
 	close(s.changed)

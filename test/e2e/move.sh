@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 source test/e2e/lib.sh
 
 worker_of() { kubectl vxlet status -n "$NS" -o json | jq -r --arg pod "$1" '[.nodes[].pods[]? | select(.name == $pod) | .worker][0] // empty'; }
-workers() { vx node list --json | jq -r '(.members // .nodes)[] | select(.node.worker != null) | .node.name'; }
+workers() { vx node list --json | jq -r '.members[] | select(.kind == "worker") | .name'; }
 
 case_moves() {
   local all from to ip uid boot said

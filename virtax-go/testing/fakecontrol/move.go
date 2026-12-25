@@ -1,6 +1,7 @@
 package fakecontrol
 
 import (
+	"cmp"
 	"context"
 	"time"
 
@@ -19,13 +20,14 @@ type MoveStep string
 
 // The steps of a move.
 const (
-	MoveGoes    MoveStep = ""        // it is not held up
-	MoveCopies  MoveStep = "copies"  // its memory is being copied
-	MoveArrives MoveStep = "arrives" // it was switched over, and its new worker does not say yet that it runs there
+	MoveGoes     MoveStep = ""         // it is not held up
+	MovePrepares MoveStep = "prepares" // the worker it leaves has not begun with it
+	MoveCopies   MoveStep = "copies"   // its memory is being copied
+	MoveArrives  MoveStep = "arrives"  // it was switched over, and its new worker does not say yet that it runs there
 )
 
-// HeldStill is for how many milliseconds the fake says that each move held its machine still. It
-// measures nothing.
+// HeldStill is for how many milliseconds the fake says that each move held its machine still, until HoldStill
+// says otherwise. It measures nothing.
 const HeldStill = 12
 
 // move is a machine's way to another worker.
@@ -55,6 +57,13 @@ func (c *Control) HoldMoves(at MoveStep) {
 	c.kickAll()
 }
 
+// HoldStill has the fake say that moves hold their machine still for this many milliseconds.
+func (c *Control) HoldStill(ms uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.heldStill = ms
+}
+
 // MovesTake has the memory of each machine that moves take this long to be copied.
 func (c *Control) MovesTake(span time.Duration) {
 	c.mu.Lock()
@@ -73,6 +82,9 @@ func (c *Control) CallOffMove(why string) {
 func (c *Control) moves(m *machine) bool {
 	switch m.move.step() {
 	case machinepb.MoveProgress_STEP_PREPARING:
+		if c.holdMoves == MovePrepares {
+			return false
+		}
 		said := m.move.say(machinepb.MoveProgress_STEP_COPYING_MEMORY)
 		said.Round, said.Remaining = proto.Uint32(0), proto.Uint64(m.Shape.GetMemory())
 		m.move.until = time.Now().Add(c.moveSpan)
@@ -102,12 +114,21 @@ func (c *Control) moves(m *machine) bool {
 			return false
 		}
 		m.Arriving = nil
-		m.move.say(machinepb.MoveProgress_STEP_DONE).HeldStill = proto.Uint64(HeldStill)
+		m.move.say(machinepb.MoveProgress_STEP_DONE).HeldStill = proto.Uint64(cmp.Or(c.heldStill, HeldStill))
+		m.remember()
 		c.happen(&clusterapi.Event{What: &clusterapi.Event_MachineMoved{MachineMoved: &clusterapi.MachineMoved{Machine: m.Id, From: m.move.from, To: m.move.to}}})
 		c.kickAll()
 		return true
 	}
 	return false
+}
+
+// remember keeps the last word of a move that is over, as the worker that the machine was on does.
+func (m *machine) remember() {
+	if m.told == nil {
+		m.told = map[string]*machinepb.MoveProgress{}
+	}
+	m.told[m.move.from] = m.move.said[len(m.move.said)-1]
 }
 
 // callOff ends a move that has not switched over yet. The machine stays where it is.
@@ -117,14 +138,16 @@ func (c *Control) callOff(m *machine, why string) {
 	}
 	m.Moving, m.HeldStillAtMost, m.Arriving = nil, nil, nil
 	m.move.say(machinepb.MoveProgress_STEP_FAILED).Why = proto.String(why)
+	m.remember()
 	m.CalledOff = &clusterpb.LastCalledOff{Doing: clusterpb.Doing_DOING_MOVE, Why: why, At: now()}
 	c.happen(&clusterapi.Event{What: &clusterapi.Event_MachineCalledOff{MachineCalledOff: &clusterapi.MachineCalledOff{
 		Machine: m.Id, Doing: clusterapi.MachineCalledOff_DOING_MOVE, Why: why,
 	}}})
 }
 
-// Moving tells of a move from its beginning until it is over. It is refused when no move is under way.
-// Unverified until the cluster has two workers: whether it is also when the move ended just now.
+// Moving tells of a move from its beginning until it is over. The worker that the machine is on answers. While no
+// move is under way there, also when the next one is agreed and not begun, it says the last word of the last move
+// off it once more, and it is refused when there was none. Seen on two workers of v0.1.18.
 func (s machineServer) Moving(r *machinepb.MovingRequest, to grpc.ServerStreamingServer[machinepb.MoveProgress]) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -132,7 +155,12 @@ func (s machineServer) Moving(r *machinepb.MovingRequest, to grpc.ServerStreamin
 	if err != nil {
 		return err
 	}
-	if !m.move.goesOn() {
+	if !m.move.goesOn() || s.holdMoves == MovePrepares && m.move.step() == machinepb.MoveProgress_STEP_PREPARING {
+		if last := m.told[m.GetOn()]; last != nil {
+			last = proto.CloneOf(last)
+			last.Machine = m.Id
+			return to.Send(last)
+		}
 		return failure(client.Conflict, "the machine is not moving", &modelpb.NotMoving{Machine: m.Id})
 	}
 	of := m.move

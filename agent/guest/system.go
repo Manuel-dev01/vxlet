@@ -19,6 +19,10 @@ type System interface {
 	// BootID is the kernel's id of this boot.
 	BootID() string
 	SetHostname(name string) error
+	// OpenLowPorts lets every user listen on ports below 1024, and send pings.
+	OpenLowPorts() error
+	// TrackFlows makes room in conntrack for as many connections as a node of Kubernetes has.
+	TrackFlows() error
 	// NFT applies a script in one transaction.
 	NFT(ctx context.Context, script string) error
 	// DestroySockets ends every TCP and UDP socket whose own address is addr, and says how many. It goes on

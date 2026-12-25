@@ -765,6 +765,10 @@ func TestKernelContainerUser(t *testing.T) {
 			t.Errorf("entered %s as\n%s", name, entered)
 		}
 	}
+	// No capability is in effect there, and a port below 1024 is open to it as in any container.
+	if said := m.enter("web", "httpd -f -p 80 & sleep 0.5; kill $! && echo open"); !strings.Contains(said, "open\n") {
+		t.Errorf("it cannot listen on port 80: %s", said)
+	}
 	if text, _ := os.ReadFile(RunDir + "/agent.log"); strings.Contains(string(text), "hunter2") {
 		t.Error("the agent's log has the secret")
 	}
