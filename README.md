@@ -17,11 +17,11 @@ vxlet is a [virtual-kubelet](https://github.com/virtual-kubelet/virtual-kubelet)
 
 On top of that, vxlet uses virtax's copy-on-write memory and points for what a normal node does not do:
 
-- **Scale-out by fork.** With `vxlet.dev/scale: "fork"` on a Deployment, new replicas start from a point of the ReplicaSet's first Ready replica. They are warm at once and share its memory until they write to it. <!-- TODO(M2): headline figure with link to Figures -->
+- **Scale-out by fork.** With `vxlet.dev/scale: "fork"` on a Deployment, new replicas start from a point of the ReplicaSet's first Ready replica. They are warm at once and share its memory until they write to it. On a small server a second replica of a model server was ready in 1.25 s instead of 36.46 s, and took 28 MiB instead of 1,407. Its first request is slow: [the figures](#figures).
 - **Live pod migration.** `kubectl vxlet move pod/x --to <worker>` moves a running pod to another worker. It keeps its memory, its IP and its open connections. In 100 moves under 200 requests a second, none of 197,874 requests failed, and the pod stood still for 64 ms (median; 334 ms at most). [How it was measured](bench/README.md#load).
 - **Pod fork.** `kubectl vxlet fork pod/x` makes a copy of a running pod with the same memory, for debugging. No Service selects it.
-- **Fast volume snapshots.** CSI snapshots and clones are copy-on-write disk copies. <!-- TODO(Day 7): measured time -->
-- **Scale to zero that keeps memory.** With `vxlet.dev/idle-after: "10m"` on a pod template, a Deployment that nobody uses hibernates and gives its memory back. The next connection to its Service wakes it as it was, without a cold start. [How it works](docs/scale-to-zero.md). <!-- TODO(M2): measured wake, from a server that is not nested -->
+- **Fast volume snapshots.** CSI snapshots and clones are copy-on-write disk copies. A snapshot could be used after 1.15 s (median of 5).
+- **Scale to zero that keeps memory.** With `vxlet.dev/idle-after: "10m"` on a pod template, a Deployment that nobody uses hibernates and gives its memory back. The next connection to its Service wakes it as it was, without a cold start. [How it works](docs/scale-to-zero.md). The first answer after sleep took 0.91 s (median of 10; 1.07 s at most).
 - **Per-pod metrics.** The agent serves CPU and memory, so `kubectl top` and the HorizontalPodAutoscaler work.
 
 ## What is new
@@ -123,14 +123,18 @@ deploy/k3s-down.sh                             # then the k3s machine, its port 
 **Not every pod may be forked.** A process that learnt its own name or address from a variable would keep the first replica's. vxlet checks the pod template for that, starts such pods cold, and says why in an event (`ForkUnsafe`). It cannot see an application that reads its hostname once at the start: only the user knows that.
 
 ## Figures
-<!-- TODO(M2): filled only from bench/results. For each figure: runs; median and slowest (below 100 samples) or p50/p90/p99 (100 or more); outliers over 3× the median left out and counted. -->
-Hardware: <!-- CPU, cores, RAM, disk -->. virtax build: <!-- hash -->. vxlet commit: <!-- hash -->. Method: `docs/figures.md`.
+Measured on 25 December 2026 with vxlet v0.1.3 and virtax 0.1.18 on one small cloud server: 4 virtual CPUs, 8 GB, itself a virtual machine. A physical server has not been measured. The application is a [model server](demo/model-server) that loads a text-embedding model when it starts, with a limit of 1400 MiB. [docs/figures.md](docs/figures.md) has the method, all tables and what they do not show, and [bench/results](bench/results/small-1225) the samples.
 
-| Figure | Cold start | Fork | Runs |
-|---|---|---|---|
-| Time until 10 replicas are Ready | | | |
-| Time until 50 replicas are Ready | | | |
-| Memory per extra replica | | | |
+| Medians of 5 runs | Cold start | Fork |
+|---|---|---|
+| One more replica is Ready | 36.46 s (slowest 37.85) | **1.25 s** (slowest 1.69) |
+| Nine more replicas are Ready | did not fit: about 14 GB | **6.59 s** (slowest 7.57) |
+| Memory for each new replica, one more | 1,407 MiB | **28 MiB** |
+| The same after 20 requests | 1,408 MiB | 41 MiB |
+| First request to the new replica, one more | 0.12 s | 2.09 s |
+| First request to each, nine more | did not fit | 9.62 s |
+
+**A fork is Ready before it is fast.** It loads memory when it first touches it, so its first request is slow; later ones are as fast as after a cold start when there is one new replica. Until the first answer, a fork was about 11 times as fast as a cold start here, and 29 times until Ready.
 
 ## Tests
 On 25 December 2026, all of them on commit `c1e2254` but the script for live moves. The suites on a real cluster ran on one small server, itself a virtual machine (4 processors, 8 GB), with virtax 0.1.18 and k3s v1.37.4. [docs/testing.md](docs/testing.md) says what each proves, what it does not, and how to run it.

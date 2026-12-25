@@ -1,6 +1,6 @@
 # Measuring vxlet
 
-Each scenario runs on the server, with `VIRTAX_API`, `VIRTAX_API_KEY` and `KUBECONFIG` set, and writes to a directory that `bench figures` prints tables of. `scale`, `snapshot`, `primitives` and `move` have been tried on small real clusters, and `hpa` has not. Of these, only the figures of `move` are published yet. The smaller comparison of a fork with a cold start is in [s2](s2).
+Each scenario runs on the server, with `VIRTAX_API`, `VIRTAX_API_KEY` and `KUBECONFIG` set, and writes to a directory that `bench figures` prints tables of. `scale`, `snapshot`, `primitives` and `move` have been tried on small real clusters, and `hpa` has not. [docs/figures.md](../docs/figures.md) has the published figures. The smaller comparison of a fork with a cold start is in [s2](s2).
 
 ## Scale-out
 

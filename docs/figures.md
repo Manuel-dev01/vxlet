@@ -2,7 +2,7 @@
 
 This page says what each figure means, how it is taken, and what it does not show. The commands to run are in [bench/README.md](../bench/README.md), and the results are in [bench/results](../bench/results).
 
-**What has been measured so far** is one thing: starting machines from their image against starting them from a point, on virtax alone, without Kubernetes and vxlet. It is [below](#measured-so-far-virtax-alone). No figure through Kubernetes has been taken yet: not the scale-out, the autoscaler, the moves or the snapshots.
+**What has been measured so far:** [vxlet on one small server](#measured-vxlet-on-one-small-server), [moves between two](../bench/README.md#load), and [virtax alone](#measured-virtax-alone), without Kubernetes and vxlet. The autoscaler has not been measured, nor anything on a physical server.
 
 ## Rules for every figure
 
@@ -70,11 +70,44 @@ The first time is from the creation of a VolumeSnapshot until it says that it is
 
 A disk copy, a cold boot, a capture, and a start from the point, for a small machine without a network. There is no Kubernetes and no vxlet in it. The table sets the times beside virtax's own published ones. So one can see how much of a difference is the server's.
 
-## Measured so far: virtax alone
+## Measured: vxlet on one small server
+
+- **Run:** 25 December 2026, [samples and tables](../bench/results/small-1225).
+- **Hardware:** a cloud server with 4 virtual CPUs and 8 GB, itself a virtual machine, so each pod runs two levels deep. virtax 0.1.18 needs 3.16 s here for a cold boot that takes 0.69 s on [its makers' server](https://docs.virtax.dev/internals/performance), and 0.34 s instead of 0.09 s for a start from a point.
+- **Software:** vxlet v0.1.3, k3s v1.37.4.
+- **Application:** the [model server](../demo/model-server) with a limit of 2 CPUs and 1400 MiB. Its image was on the server already.
+
+| Scale-out | Runs | All ready, median | Slowest | Memory for each new replica | After 20 requests |
+|---|---|---|---|---|---|
+| 1 to 2, cold | 5 | 36.46 s | 37.85 s | 1,407 MiB | 1,408 MiB |
+| 1 to 2, by fork | 5 | 1.25 s | 1.69 s | 28 MiB | 41 MiB |
+| 1 to 10, by fork | 5 | 6.59 s | 7.57 s | 37 MiB | 55 MiB |
+
+Ten cold replicas need about 14 GB and did not fit, so there is no comparison at ten. All 50 forks had the first replica's random number in memory, and each had a name and an address of its own.
+
+**The first request to a fork is slow:**
+
+| Scale-out | Replicas | First request, median | Slowest | Later requests, median |
+|---|---|---|---|---|
+| 1 to 2, cold | 5 | 0.12 s | 0.14 s | 0.11 s |
+| 1 to 2, by fork | 5 | 2.09 s | 3.08 s | 0.11 s |
+| 1 to 10, by fork | 45 | 9.62 s | 12.61 s | 0.53 s |
+
+With ten, eight replicas answered at once on four processors. With the time of the first request added, the fork from 1 to 2 is about 11 times as fast as the cold start, and not 29 times. The wait is for memory that the fork has not touched before. In a try by hand with two forks, a program first read all memory that the application had, and the first request then took 0.45 and 0.49 s, against 2.02 and 2.08 s in two others. Reading it took 9 s for each fork here, so vxlet does not do that.
+
+| Other times | Runs | Median | Slowest |
+|---|---|---|---|
+| VolumeSnapshot until it can be used | 5 | 1.15 s | 1.26 s |
+| Claim of the snapshot until a Postgres with it is ready | 5 | 24.79 s | 37.52 s |
+| First answer of a Deployment that slept | 10 | 0.91 s | 1.07 s |
+
+**What this does not show:** a physical server, more than ten replicas, or replicas that work for hours and share less and less memory.
+
+## Measured: virtax alone
 
 This asks whether forking is worth building on: is a start from a point faster and smaller than a start from the image, for an application that takes long to load? The harness is [bench/s2](../bench/s2). It uses virtax's own SDK, without Kubernetes and vxlet. So these are not vxlet's figures, and vxlet's will be higher: there is a scheduler, a status and an identity on top.
 
-**These figures are provisional.** The server is small, and is a virtual machine itself, so each guest runs two levels deep. Ten cold replicas did not fit into it, so there is no comparison at ten.
+**The server is small**, and is a virtual machine itself, so each guest runs two levels deep. Ten cold replicas did not fit into it, so there is no comparison at ten.
 
 - **Run:** 23 December 2026, [results](../bench/results/s2-s2-1223.md) and [raw samples](../bench/results/s2-s2-1223.jsonl).
 - **Hardware:** a cloud server with 4 virtual CPUs and 8 GB, nested virtualization.
