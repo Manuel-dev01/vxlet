@@ -18,7 +18,7 @@ deploy/preflight.sh                       # goes on only when nothing is missing
 **2. The images of the relay and the agent.** They come before virtax, because adding them later means stopping every machine. GitHub builds and pushes both, so no token has to be on the server:
 
 ```bash
-TAG=v0.1.2                                # never reuse a tag; the workflow refuses to
+TAG=v0.1.3                                # never reuse a tag; the workflow refuses to
 gh workflow run images.yml -f tag=$TAG && sleep 5 && gh run watch
 ```
 
