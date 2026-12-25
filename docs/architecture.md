@@ -94,6 +94,11 @@ virtax has one log for the machine, and not one for each run of the command. `ku
 
 Every machine has its own address in virtax's machine network, and that is the pod's IP. Pods reach each other directly. There is no CNI plugin and no kube-proxy.
 
+What those do to a node's kernel, the agent does in each machine when it starts ([system_linux.go](../agent/guest/system_linux.go)):
+
+- **Room for connections.** The kernel remembers each connection for two minutes after its end, and sizes the table by memory: 2048 entries in 256 MiB. Beyond that it drops new connections, so a pod could take about 17 a second and no more. The agent raises the limit to one entry for each 4 KiB of memory, and at most 131072, which is the least that kube-proxy sets.
+- **Low ports.** Every user may listen on ports below 1024 and send pings, as in a pod's network under containerd and Docker. CoreDNS in k3s relies on it.
+
 **Services** are translated in the client's own machine. The controller watches Services and EndpointSlices and builds one table for all of them ([internal/netsvc](../internal/netsvc/netsvc.go)), at most every 250 ms. It sends the whole table, with a version, to every agent. The agent turns it into nftables rules ([agent/nft](../agent/nft/nft.go)):
 
 - A connection to a ClusterIP is rewritten to one of the Service's endpoints, chosen at random, as it leaves the machine. The endpoint sees the client pod's real address.
@@ -180,7 +185,9 @@ A fork that has no identity after 30 seconds is destroyed without running its ho
 
 An event tells the end: `Moved`, `MoveFailed`, or `MoveStuck` with what to do. How long the machine stood still, as virtax reports it, goes to the status ConfigMap. Moves that somebody else starts, such as a drain of a worker in virtax, are followed and reported in the same way.
 
-**No pod has been moved between two real workers yet.** The code is tested against a fake virtax only.
+Once in about 150 moves, the new worker was not ready in time and virtax switched the machine over through a point. Then the machine runs nowhere for some tenths of a second. vxlet leaves the pod's status as it is for up to ten seconds, so that the pod does not lose its Service over it.
+
+What was measured on two workers is in [bench/README.md](../bench/README.md#load). A session of `kubectl exec` or `logs -f` with the pod that moves ends at the switch and has to be opened again. Connections to the pod itself stay open.
 
 ## Storage
 

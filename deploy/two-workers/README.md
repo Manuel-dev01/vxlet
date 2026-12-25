@@ -2,7 +2,7 @@
 
 A machine can move only between workers that have the same storage pool. virtax takes a shared volume over NVMe for that. This directory makes one out of a file on an ordinary server, with the NVMe over TCP target of the Linux kernel, so that a trial needs no special hardware.
 
-**State:** the target was tested between a server and itself (a known host is let in, a stranger is not, data arrives, `down` leaves nothing). `virtax-install up --dry-run` accepts the configuration. The whole has not run on two workers yet, so there are no figures for moves.
+**State:** the whole ran on 25 December 2026 on two rented servers (4 processors, 8 GB, Ubuntu 26.04, virtax 0.1.18), themselves virtual machines. From the empty servers to a Ready node took about six minutes. [The moves that were measured there](../../bench/README.md#load).
 
 It is for trials only. The volume is on one disk of one server, and the sharing ends when that server restarts (the file stays: run `up` again).
 

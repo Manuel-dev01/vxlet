@@ -1,6 +1,6 @@
 # Measuring vxlet
 
-Each scenario runs on the server, with `VIRTAX_API`, `VIRTAX_API_KEY` and `KUBECONFIG` set, and writes to a directory that `bench figures` prints tables of. `scale`, `snapshot` and `primitives` have been tried on a small real cluster, and `move` and `hpa` have not. No figure of these is published yet. The smaller comparison of a fork with a cold start is in [s2](s2).
+Each scenario runs on the server, with `VIRTAX_API`, `VIRTAX_API_KEY` and `KUBECONFIG` set, and writes to a directory that `bench figures` prints tables of. `scale`, `snapshot`, `primitives` and `move` have been tried on small real clusters, and `hpa` has not. Of these, only the figures of `move` are published yet. The smaller comparison of a fork with a cold start is in [s2](s2).
 
 ## Scale-out
 
@@ -48,6 +48,17 @@ go run ./bench move --deploy model-cold --url http://model-cold/marker --runs 10
 ```
 
 Each run asks for a move to another worker with the annotation `vxlet.dev/move-to`, while 200 requests a second go to the pod, from 2 s before until at least 2 s after. The pause is what the old worker says it held the machine still. When nobody heard that, the move counts but its pause does not, and the table says so. Failed requests are of the whole time. The end of the move is read from vxlet's status, which can be 5 s late, but carries the time at which it ended.
+
+Measured on 25 December 2026 on [two small servers](../deploy/two-workers/README.md), themselves virtual machines, with virtax 0.1.18. The pod was `nginx:1.29-alpine` with 1 processor and 256 MiB:
+
+| Build | Moves | Pause, median | 90 % | 99 % | Slowest | Whole move, median | Failed requests | Slowest request | Same pod, address and restarts |
+|---|---|---|---|---|---|---|---|---|---|
+| `c1e2254` ([samples](results/moves-1225/k1)) | 100 | 64 ms | 104 ms | 332 ms | 334 ms | 1.11 s | 0 of 197,874 | 1.6 s | 100 of 100 |
+| `26a9290` ([samples](results/moves-1225/h1)) | 100 | 57 ms | 106 ms | 318 ms | 1258 ms | 1.01 s | 56 of 192,303 | 1.5 s | 100 of 100 |
+
+The 56 failed in the first move of the older build. virtax switched that one over through a point, because the new worker was not ready in time, and vxlet took the pod for stopped. The newer build does not. No move of its 100 went through a point, so that fix is tested only against the fake virtax.
+
+This table is of all samples. `bench figures` leaves out those of more than three times the median, as virtax does for its own figures, and so gives 96 and 135 ms for the first row and 74 and 162 ms for the second.
 
 **The autoscaler:**
 

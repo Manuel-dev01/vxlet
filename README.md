@@ -18,7 +18,7 @@ vxlet is a [virtual-kubelet](https://github.com/virtual-kubelet/virtual-kubelet)
 On top of that, vxlet uses virtax's copy-on-write memory and points for what a normal node does not do:
 
 - **Scale-out by fork.** With `vxlet.dev/scale: "fork"` on a Deployment, new replicas start from a point of the ReplicaSet's first Ready replica. They are warm at once and share its memory until they write to it. <!-- TODO(M2): headline figure with link to Figures -->
-- **Live pod migration.** `kubectl vxlet move pod/x --to <worker>` moves a running pod to another worker. It is meant to keep its IP and open connections; this has been tested only against a fake virtax so far. <!-- TODO(Day 9): measured pause, on two real workers -->
+- **Live pod migration.** `kubectl vxlet move pod/x --to <worker>` moves a running pod to another worker. It keeps its memory, its IP and its open connections. In 100 moves under 200 requests a second, none of 197,874 requests failed, and the pod stood still for 64 ms (median; 334 ms at most). [How it was measured](bench/README.md#load).
 - **Pod fork.** `kubectl vxlet fork pod/x` makes a copy of a running pod with the same memory, for debugging. No Service selects it.
 - **Fast volume snapshots.** CSI snapshots and clones are copy-on-write disk copies. <!-- TODO(Day 7): measured time -->
 - **Scale to zero that keeps memory.** With `vxlet.dev/idle-after: "10m"` on a pod template, a Deployment that nobody uses hibernates and gives its memory back. The next connection to its Service wakes it as it was, without a cold start. [How it works](docs/scale-to-zero.md). <!-- TODO(M2): measured wake, from a server that is not nested -->
@@ -27,7 +27,7 @@ On top of that, vxlet uses virtax's copy-on-write memory and points for what a n
 ## What is new
 <!-- TODO(Day 10): tighten. Each claim gets a link to its evidence (figures, tests, docs). -->
 - Scale-out of ordinary Deployments by starting VMs from a memory point of a ready replica, so that the replicas share its memory, with re-identity inside the guest. Each fork gets its own IP, hostname and machine-id, and sockets still bound to the old address are closed.
-- Live migration of the VM under an ordinary pod: the pod object stays the same one, with its name and IP. <!-- main session: link the evidence of a move between two real workers, or take this out -->
+- Live migration of the VM under an ordinary pod: the pod object stays the same one, with its name and IP. [Moves between two workers](bench/README.md#load).
 - Kubernetes Service networking (ClusterIP and DNS) done inside each pod VM by the agent, with nftables.
 - `virtax-go`: a Go SDK for the virtax API, with typed errors, leader following and waits. We found no other Go SDK for it.
 - A CSI driver on virtax copy-on-write disks.
@@ -173,7 +173,7 @@ And these follow from the design:
 - **A pod needs its whole memory limit free on a worker at the moment it starts**, although it then uses only what it touches. That is virtax's rule for new machines. Give pods a realistic limit.
 - A pod with several containers always starts from its images, never by fork.
 - A fork shares memory only until it writes to it, so what a replica costs grows as it works.
-- Live migration needs two or more workers. <!-- TODO(Day 9): nothing has been moved between two real workers yet. -->
+- Live migration needs two or more workers that share a storage pool. Sessions of `kubectl exec` and `logs -f` with the pod end when it moves; connections to the pod itself stay open.
 - `vxlet` runs on a host and not in a pod, because a machine cannot reach virtax's control API.
 - Every Kubernetes cluster needs its own `--cluster` name on a shared virtax cluster. Two with the same name would remove each other's machines.
 

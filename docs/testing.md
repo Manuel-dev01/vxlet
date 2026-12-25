@@ -97,10 +97,10 @@ These need a cluster where vxlet runs, with `kubectl`, `jq` and `curl`, and `vx`
 | [idle.sh](../test/e2e/idle.sh) | Pods that nobody uses sleep and give memory back, are not restarted, and wake for a connection, `exec` and `logs`. It prints the time to the first answer. Skipped when the relay cannot wake pods. |
 | [containers.sh](../test/e2e/containers.sh) | Pods with several containers: init containers in their order, the sidecar of a Job, restarts and probes of one container alone, `exec`, logs and usage of each, and grace for all. Also parts of volumes and security contexts. |
 | [storage.sh](../test/e2e/storage.sh) | Data outlives its pod, a disk in use can be snapshotted and cloned, and Postgres comes up from a snapshot. Needs the [CSI parts](../deploy/csi/README.md). |
-| [move.sh](../test/e2e/move.sh) | A pod moves to another worker and keeps its IP. Skipped with one worker. |
+| [move.sh](../test/e2e/move.sh) | A pod moves to another worker under load and keeps its IP, its boot and its restart count, and no request fails. Skipped with one worker. |
 | [controls.sh](../test/e2e/controls.sh) | The checks notice what they are there for: see [below](#tests-that-have-to-fail). |
 
-**Where it stands.** On 24 December 2026 all scripts but `move.sh` passed on one small server, in one round with the build `v0.1.2-dev13` (commit `927783b`). The case `private_image` was skipped, since it needs a registry with a password. `move.sh` has never run: it needs two workers.
+**Where it stands.** On 24 December 2026 all scripts but `move.sh` passed on one small server, in one round with the build `v0.1.2-dev13` (commit `927783b`). The case `private_image` was skipped, since it needs a registry with a password. `move.sh` needs two workers. It passed on 25 December on [two small servers](../deploy/two-workers/README.md).
 
 ## virtual-kubelet's suite for providers
 
