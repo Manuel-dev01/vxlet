@@ -27,12 +27,16 @@ On top of that, vxlet uses virtax's copy-on-write memory and points for what a n
 - **Per-pod metrics.** The agent serves CPU and memory, so `kubectl top` and the HorizontalPodAutoscaler work.
 
 ## What is new
-<!-- TODO(Day 10): tighten. Each claim gets a link to its evidence (figures, tests, docs). -->
-- Scale-out of ordinary Deployments by starting VMs from a memory point of a ready replica, so that the replicas share its memory, with re-identity inside the guest. Each fork gets its own IP, hostname and machine-id, and sockets still bound to the old address are closed.
-- Live migration of the VM under an ordinary pod: the pod object stays the same one, with its name and IP. [Moves between two workers](bench/README.md#load).
-- Kubernetes Service networking (ClusterIP and DNS) done inside each pod VM by the agent, with nftables.
-- `virtax-go`: a Go SDK for the virtax API, with typed errors, leader following and waits. We found no other Go SDK for it.
-- A CSI driver on virtax copy-on-write disks.
+
+Pods in virtual machines, live migration and starting from saved memory all exist elsewhere, some of it for ordinary pods: see [prior art](#prior-art). What we did not find described anywhere is replicas of a plain Deployment that share the memory of a running one, and a pod that changes servers and stays the same pod with the same IP. vxlet does both, and needs no custom resource for it.
+
+- **A Deployment scales out by fork.** New replicas start from a memory point of a Ready replica and share its memory until they write to it. [Design](docs/architecture.md#scale-out-by-fork), [end-to-end test](test/e2e/forkscale.sh), [figures](docs/figures.md#measured-vxlet-on-one-small-server).
+- **A fork becomes a pod of its own before it gets traffic.** The agent gives it its own IP, hostname and machine-id, and closes sockets still bound to the old address. A firewall rule set before the capture keeps it from sending in the first replica's name. [Tests of the agent](agent/guest/server_test.go), and [on a real kernel](agent/guest/kernel_linux_test.go).
+- **A running pod changes servers.** It stays the same pod object, with its name, IP and open connections. [Design](docs/architecture.md#moves), [test](test/e2e/move.sh), [two runs of 100 moves under load](bench/README.md#load).
+- **A Deployment sleeps with its memory.** The next connection to its Service wakes it where it was. [Design](docs/scale-to-zero.md), [test](test/e2e/idle.sh).
+- **Services work inside each pod's machine.** The agent does ClusterIPs with nftables, so there is no kube-proxy on a node. [Design](docs/architecture.md#networking), [test](test/e2e/net.sh).
+- **Volumes are copy-on-write virtax disks,** through a [CSI driver](deploy/csi/README.md), so a snapshot or a clone copies no data. [Test](test/e2e/storage.sh).
+- **[virtax-go](virtax-go/README.md) is a Go SDK for virtax,** with typed errors, safe retries, waits and a fake cluster for tests. It works without vxlet, and has an [example that forks a machine](virtax-go/examples/fork/main.go). We found no other Go SDK for virtax.
 
 ## Built during the hackathon
 Everything in this repository was written during the virtax Holiday Hackathon (22 December 2026 to 2 January 2027). No earlier code was reused.
