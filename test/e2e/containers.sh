@@ -245,9 +245,9 @@ YAML
     k exec strict -c $container -- sh -c "echo x >/work/$container" || fail "$container cannot write to the volume of its group"
     same 2000 "$(k exec strict -c $container -- stat -c %g /work/$container)" "the group of a file that $container made"
   done
-  # As with Docker and k3s, a user without any capability may do these two.
+  # As with Docker and k3s, a user without any capability may do these two. The ping of busybox does not try the second.
   k exec strict -c main -- sh -c 'httpd -f -p 80 -h /work & sleep 1; wget -qO- http://127.0.0.1/main; kill $!' | has '^x$' || fail "it cannot listen on port 80"
-  k exec strict -c main -- ping -c 1 -W 2 127.0.0.1 >/dev/null || fail "it cannot send a ping"
+  k exec strict -c main -- cat /proc/sys/net/ipv4/ping_group_range | has "^0[[:space:]]*2147483647$" || fail "it cannot send a ping"
   ! k exec strict -c main -- touch /file 2>/dev/null || fail "the root file system can be written"
 }
 
