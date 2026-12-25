@@ -2,7 +2,9 @@
 
 Kubernetes where every pod is a virtax machine, and scaling out is a fork.
 
-<!-- TODO(Day 10): a 20-second GIF of `kubectl scale --replicas=50` by fork, with the Ready counter. -->
+![Two recordings of kubectl scale. A cold start takes 31.94 seconds for one more replica of a model server. By fork, nine more replicas are ready after 7.13 seconds, each with a name and an address of its own.](docs/images/scale-by-fork.gif)
+
+*One run each, [recorded](demo/scale) one after the other on the same small server, in real time but for the labelled wait. The [medians](#figures) are below.*
 
 <!--
 Writing rules for this file:
