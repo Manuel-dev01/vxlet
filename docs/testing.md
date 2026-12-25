@@ -100,7 +100,7 @@ These need a cluster where vxlet runs, with `kubectl`, `jq` and `curl`, and `vx`
 | [move.sh](../test/e2e/move.sh) | A pod moves to another worker under load and keeps its IP, its boot and its restart count, and no request fails. Skipped with one worker. |
 | [controls.sh](../test/e2e/controls.sh) | The checks notice what they are there for: see [below](#tests-that-have-to-fail). |
 
-**Where it stands.** On 25 December 2026 all scripts but `move.sh` passed on one small server, in one round with the build `v0.1.3-dev2` (commit `c1e2254`). The case `private_image` was skipped, since it needs a registry with a password. `move.sh` needs two workers. It passed on the same day on [two small servers](../deploy/two-workers/README.md), with commit `26a9290`.
+**Where it stands.** On 25 December 2026 all scripts but `move.sh` passed on one small server, in one round with vxlet v0.1.3 (commit `c891782`) and virtax 0.1.21. The case `private_image` was skipped, since it needs a registry with a password. `move.sh` needs two workers. It passed on the same day on [two small servers](../deploy/two-workers/README.md), with commit `26a9290` and virtax 0.1.18.
 
 ## virtual-kubelet's suite for providers
 
@@ -111,7 +111,7 @@ go run ./test/report run.jsonl
 
 This is the suite that the virtual-kubelet project gives to those who write a provider ([test/vk-e2e](../test/vk-e2e/e2e_test.go)). It was written for a provider that runs nothing, and names images that do not exist. An admission policy in the test's namespace replaces them with nginx. No test is skipped. The report lists each failure, with its explanation from the file given with `-why`, and marks those that have none.
 
-**Where it stands.** On 25 December 2026, 7 of its 9 tests passed with `v0.1.3-dev2`. The day before it was 6 with one build and 7 with another.
+**Where it stands.** On 25 December 2026, 7 of its 9 tests passed with v0.1.3 and virtax 0.1.21. The day before it was 6 with one build and 7 with another.
 
 - `TestGetStatsSummary` and `TestGetMetricsResource` ask for the provider's figures through a pod with the node's name, since they expect the provider to run in one. vxlet runs on the host, so these two cannot pass. `relay.sh` asks the node for the same figures.
 - `TestPodLifecycleGracefulDelete` passes at times. The start script of the nginx image can ignore the signal that asks it to stop, and then the pod is only gone after its grace. The same happens under plain podman.
@@ -124,7 +124,7 @@ E2E_TEST=~/e2e.test test/e2e/conformance.sh
 
 [The script](../test/e2e/conformance.sh) runs the tests marked `[Conformance]` that are about pods, containers, probes, Services, DNS, ConfigMaps, Secrets and the volumes made of them, with Kubernetes' own test program for v1.37.4. It is a part and not the whole: vxlet is not certified, and does not claim to be. Left out are the other areas, tests marked serial, disruptive or slow, and those that need node ports, host ports, the host's network or privileged containers, which vxlet refuses.
 
-**Where it stands.** On 25 December 2026, on one small server, in one run with the build `v0.1.3-dev2` (commit `c1e2254`), 159 of the 160 passed:
+**Where it stands.** On 25 December 2026, on one small server, in one run with vxlet v0.1.3 (commit `c891782`) and virtax 0.1.21, 159 of the 160 passed:
 
 | Area | Passed |
 |---|---|
@@ -133,7 +133,7 @@ E2E_TEST=~/e2e.test test/e2e/conformance.sh
 | storage | 75 of 75 |
 
 - `KubeletManagedEtcHosts` fails: it mounts a file of the host, and a pod on vxlet has no host to share.
-- With v0.1.1 it was 127 of the 160.
+- With virtax 0.1.18 it was the same one of the 160. With vxlet v0.1.1 it was 127 that passed.
 
 ## Tests that have to fail
 

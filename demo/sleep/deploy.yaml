@@ -1,0 +1,44 @@
+# An app that sleeps when nobody uses it. Its page says when it started and has a random token, and both are only in
+# memory: after the wake they are still the same, because the machine goes on and is not started anew.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nap
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: nap}
+  template:
+    metadata:
+      labels: {app: nap}
+      annotations:
+        vxlet.dev/idle-after: "15s"
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: nap
+          image: docker.io/library/busybox:1.37
+          command:
+            - sh
+            - -c
+            - |
+              mkdir -p /dev/shm/www
+              echo "started $(date +%T), token $(cut -c1-8 /proc/sys/kernel/random/uuid)" >/dev/shm/www/index.html
+              exec httpd -f -p 8080 -h /dev/shm/www
+          readinessProbe:
+            httpGet: {path: /, port: 8080}
+            periodSeconds: 1
+          resources:
+            limits: {cpu: "1", memory: 256Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nap
+spec:
+  selector: {app: nap}
+  ports:
+    - port: 80
+      targetPort: 8080

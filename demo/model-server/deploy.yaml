@@ -41,10 +41,10 @@ spec:
             # next to none.
             requests:
               cpu: 200m
-              memory: 2Gi
+              memory: 1400Mi
             limits:
               cpu: "2"
-              memory: 2Gi
+              memory: 1400Mi
 ---
 apiVersion: v1
 kind: Service

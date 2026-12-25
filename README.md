@@ -17,11 +17,11 @@ vxlet is a [virtual-kubelet](https://github.com/virtual-kubelet/virtual-kubelet)
 
 On top of that, vxlet uses virtax's copy-on-write memory and points for what a normal node does not do:
 
-- **Scale-out by fork.** With `vxlet.dev/scale: "fork"` on a Deployment, new replicas start from a point of the ReplicaSet's first Ready replica. They are warm at once and share its memory until they write to it. On a small server a second replica of a model server was ready in 1.25 s instead of 36.46 s, and took 28 MiB instead of 1,407. Its first request is slow: [the figures](#figures).
+- **Scale-out by fork.** With `vxlet.dev/scale: "fork"` on a Deployment, new replicas start from a point of the ReplicaSet's first Ready replica. They are warm at once and share its memory until they write to it. On a small server a second replica of a model server was ready in 1.23 s instead of 34.01 s, and took 24 MiB instead of 1,391. Its first request is slow: [the figures](#figures).
 - **Live pod migration.** `kubectl vxlet move pod/x --to <worker>` moves a running pod to another worker. It keeps its memory, its IP and its open connections. In 100 moves under 200 requests a second, none of 197,874 requests failed, and the pod stood still for 64 ms (median; 334 ms at most). [How it was measured](bench/README.md#load).
 - **Pod fork.** `kubectl vxlet fork pod/x` makes a copy of a running pod with the same memory, for debugging. No Service selects it.
-- **Fast volume snapshots.** CSI snapshots and clones are copy-on-write disk copies. A snapshot could be used after 1.15 s (median of 5).
-- **Scale to zero that keeps memory.** With `vxlet.dev/idle-after: "10m"` on a pod template, a Deployment that nobody uses hibernates and gives its memory back. The next connection to its Service wakes it as it was, without a cold start. [How it works](docs/scale-to-zero.md). The first answer after sleep took 0.91 s (median of 10; 1.07 s at most).
+- **Fast volume snapshots.** CSI snapshots and clones are copy-on-write disk copies. A snapshot could be used after 0.86 s (median of 5; 2.88 s at most).
+- **Scale to zero that keeps memory.** With `vxlet.dev/idle-after: "10m"` on a pod template, a Deployment that nobody uses hibernates and gives its memory back. The next connection to its Service wakes it as it was, without a cold start. [How it works](docs/scale-to-zero.md). The first answer after sleep took 0.81 s (median of 10; 0.91 s at most).
 - **Per-pod metrics.** The agent serves CPU and memory, so `kubectl top` and the HorizontalPodAutoscaler work.
 
 ## What is new
@@ -56,7 +56,7 @@ Third-party parts, under their own licenses: virtual-kubelet (Apache-2.0), k3s (
 ## How to run it
 
 ### Requirements
-- A virtax cluster (0.1.18, the only version that vxlet was tested with). One server is enough for everything except live migration, which needs two workers.
+- A virtax cluster with version 0.1.21. The tests and figures below are from it, but for live moves, which were last tested with 0.1.18. One server is enough for everything except live migration, which needs two workers.
 - `VIRTAX_API` and `VIRTAX_API_KEY` for that cluster, on the host where vxlet runs.
 - `kubectl`.
 
@@ -87,11 +87,15 @@ make build && bin/vxlet up                     # the node virtax-amd64 becomes R
 
 ### 3. Try it
 ```sh
-# TODO(Day 10): the demo commands, each tested
-kubectl apply -f demo/model-server/
-kubectl scale deploy/model-server --replicas=50
-kubectl vxlet points
+export PATH=$PWD/bin:$PATH                     # for kubectl vxlet
+kubectl apply -f demo/model-server/ -f demo/scale/client.yaml
+kubectl rollout status deployment/model-server # the first replica starts cold and loads its model
+kubectl vxlet points                           # wait until the ready-point is "pinned"
+demo/scale/scale.sh model-server 10            # kubectl scale, with a count of the Ready replicas and the time
+demo/scale/who.sh                              # asks each replica for its name, its address and its memory; needs jq
+kubectl vxlet fork pod/<name> --name debug-copy   # copies one running pod with its memory
 ```
+On a server with 8 GB this went to ten replicas. More demos: [an app that sleeps and wakes](demo/sleep), [a pod that moves to another worker](demo/move), [the guestbook](demo/guestbook) and [Postgres from a snapshot](demo/postgres).
 
 ### Remove it
 ```sh
@@ -123,28 +127,28 @@ deploy/k3s-down.sh                             # then the k3s machine, its port 
 **Not every pod may be forked.** A process that learnt its own name or address from a variable would keep the first replica's. vxlet checks the pod template for that, starts such pods cold, and says why in an event (`ForkUnsafe`). It cannot see an application that reads its hostname once at the start: only the user knows that.
 
 ## Figures
-Measured on 25 December 2026 with vxlet v0.1.3 and virtax 0.1.18 on one small cloud server: 4 virtual CPUs, 8 GB, itself a virtual machine. A physical server has not been measured. The application is a [model server](demo/model-server) that loads a text-embedding model when it starts, with a limit of 1400 MiB. [docs/figures.md](docs/figures.md) has the method, all tables and what they do not show, and [bench/results](bench/results/small-1225) the samples.
+Measured on 25 December 2026 with vxlet v0.1.3 and virtax 0.1.21 on one small cloud server: 4 virtual CPUs, 8 GB, itself a virtual machine. A physical server has not been measured. The application is a [model server](demo/model-server) that loads a text-embedding model when it starts, with a limit of 1400 MiB. [docs/figures.md](docs/figures.md) has the method, all tables and what they do not show, and [bench/results](bench/results/small-1225-v0121) the samples.
 
 | Medians of 5 runs | Cold start | Fork |
 |---|---|---|
-| One more replica is Ready | 36.46 s (slowest 37.85) | **1.25 s** (slowest 1.69) |
-| Nine more replicas are Ready | did not fit: about 14 GB | **6.59 s** (slowest 7.57) |
-| Memory for each new replica, one more | 1,407 MiB | **28 MiB** |
-| The same after 20 requests | 1,408 MiB | 41 MiB |
-| First request to the new replica, one more | 0.12 s | 2.09 s |
-| First request to each, nine more | did not fit | 9.62 s |
+| One more replica is Ready | 34.01 s (slowest 35.59) | **1.23 s** (slowest 1.64) |
+| Nine more replicas are Ready | did not fit: about 14 GB | **6.28 s** (slowest 6.80) |
+| Memory for each new replica, one more | 1,391 MiB | **24 MiB** |
+| The same after 20 requests | 1,383 MiB | 41 MiB |
+| First request to the new replica, one more | 0.11 s | 2.09 s |
+| First request to each, nine more | did not fit | 9.36 s |
 
-**A fork is Ready before it is fast.** It loads memory when it first touches it, so its first request is slow; later ones are as fast as after a cold start when there is one new replica. Until the first answer, a fork was about 11 times as fast as a cold start here, and 29 times until Ready.
+**A fork is Ready before it is fast.** It loads memory when it first touches it, so its first request is slow; later ones are as fast as after a cold start when there is one new replica. Until the first answer, a fork was about 10 times as fast as a cold start here, and 28 times until Ready.
 
 ## Tests
-On 25 December 2026, all of them on commit `c1e2254` but the script for live moves. The suites on a real cluster ran on one small server, itself a virtual machine (4 processors, 8 GB), with virtax 0.1.18 and k3s v1.37.4. [docs/testing.md](docs/testing.md) says what each proves, what it does not, and how to run it.
+On 25 December 2026, all of them on commit `c891782` but those for live moves. The suites on a real cluster ran on one small server, itself a virtual machine (4 processors, 8 GB), with virtax 0.1.21 and k3s v1.37.4. [docs/testing.md](docs/testing.md) says what each proves, what it does not, and how to run it.
 
 | Suite | Against | Passed | Failed | Notes |
 |---|---|---|---|---|
 | Unit | a fake virtax | all | 0 | `go test` in both Go modules |
 | Crashes: vxlet and the agent killed at fixed and at random points | a real API server, a fake virtax | all | 0 | |
 | End to end, 9 scripts | a real cluster | all | 0 | One case skipped: it needs a private registry |
-| End to end, live moves | a real cluster of two small servers | all | 0 | On commit `26a9290`. The 100 moves under load afterwards were on `c1e2254` |
+| End to end, live moves | a real cluster of two small servers | all | 0 | With virtax 0.1.18, on commit `26a9290`. The 100 moves under load afterwards were on `c1e2254` |
 | Part of Kubernetes' conformance tests, 160 chosen | a real cluster | 159 | 1 | The one that fails needs a file of the host. This is not a certification |
 | virtual-kubelet's suite for providers | a real cluster | 7 | 2 | The two expect the provider to run in a pod. A third fails at times, when nginx ignores the signal to stop |
 | Negative controls: checks that have to notice a fault | a real cluster | 5 | 0 | |

@@ -72,16 +72,16 @@ A disk copy, a cold boot, a capture, and a start from the point, for a small mac
 
 ## Measured: vxlet on one small server
 
-- **Run:** 25 December 2026, [samples and tables](../bench/results/small-1225).
-- **Hardware:** a cloud server with 4 virtual CPUs and 8 GB, itself a virtual machine, so each pod runs two levels deep. virtax 0.1.18 needs 3.16 s here for a cold boot that takes 0.69 s on [its makers' server](https://docs.virtax.dev/internals/performance), and 0.34 s instead of 0.09 s for a start from a point.
-- **Software:** vxlet v0.1.3, k3s v1.37.4.
+- **Run:** 25 December 2026, [samples and tables](../bench/results/small-1225-v0121).
+- **Hardware:** a cloud server with 4 virtual CPUs and 8 GB, itself a virtual machine, so each pod runs two levels deep. virtax 0.1.21 needs 3.50 s here for a cold boot that takes 0.69 s on [its makers' server](https://docs.virtax.dev/internals/performance), and 0.40 s instead of 0.09 s for a start from a point.
+- **Software:** vxlet v0.1.3 (commit `c891782`), virtax 0.1.21, k3s v1.37.4.
 - **Application:** the [model server](../demo/model-server) with a limit of 2 CPUs and 1400 MiB. Its image was on the server already.
 
 | Scale-out | Runs | All ready, median | Slowest | Memory for each new replica | After 20 requests |
 |---|---|---|---|---|---|
-| 1 to 2, cold | 5 | 36.46 s | 37.85 s | 1,407 MiB | 1,408 MiB |
-| 1 to 2, by fork | 5 | 1.25 s | 1.69 s | 28 MiB | 41 MiB |
-| 1 to 10, by fork | 5 | 6.59 s | 7.57 s | 37 MiB | 55 MiB |
+| 1 to 2, cold | 5 | 34.01 s | 35.59 s | 1,391 MiB | 1,383 MiB |
+| 1 to 2, by fork | 5 | 1.23 s | 1.64 s | 24 MiB | 41 MiB |
+| 1 to 10, by fork | 5 | 6.28 s | 6.80 s | 37 MiB | 56 MiB |
 
 Ten cold replicas need about 14 GB and did not fit, so there is no comparison at ten. All 50 forks had the first replica's random number in memory, and each had a name and an address of its own.
 
@@ -89,17 +89,21 @@ Ten cold replicas need about 14 GB and did not fit, so there is no comparison at
 
 | Scale-out | Replicas | First request, median | Slowest | Later requests, median |
 |---|---|---|---|---|
-| 1 to 2, cold | 5 | 0.12 s | 0.14 s | 0.11 s |
-| 1 to 2, by fork | 5 | 2.09 s | 3.08 s | 0.11 s |
-| 1 to 10, by fork | 45 | 9.62 s | 12.61 s | 0.53 s |
+| 1 to 2, cold | 5 | 0.11 s | 0.14 s | 0.10 s |
+| 1 to 2, by fork | 5 | 2.09 s | 2.16 s | 0.10 s |
+| 1 to 10, by fork | 45 | 9.36 s | 10.29 s | 0.50 s |
 
-With ten, eight replicas answered at once on four processors. With the time of the first request added, the fork from 1 to 2 is about 11 times as fast as the cold start, and not 29 times. The wait is for memory that the fork has not touched before. In a try by hand with two forks, a program first read all memory that the application had, and the first request then took 0.45 and 0.49 s, against 2.02 and 2.08 s in two others. Reading it took 9 s for each fork here, so vxlet does not do that.
+With ten, eight replicas answered at once on four processors. With the time of the first request added, the fork from 1 to 2 is about 10 times as fast as the cold start, and not 28 times. The wait is for memory that the fork has not touched before. In a try by hand with two forks (with virtax 0.1.18), a program first read all memory that the application had, and the first request then took 0.45 and 0.49 s, against 2.02 and 2.08 s in two others. Reading it took 9 s for each fork here, so vxlet does not do that.
 
 | Other times | Runs | Median | Slowest |
 |---|---|---|---|
-| VolumeSnapshot until it can be used | 5 | 1.15 s | 1.26 s |
-| Claim of the snapshot until a Postgres with it is ready | 5 | 24.79 s | 37.52 s |
-| First answer of a Deployment that slept | 10 | 0.91 s | 1.07 s |
+| VolumeSnapshot until it can be used | 5 | 0.86 s | 2.88 s |
+| Claim of the snapshot until a Postgres with it is ready | 5 | 27.93 s | 38.12 s |
+| First answer of a Deployment that slept | 10 | 0.81 s | 0.91 s |
+
+The snapshot of 2.88 s is not in its median, because it is more than three times the others' ([the rule](#rules-for-every-figure)).
+
+**With virtax 0.1.18**, earlier the same day on the same server, the figures were close: 36.46 s cold, 1.25 s and 6.59 s by fork, 1.15 s for a snapshot, 0.91 s after sleep. [All of them](../bench/results/small-1225).
 
 **What this does not show:** a physical server, more than ten replicas, or replicas that work for hours and share less and less memory.
 

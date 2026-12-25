@@ -1,6 +1,6 @@
 # One small server, 25 December 2026
 
-[docs/figures.md](../../../docs/figures.md#measured-vxlet-on-one-small-server) has the tables and says what they mean.
+With virtax 0.1.18. The published figures are from [a later run with 0.1.21](../small-1225-v0121); [docs/figures.md](../../../docs/figures.md#measured-vxlet-on-one-small-server) says what they mean.
 
 | Directory | What it has |
 |---|---|

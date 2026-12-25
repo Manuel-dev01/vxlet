@@ -10,4 +10,4 @@ demo/scale/who.sh                          # asks every replica for its name, it
 
 `who.sh` needs `jq`. The marker is random and only in the memory of the model server. So all forks give the first replica's, and each has a name and an address of its own. It ends with an error when one has not.
 
-A replica of the model server has a limit of 2 GiB, and virtax starts a machine only where that much is free. Where it is not, the pod waits and `kubectl describe pod` shows the event `NoRoom`.
+A replica of the model server has a limit of 1400 MiB, and virtax starts a machine only where that much is free. Where it is not, the pod waits and `kubectl describe pod` shows the event `NoRoom`.
