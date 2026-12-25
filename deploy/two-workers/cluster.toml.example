@@ -2,7 +2,7 @@
 # Replace the words in capitals. The *_AT addresses are on the private network of the two servers.
 
 [release]
-version = "0.1.18"
+version = "0.1.21"
 
 [cluster]
 name_servers = ["1.1.1.1", "8.8.8.8"]

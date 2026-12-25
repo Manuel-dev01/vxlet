@@ -10,7 +10,7 @@
 
 [release]
 # Pinned: virtax-go is generated from this release's protos.
-version = "0.1.18"
+version = "0.1.21"
 
 [cluster]
 ssh = "SSH_USER@SERVER_IP"

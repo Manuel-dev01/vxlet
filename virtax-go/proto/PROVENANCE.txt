@@ -1,10 +1,8 @@
-Copied from https://github.com/boxd-sh/virtax at tag v0.1.18 (commit 0f4ed9dc), 2026-12-22.
+Copied from https://github.com/boxd-sh/virtax at tag v0.1.21 (commit defc4b89), 2026-12-25.
 These paths are "edge" in the virtax LICENSE/REUSE.toml: Apache-2.0. The license text is in LICENSE-Apache-2.0.txt.
 Copyright (c) 2026 Azin Tech Operating Company B.V.
 
-Modified: three self-named return types are fully qualified, because protoc resolves the bare name to the method.
-  control/api/proto/virtax/control/cluster.proto: rpc Totals returns (.virtax.control.cluster.Totals)
-  control/api/proto/virtax/control/fs.proto:      rpc Read returns (stream .virtax.control.fs.Read)
+Modified: one self-named return type is fully qualified, because protoc resolves the bare name to the method.
   guest/init/proto/virtax/files/files.proto:     rpc Read returns (stream .virtax.files.Read)
 Left out: the Rust build files beside guest/init/proto.
 

@@ -229,7 +229,11 @@ type Volume struct {
 	// Where the live layer was left when the volume was last handed to
 	// another worker at a switch: the worker it was handed to carries it on
 	// from there.
-	Left          *LiveLeft `protobuf:"bytes,6,opt,name=left,proto3,oneof" json:"left,omitempty"`
+	Left *LiveLeft `protobuf:"bytes,6,opt,name=left,proto3,oneof" json:"left,omitempty"`
+	// From rules 10, of a machine's disk: each capture asked while a worker
+	// held the machine, until the worker's word that it took the point names
+	// the point's disk's chain.
+	Captures      []*HeldCapture `protobuf:"bytes,7,rep,name=captures,proto3" json:"captures,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -306,6 +310,135 @@ func (x *Volume) GetLeft() *LiveLeft {
 	return nil
 }
 
+func (x *Volume) GetCaptures() []*HeldCapture {
+	if x != nil {
+		return x.Captures
+	}
+	return nil
+}
+
+// A capture of a machine a worker holds, waiting for the worker's word: the
+// word's top for the point's disk is never below `asked`, since the layers
+// above it are the hold's own freezes.
+type HeldCapture struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The point's disk.
+	Disk string `protobuf:"bytes,1,opt,name=disk,proto3" json:"disk,omitempty"`
+	// The top frozen layer the machine's disk had at the ask; empty when it
+	// had none.
+	Asked string `protobuf:"bytes,2,opt,name=asked,proto3" json:"asked,omitempty"`
+	// Each frozen layer of the machine's disk that left its chain as holding
+	// nothing while the capture waited: a top or an `asked` that names it is
+	// read as the layer under it.
+	Left          []*LeftLayer `protobuf:"bytes,3,rep,name=left,proto3" json:"left,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *HeldCapture) Reset() {
+	*x = HeldCapture{}
+	mi := &file_virtax_cluster_storage_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *HeldCapture) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*HeldCapture) ProtoMessage() {}
+
+func (x *HeldCapture) ProtoReflect() protoreflect.Message {
+	mi := &file_virtax_cluster_storage_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use HeldCapture.ProtoReflect.Descriptor instead.
+func (*HeldCapture) Descriptor() ([]byte, []int) {
+	return file_virtax_cluster_storage_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *HeldCapture) GetDisk() string {
+	if x != nil {
+		return x.Disk
+	}
+	return ""
+}
+
+func (x *HeldCapture) GetAsked() string {
+	if x != nil {
+		return x.Asked
+	}
+	return ""
+}
+
+func (x *HeldCapture) GetLeft() []*LeftLayer {
+	if x != nil {
+		return x.Left
+	}
+	return nil
+}
+
+type LeftLayer struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Layer string                 `protobuf:"bytes,1,opt,name=layer,proto3" json:"layer,omitempty"`
+	// The frozen layer that was under it in the chain; empty when none was.
+	Under         string `protobuf:"bytes,2,opt,name=under,proto3" json:"under,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LeftLayer) Reset() {
+	*x = LeftLayer{}
+	mi := &file_virtax_cluster_storage_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LeftLayer) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LeftLayer) ProtoMessage() {}
+
+func (x *LeftLayer) ProtoReflect() protoreflect.Message {
+	mi := &file_virtax_cluster_storage_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LeftLayer.ProtoReflect.Descriptor instead.
+func (*LeftLayer) Descriptor() ([]byte, []int) {
+	return file_virtax_cluster_storage_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *LeftLayer) GetLayer() string {
+	if x != nil {
+		return x.Layer
+	}
+	return ""
+}
+
+func (x *LeftLayer) GetUnder() string {
+	if x != nil {
+		return x.Under
+	}
+	return ""
+}
+
 type LiveLeft struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Layer         string                 `protobuf:"bytes,1,opt,name=layer,proto3" json:"layer,omitempty"`
@@ -317,7 +450,7 @@ type LiveLeft struct {
 
 func (x *LiveLeft) Reset() {
 	*x = LiveLeft{}
-	mi := &file_virtax_cluster_storage_proto_msgTypes[3]
+	mi := &file_virtax_cluster_storage_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -329,7 +462,7 @@ func (x *LiveLeft) String() string {
 func (*LiveLeft) ProtoMessage() {}
 
 func (x *LiveLeft) ProtoReflect() protoreflect.Message {
-	mi := &file_virtax_cluster_storage_proto_msgTypes[3]
+	mi := &file_virtax_cluster_storage_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -342,7 +475,7 @@ func (x *LiveLeft) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LiveLeft.ProtoReflect.Descriptor instead.
 func (*LiveLeft) Descriptor() ([]byte, []int) {
-	return file_virtax_cluster_storage_proto_rawDescGZIP(), []int{3}
+	return file_virtax_cluster_storage_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *LiveLeft) GetLayer() string {
@@ -382,7 +515,7 @@ type Segment struct {
 
 func (x *Segment) Reset() {
 	*x = Segment{}
-	mi := &file_virtax_cluster_storage_proto_msgTypes[4]
+	mi := &file_virtax_cluster_storage_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -394,7 +527,7 @@ func (x *Segment) String() string {
 func (*Segment) ProtoMessage() {}
 
 func (x *Segment) ProtoReflect() protoreflect.Message {
-	mi := &file_virtax_cluster_storage_proto_msgTypes[4]
+	mi := &file_virtax_cluster_storage_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -407,7 +540,7 @@ func (x *Segment) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Segment.ProtoReflect.Descriptor instead.
 func (*Segment) Descriptor() ([]byte, []int) {
-	return file_virtax_cluster_storage_proto_rawDescGZIP(), []int{4}
+	return file_virtax_cluster_storage_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *Segment) GetOn() string {
@@ -491,7 +624,7 @@ type StoredLayer struct {
 
 func (x *StoredLayer) Reset() {
 	*x = StoredLayer{}
-	mi := &file_virtax_cluster_storage_proto_msgTypes[5]
+	mi := &file_virtax_cluster_storage_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -503,7 +636,7 @@ func (x *StoredLayer) String() string {
 func (*StoredLayer) ProtoMessage() {}
 
 func (x *StoredLayer) ProtoReflect() protoreflect.Message {
-	mi := &file_virtax_cluster_storage_proto_msgTypes[5]
+	mi := &file_virtax_cluster_storage_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -516,7 +649,7 @@ func (x *StoredLayer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StoredLayer.ProtoReflect.Descriptor instead.
 func (*StoredLayer) Descriptor() ([]byte, []int) {
-	return file_virtax_cluster_storage_proto_rawDescGZIP(), []int{5}
+	return file_virtax_cluster_storage_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *StoredLayer) GetLayer() *StoredLayerName {
@@ -551,7 +684,7 @@ type MemoryRegion struct {
 
 func (x *MemoryRegion) Reset() {
 	*x = MemoryRegion{}
-	mi := &file_virtax_cluster_storage_proto_msgTypes[6]
+	mi := &file_virtax_cluster_storage_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -563,7 +696,7 @@ func (x *MemoryRegion) String() string {
 func (*MemoryRegion) ProtoMessage() {}
 
 func (x *MemoryRegion) ProtoReflect() protoreflect.Message {
-	mi := &file_virtax_cluster_storage_proto_msgTypes[6]
+	mi := &file_virtax_cluster_storage_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -576,7 +709,7 @@ func (x *MemoryRegion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MemoryRegion.ProtoReflect.Descriptor instead.
 func (*MemoryRegion) Descriptor() ([]byte, []int) {
-	return file_virtax_cluster_storage_proto_rawDescGZIP(), []int{6}
+	return file_virtax_cluster_storage_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *MemoryRegion) GetAt() uint64 {
@@ -601,16 +734,28 @@ func (x *MemoryRegion) GetLayers() []string {
 }
 
 type TakenDisk struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	Volume        string                 `protobuf:"bytes,2,opt,name=volume,proto3" json:"volume,omitempty"`
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Name   string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Volume string                 `protobuf:"bytes,2,opt,name=volume,proto3" json:"volume,omitempty"`
+	// From rules 10, of a capture that a worker held the machine still for:
+	// the frozen layer that is the top of the point's disk. It is the layer
+	// the machine's disk was frozen into while it was held (told before this
+	// in a Frozen report), or, for a disk not written to since it was last
+	// frozen, the top frozen layer the disk has, left as it is. The point's
+	// disk names the disk's frozen layers up to it. Left out, the disk was not
+	// written to and has no frozen layer, and the point's disk names no layer;
+	// it is refused for a disk that has a frozen layer. Not set below rules 10,
+	// nor for a hibernation, whose disks are the machine's own. The record
+	// keeps none of it: what it keeps of the word has `top` cleared at every
+	// rules, as a build that knows no `top` keeps it.
+	Top           string `protobuf:"bytes,3,opt,name=top,proto3" json:"top,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *TakenDisk) Reset() {
 	*x = TakenDisk{}
-	mi := &file_virtax_cluster_storage_proto_msgTypes[7]
+	mi := &file_virtax_cluster_storage_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -622,7 +767,7 @@ func (x *TakenDisk) String() string {
 func (*TakenDisk) ProtoMessage() {}
 
 func (x *TakenDisk) ProtoReflect() protoreflect.Message {
-	mi := &file_virtax_cluster_storage_proto_msgTypes[7]
+	mi := &file_virtax_cluster_storage_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -635,7 +780,7 @@ func (x *TakenDisk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TakenDisk.ProtoReflect.Descriptor instead.
 func (*TakenDisk) Descriptor() ([]byte, []int) {
-	return file_virtax_cluster_storage_proto_rawDescGZIP(), []int{7}
+	return file_virtax_cluster_storage_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *TakenDisk) GetName() string {
@@ -652,6 +797,13 @@ func (x *TakenDisk) GetVolume() string {
 	return ""
 }
 
+func (x *TakenDisk) GetTop() string {
+	if x != nil {
+		return x.Top
+	}
+	return ""
+}
+
 type Taken struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Memory        []*MemoryRegion        `protobuf:"bytes,2,rep,name=memory,proto3" json:"memory,omitempty"`
@@ -662,7 +814,7 @@ type Taken struct {
 
 func (x *Taken) Reset() {
 	*x = Taken{}
-	mi := &file_virtax_cluster_storage_proto_msgTypes[8]
+	mi := &file_virtax_cluster_storage_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -674,7 +826,7 @@ func (x *Taken) String() string {
 func (*Taken) ProtoMessage() {}
 
 func (x *Taken) ProtoReflect() protoreflect.Message {
-	mi := &file_virtax_cluster_storage_proto_msgTypes[8]
+	mi := &file_virtax_cluster_storage_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -687,7 +839,7 @@ func (x *Taken) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Taken.ProtoReflect.Descriptor instead.
 func (*Taken) Descriptor() ([]byte, []int) {
-	return file_virtax_cluster_storage_proto_rawDescGZIP(), []int{8}
+	return file_virtax_cluster_storage_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *Taken) GetMemory() []*MemoryRegion {
@@ -716,7 +868,7 @@ type PointTaken struct {
 
 func (x *PointTaken) Reset() {
 	*x = PointTaken{}
-	mi := &file_virtax_cluster_storage_proto_msgTypes[9]
+	mi := &file_virtax_cluster_storage_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -728,7 +880,7 @@ func (x *PointTaken) String() string {
 func (*PointTaken) ProtoMessage() {}
 
 func (x *PointTaken) ProtoReflect() protoreflect.Message {
-	mi := &file_virtax_cluster_storage_proto_msgTypes[9]
+	mi := &file_virtax_cluster_storage_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -741,7 +893,7 @@ func (x *PointTaken) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PointTaken.ProtoReflect.Descriptor instead.
 func (*PointTaken) Descriptor() ([]byte, []int) {
-	return file_virtax_cluster_storage_proto_rawDescGZIP(), []int{9}
+	return file_virtax_cluster_storage_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *PointTaken) GetPoint() string {
@@ -784,7 +936,7 @@ type MachineRegion struct {
 
 func (x *MachineRegion) Reset() {
 	*x = MachineRegion{}
-	mi := &file_virtax_cluster_storage_proto_msgTypes[10]
+	mi := &file_virtax_cluster_storage_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -796,7 +948,7 @@ func (x *MachineRegion) String() string {
 func (*MachineRegion) ProtoMessage() {}
 
 func (x *MachineRegion) ProtoReflect() protoreflect.Message {
-	mi := &file_virtax_cluster_storage_proto_msgTypes[10]
+	mi := &file_virtax_cluster_storage_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -809,7 +961,7 @@ func (x *MachineRegion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MachineRegion.ProtoReflect.Descriptor instead.
 func (*MachineRegion) Descriptor() ([]byte, []int) {
-	return file_virtax_cluster_storage_proto_rawDescGZIP(), []int{10}
+	return file_virtax_cluster_storage_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *MachineRegion) GetMachine() string {
@@ -848,7 +1000,7 @@ type Segment_Free struct {
 
 func (x *Segment_Free) Reset() {
 	*x = Segment_Free{}
-	mi := &file_virtax_cluster_storage_proto_msgTypes[11]
+	mi := &file_virtax_cluster_storage_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -860,7 +1012,7 @@ func (x *Segment_Free) String() string {
 func (*Segment_Free) ProtoMessage() {}
 
 func (x *Segment_Free) ProtoReflect() protoreflect.Message {
-	mi := &file_virtax_cluster_storage_proto_msgTypes[11]
+	mi := &file_virtax_cluster_storage_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -873,7 +1025,7 @@ func (x *Segment_Free) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Segment_Free.ProtoReflect.Descriptor instead.
 func (*Segment_Free) Descriptor() ([]byte, []int) {
-	return file_virtax_cluster_storage_proto_rawDescGZIP(), []int{4, 0}
+	return file_virtax_cluster_storage_proto_rawDescGZIP(), []int{6, 0}
 }
 
 type Segment_Held struct {
@@ -891,7 +1043,7 @@ type Segment_Held struct {
 
 func (x *Segment_Held) Reset() {
 	*x = Segment_Held{}
-	mi := &file_virtax_cluster_storage_proto_msgTypes[12]
+	mi := &file_virtax_cluster_storage_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -903,7 +1055,7 @@ func (x *Segment_Held) String() string {
 func (*Segment_Held) ProtoMessage() {}
 
 func (x *Segment_Held) ProtoReflect() protoreflect.Message {
-	mi := &file_virtax_cluster_storage_proto_msgTypes[12]
+	mi := &file_virtax_cluster_storage_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -916,7 +1068,7 @@ func (x *Segment_Held) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Segment_Held.ProtoReflect.Descriptor instead.
 func (*Segment_Held) Descriptor() ([]byte, []int) {
-	return file_virtax_cluster_storage_proto_rawDescGZIP(), []int{4, 1}
+	return file_virtax_cluster_storage_proto_rawDescGZIP(), []int{6, 1}
 }
 
 func (x *Segment_Held) GetBy() string {
@@ -956,7 +1108,7 @@ type Segment_Sealed struct {
 
 func (x *Segment_Sealed) Reset() {
 	*x = Segment_Sealed{}
-	mi := &file_virtax_cluster_storage_proto_msgTypes[13]
+	mi := &file_virtax_cluster_storage_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -968,7 +1120,7 @@ func (x *Segment_Sealed) String() string {
 func (*Segment_Sealed) ProtoMessage() {}
 
 func (x *Segment_Sealed) ProtoReflect() protoreflect.Message {
-	mi := &file_virtax_cluster_storage_proto_msgTypes[13]
+	mi := &file_virtax_cluster_storage_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -981,7 +1133,7 @@ func (x *Segment_Sealed) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Segment_Sealed.ProtoReflect.Descriptor instead.
 func (*Segment_Sealed) Descriptor() ([]byte, []int) {
-	return file_virtax_cluster_storage_proto_rawDescGZIP(), []int{4, 2}
+	return file_virtax_cluster_storage_proto_rawDescGZIP(), []int{6, 2}
 }
 
 func (x *Segment_Sealed) GetLayer() *StoredLayerName {
@@ -1007,17 +1159,25 @@ const file_virtax_cluster_storage_proto_rawDesc = "" +
 	"\x02is\x18\x02 \x01(\x0e2\x1d.virtax.cluster.ChainLayer.IsR\x02is\" \n" +
 	"\x02Is\x12\r\n" +
 	"\tIS_FROZEN\x10\x00\x12\v\n" +
-	"\aIS_LIVE\x10\x01\"\xe2\x01\n" +
+	"\aIS_LIVE\x10\x01\"\x9b\x02\n" +
 	"\x06Volume\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x04R\x04size\x120\n" +
 	"\x05chain\x18\x03 \x03(\v2\x1a.virtax.cluster.ChainLayerR\x05chain\x12\x17\n" +
 	"\x04open\x18\x04 \x01(\tH\x00R\x04open\x88\x01\x01\x12\x17\n" +
 	"\x04held\x18\x05 \x01(\tH\x01R\x04held\x88\x01\x01\x121\n" +
-	"\x04left\x18\x06 \x01(\v2\x18.virtax.cluster.LiveLeftH\x02R\x04left\x88\x01\x01B\a\n" +
+	"\x04left\x18\x06 \x01(\v2\x18.virtax.cluster.LiveLeftH\x02R\x04left\x88\x01\x01\x127\n" +
+	"\bcaptures\x18\a \x03(\v2\x1b.virtax.cluster.HeldCaptureR\bcapturesB\a\n" +
 	"\x05_openB\a\n" +
 	"\x05_heldB\a\n" +
-	"\x05_left\"N\n" +
+	"\x05_left\"f\n" +
+	"\vHeldCapture\x12\x12\n" +
+	"\x04disk\x18\x01 \x01(\tR\x04disk\x12\x14\n" +
+	"\x05asked\x18\x02 \x01(\tR\x05asked\x12-\n" +
+	"\x04left\x18\x03 \x03(\v2\x19.virtax.cluster.LeftLayerR\x04left\"7\n" +
+	"\tLeftLayer\x12\x14\n" +
+	"\x05layer\x18\x01 \x01(\tR\x05layer\x12\x14\n" +
+	"\x05under\x18\x02 \x01(\tR\x05under\"N\n" +
 	"\bLiveLeft\x12\x14\n" +
 	"\x05layer\x18\x01 \x01(\tR\x05layer\x12\x10\n" +
 	"\x03end\x18\x02 \x01(\x04R\x03end\x12\x1a\n" +
@@ -1044,10 +1204,11 @@ const file_virtax_cluster_storage_proto_rawDesc = "" +
 	"\fMemoryRegion\x12\x0e\n" +
 	"\x02at\x18\x01 \x01(\x04R\x02at\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x04R\x04size\x12\x16\n" +
-	"\x06layers\x18\x03 \x03(\tR\x06layers\"7\n" +
+	"\x06layers\x18\x03 \x03(\tR\x06layers\"I\n" +
 	"\tTakenDisk\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
-	"\x06volume\x18\x02 \x01(\tR\x06volume\"t\n" +
+	"\x06volume\x18\x02 \x01(\tR\x06volume\x12\x10\n" +
+	"\x03top\x18\x03 \x01(\tR\x03top\"t\n" +
 	"\x05Taken\x124\n" +
 	"\x06memory\x18\x02 \x03(\v2\x1c.virtax.cluster.MemoryRegionR\x06memory\x12/\n" +
 	"\x05disks\x18\x03 \x03(\v2\x19.virtax.cluster.TakenDiskR\x05disksJ\x04\b\x01\x10\x02\"}\n" +
@@ -1077,42 +1238,46 @@ func file_virtax_cluster_storage_proto_rawDescGZIP() []byte {
 }
 
 var file_virtax_cluster_storage_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_virtax_cluster_storage_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_virtax_cluster_storage_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_virtax_cluster_storage_proto_goTypes = []any{
 	(ChainLayer_Is)(0),      // 0: virtax.cluster.ChainLayer.Is
 	(*StoredLayerName)(nil), // 1: virtax.cluster.StoredLayerName
 	(*ChainLayer)(nil),      // 2: virtax.cluster.ChainLayer
 	(*Volume)(nil),          // 3: virtax.cluster.Volume
-	(*LiveLeft)(nil),        // 4: virtax.cluster.LiveLeft
-	(*Segment)(nil),         // 5: virtax.cluster.Segment
-	(*StoredLayer)(nil),     // 6: virtax.cluster.StoredLayer
-	(*MemoryRegion)(nil),    // 7: virtax.cluster.MemoryRegion
-	(*TakenDisk)(nil),       // 8: virtax.cluster.TakenDisk
-	(*Taken)(nil),           // 9: virtax.cluster.Taken
-	(*PointTaken)(nil),      // 10: virtax.cluster.PointTaken
-	(*MachineRegion)(nil),   // 11: virtax.cluster.MachineRegion
-	(*Segment_Free)(nil),    // 12: virtax.cluster.Segment.Free
-	(*Segment_Held)(nil),    // 13: virtax.cluster.Segment.Held
-	(*Segment_Sealed)(nil),  // 14: virtax.cluster.Segment.Sealed
+	(*HeldCapture)(nil),     // 4: virtax.cluster.HeldCapture
+	(*LeftLayer)(nil),       // 5: virtax.cluster.LeftLayer
+	(*LiveLeft)(nil),        // 6: virtax.cluster.LiveLeft
+	(*Segment)(nil),         // 7: virtax.cluster.Segment
+	(*StoredLayer)(nil),     // 8: virtax.cluster.StoredLayer
+	(*MemoryRegion)(nil),    // 9: virtax.cluster.MemoryRegion
+	(*TakenDisk)(nil),       // 10: virtax.cluster.TakenDisk
+	(*Taken)(nil),           // 11: virtax.cluster.Taken
+	(*PointTaken)(nil),      // 12: virtax.cluster.PointTaken
+	(*MachineRegion)(nil),   // 13: virtax.cluster.MachineRegion
+	(*Segment_Free)(nil),    // 14: virtax.cluster.Segment.Free
+	(*Segment_Held)(nil),    // 15: virtax.cluster.Segment.Held
+	(*Segment_Sealed)(nil),  // 16: virtax.cluster.Segment.Sealed
 }
 var file_virtax_cluster_storage_proto_depIdxs = []int32{
 	0,  // 0: virtax.cluster.ChainLayer.is:type_name -> virtax.cluster.ChainLayer.Is
 	2,  // 1: virtax.cluster.Volume.chain:type_name -> virtax.cluster.ChainLayer
-	4,  // 2: virtax.cluster.Volume.left:type_name -> virtax.cluster.LiveLeft
-	12, // 3: virtax.cluster.Segment.free:type_name -> virtax.cluster.Segment.Free
-	13, // 4: virtax.cluster.Segment.held:type_name -> virtax.cluster.Segment.Held
-	14, // 5: virtax.cluster.Segment.sealed:type_name -> virtax.cluster.Segment.Sealed
-	1,  // 6: virtax.cluster.StoredLayer.layer:type_name -> virtax.cluster.StoredLayerName
-	7,  // 7: virtax.cluster.Taken.memory:type_name -> virtax.cluster.MemoryRegion
-	8,  // 8: virtax.cluster.Taken.disks:type_name -> virtax.cluster.TakenDisk
-	9,  // 9: virtax.cluster.PointTaken.taken:type_name -> virtax.cluster.Taken
-	1,  // 10: virtax.cluster.Segment.Held.layer:type_name -> virtax.cluster.StoredLayerName
-	1,  // 11: virtax.cluster.Segment.Sealed.layer:type_name -> virtax.cluster.StoredLayerName
-	12, // [12:12] is the sub-list for method output_type
-	12, // [12:12] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	6,  // 2: virtax.cluster.Volume.left:type_name -> virtax.cluster.LiveLeft
+	4,  // 3: virtax.cluster.Volume.captures:type_name -> virtax.cluster.HeldCapture
+	5,  // 4: virtax.cluster.HeldCapture.left:type_name -> virtax.cluster.LeftLayer
+	14, // 5: virtax.cluster.Segment.free:type_name -> virtax.cluster.Segment.Free
+	15, // 6: virtax.cluster.Segment.held:type_name -> virtax.cluster.Segment.Held
+	16, // 7: virtax.cluster.Segment.sealed:type_name -> virtax.cluster.Segment.Sealed
+	1,  // 8: virtax.cluster.StoredLayer.layer:type_name -> virtax.cluster.StoredLayerName
+	9,  // 9: virtax.cluster.Taken.memory:type_name -> virtax.cluster.MemoryRegion
+	10, // 10: virtax.cluster.Taken.disks:type_name -> virtax.cluster.TakenDisk
+	11, // 11: virtax.cluster.PointTaken.taken:type_name -> virtax.cluster.Taken
+	1,  // 12: virtax.cluster.Segment.Held.layer:type_name -> virtax.cluster.StoredLayerName
+	1,  // 13: virtax.cluster.Segment.Sealed.layer:type_name -> virtax.cluster.StoredLayerName
+	14, // [14:14] is the sub-list for method output_type
+	14, // [14:14] is the sub-list for method input_type
+	14, // [14:14] is the sub-list for extension type_name
+	14, // [14:14] is the sub-list for extension extendee
+	0,  // [0:14] is the sub-list for field type_name
 }
 
 func init() { file_virtax_cluster_storage_proto_init() }
@@ -1126,7 +1291,7 @@ func file_virtax_cluster_storage_proto_init() {
 		(*StoredLayerName_State)(nil),
 	}
 	file_virtax_cluster_storage_proto_msgTypes[2].OneofWrappers = []any{}
-	file_virtax_cluster_storage_proto_msgTypes[4].OneofWrappers = []any{
+	file_virtax_cluster_storage_proto_msgTypes[6].OneofWrappers = []any{
 		(*Segment_Free_)(nil),
 		(*Segment_Held_)(nil),
 		(*Segment_Sealed_)(nil),
@@ -1137,7 +1302,7 @@ func file_virtax_cluster_storage_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_virtax_cluster_storage_proto_rawDesc), len(file_virtax_cluster_storage_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   14,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

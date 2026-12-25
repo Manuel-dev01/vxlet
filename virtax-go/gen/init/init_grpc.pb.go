@@ -29,6 +29,7 @@ const (
 	Init_Call_FullMethodName   = "/virtax.init.Init/Call"
 	Init_Told_FullMethodName   = "/virtax.init.Init/Told"
 	Init_Stop_FullMethodName   = "/virtax.init.Init/Stop"
+	Init_Ended_FullMethodName  = "/virtax.init.Init/Ended"
 )
 
 // InitClient is the client API for Init service.
@@ -45,6 +46,7 @@ type InitClient interface {
 	Call(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[CallRequest, Chunk], error)
 	Told(ctx context.Context, in *ToldRequest, opts ...grpc.CallOption) (*ToldAnswer, error)
 	Stop(ctx context.Context, in *StopRequest, opts ...grpc.CallOption) (*StopAnswer, error)
+	Ended(ctx context.Context, in *EndedRequest, opts ...grpc.CallOption) (*EndedAnswer, error)
 }
 
 type initClient struct {
@@ -188,6 +190,16 @@ func (c *initClient) Stop(ctx context.Context, in *StopRequest, opts ...grpc.Cal
 	return out, nil
 }
 
+func (c *initClient) Ended(ctx context.Context, in *EndedRequest, opts ...grpc.CallOption) (*EndedAnswer, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EndedAnswer)
+	err := c.cc.Invoke(ctx, Init_Ended_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // InitServer is the server API for Init service.
 // All implementations must embed UnimplementedInitServer
 // for forward compatibility.
@@ -202,6 +214,7 @@ type InitServer interface {
 	Call(grpc.BidiStreamingServer[CallRequest, Chunk]) error
 	Told(context.Context, *ToldRequest) (*ToldAnswer, error)
 	Stop(context.Context, *StopRequest) (*StopAnswer, error)
+	Ended(context.Context, *EndedRequest) (*EndedAnswer, error)
 	mustEmbedUnimplementedInitServer()
 }
 
@@ -241,6 +254,9 @@ func (UnimplementedInitServer) Told(context.Context, *ToldRequest) (*ToldAnswer,
 }
 func (UnimplementedInitServer) Stop(context.Context, *StopRequest) (*StopAnswer, error) {
 	return nil, status.Error(codes.Unimplemented, "method Stop not implemented")
+}
+func (UnimplementedInitServer) Ended(context.Context, *EndedRequest) (*EndedAnswer, error) {
+	return nil, status.Error(codes.Unimplemented, "method Ended not implemented")
 }
 func (UnimplementedInitServer) mustEmbedUnimplementedInitServer() {}
 func (UnimplementedInitServer) testEmbeddedByValue()              {}
@@ -374,6 +390,24 @@ func _Init_Stop_Handler(srv interface{}, ctx context.Context, dec func(interface
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Init_Ended_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EndedRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InitServer).Ended(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Init_Ended_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InitServer).Ended(ctx, req.(*EndedRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Init_ServiceDesc is the grpc.ServiceDesc for Init service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -392,6 +426,10 @@ var Init_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Stop",
 			Handler:    _Init_Stop_Handler,
+		},
+		{
+			MethodName: "Ended",
+			Handler:    _Init_Ended_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

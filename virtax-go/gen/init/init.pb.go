@@ -2083,6 +2083,201 @@ func (x *ToldAnswer) GetAnswered() []string {
 	return nil
 }
 
+// How the machine's command last ended, once it has ended since `after`: at
+// once when an end is past it, else as soon as one comes, else with no end
+// after half a minute. The next ask, with `after` the number answered, is how
+// init knows the end was heard.
+type EndedRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	After         uint64                 `protobuf:"varint,1,opt,name=after,proto3" json:"after,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EndedRequest) Reset() {
+	*x = EndedRequest{}
+	mi := &file_virtax_init_init_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EndedRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EndedRequest) ProtoMessage() {}
+
+func (x *EndedRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_virtax_init_init_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EndedRequest.ProtoReflect.Descriptor instead.
+func (*EndedRequest) Descriptor() ([]byte, []int) {
+	return file_virtax_init_init_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *EndedRequest) GetAfter() uint64 {
+	if x != nil {
+		return x.After
+	}
+	return 0
+}
+
+type EndedAnswer struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	End           *End                   `protobuf:"bytes,1,opt,name=end,proto3,oneof" json:"end,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EndedAnswer) Reset() {
+	*x = EndedAnswer{}
+	mi := &file_virtax_init_init_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EndedAnswer) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EndedAnswer) ProtoMessage() {}
+
+func (x *EndedAnswer) ProtoReflect() protoreflect.Message {
+	mi := &file_virtax_init_init_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EndedAnswer.ProtoReflect.Descriptor instead.
+func (*EndedAnswer) Descriptor() ([]byte, []int) {
+	return file_virtax_init_init_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *EndedAnswer) GetEnd() *End {
+	if x != nil {
+		return x.End
+	}
+	return nil
+}
+
+type End struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Which end of the command this is, counted since the machine was started.
+	Number uint64 `protobuf:"varint,1,opt,name=number,proto3" json:"number,omitempty"`
+	// Types that are valid to be assigned to How:
+	//
+	//	*End_Code
+	//	*End_Signal
+	How isEnd_How `protobuf_oneof:"how"`
+	// Whether the machine goes off after this end, as it does unless its
+	// command is started again.
+	GoesOff       bool `protobuf:"varint,4,opt,name=goes_off,json=goesOff,proto3" json:"goes_off,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *End) Reset() {
+	*x = End{}
+	mi := &file_virtax_init_init_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *End) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*End) ProtoMessage() {}
+
+func (x *End) ProtoReflect() protoreflect.Message {
+	mi := &file_virtax_init_init_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use End.ProtoReflect.Descriptor instead.
+func (*End) Descriptor() ([]byte, []int) {
+	return file_virtax_init_init_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *End) GetNumber() uint64 {
+	if x != nil {
+		return x.Number
+	}
+	return 0
+}
+
+func (x *End) GetHow() isEnd_How {
+	if x != nil {
+		return x.How
+	}
+	return nil
+}
+
+func (x *End) GetCode() int32 {
+	if x != nil {
+		if x, ok := x.How.(*End_Code); ok {
+			return x.Code
+		}
+	}
+	return 0
+}
+
+func (x *End) GetSignal() string {
+	if x != nil {
+		if x, ok := x.How.(*End_Signal); ok {
+			return x.Signal
+		}
+	}
+	return ""
+}
+
+func (x *End) GetGoesOff() bool {
+	if x != nil {
+		return x.GoesOff
+	}
+	return false
+}
+
+type isEnd_How interface {
+	isEnd_How()
+}
+
+type End_Code struct {
+	// Its exit code; 127 for a command that could not be started at all.
+	Code int32 `protobuf:"varint,2,opt,name=code,proto3,oneof"`
+}
+
+type End_Signal struct {
+	// The signal that ended it, by its name without SIG, such as KILL.
+	Signal string `protobuf:"bytes,3,opt,name=signal,proto3,oneof"`
+}
+
+func (*End_Code) isEnd_How() {}
+
+func (*End_Signal) isEnd_How() {}
+
 type StopRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Grace         float64                `protobuf:"fixed64,1,opt,name=grace,proto3" json:"grace,omitempty"`
@@ -2092,7 +2287,7 @@ type StopRequest struct {
 
 func (x *StopRequest) Reset() {
 	*x = StopRequest{}
-	mi := &file_virtax_init_init_proto_msgTypes[29]
+	mi := &file_virtax_init_init_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2104,7 +2299,7 @@ func (x *StopRequest) String() string {
 func (*StopRequest) ProtoMessage() {}
 
 func (x *StopRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_virtax_init_init_proto_msgTypes[29]
+	mi := &file_virtax_init_init_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2117,7 +2312,7 @@ func (x *StopRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StopRequest.ProtoReflect.Descriptor instead.
 func (*StopRequest) Descriptor() ([]byte, []int) {
-	return file_virtax_init_init_proto_rawDescGZIP(), []int{29}
+	return file_virtax_init_init_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *StopRequest) GetGrace() float64 {
@@ -2136,7 +2331,7 @@ type StopAnswer struct {
 
 func (x *StopAnswer) Reset() {
 	*x = StopAnswer{}
-	mi := &file_virtax_init_init_proto_msgTypes[30]
+	mi := &file_virtax_init_init_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2148,7 +2343,7 @@ func (x *StopAnswer) String() string {
 func (*StopAnswer) ProtoMessage() {}
 
 func (x *StopAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_virtax_init_init_proto_msgTypes[30]
+	mi := &file_virtax_init_init_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2161,7 +2356,7 @@ func (x *StopAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StopAnswer.ProtoReflect.Descriptor instead.
 func (*StopAnswer) Descriptor() ([]byte, []int) {
-	return file_virtax_init_init_proto_rawDescGZIP(), []int{30}
+	return file_virtax_init_init_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *StopAnswer) GetStopped() bool {
@@ -2180,7 +2375,7 @@ type NoSuchService struct {
 
 func (x *NoSuchService) Reset() {
 	*x = NoSuchService{}
-	mi := &file_virtax_init_init_proto_msgTypes[31]
+	mi := &file_virtax_init_init_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2192,7 +2387,7 @@ func (x *NoSuchService) String() string {
 func (*NoSuchService) ProtoMessage() {}
 
 func (x *NoSuchService) ProtoReflect() protoreflect.Message {
-	mi := &file_virtax_init_init_proto_msgTypes[31]
+	mi := &file_virtax_init_init_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2205,7 +2400,7 @@ func (x *NoSuchService) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NoSuchService.ProtoReflect.Descriptor instead.
 func (*NoSuchService) Descriptor() ([]byte, []int) {
-	return file_virtax_init_init_proto_rawDescGZIP(), []int{31}
+	return file_virtax_init_init_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *NoSuchService) GetService() string {
@@ -2224,7 +2419,7 @@ type NoSuchUser struct {
 
 func (x *NoSuchUser) Reset() {
 	*x = NoSuchUser{}
-	mi := &file_virtax_init_init_proto_msgTypes[32]
+	mi := &file_virtax_init_init_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2236,7 +2431,7 @@ func (x *NoSuchUser) String() string {
 func (*NoSuchUser) ProtoMessage() {}
 
 func (x *NoSuchUser) ProtoReflect() protoreflect.Message {
-	mi := &file_virtax_init_init_proto_msgTypes[32]
+	mi := &file_virtax_init_init_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2249,7 +2444,7 @@ func (x *NoSuchUser) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NoSuchUser.ProtoReflect.Descriptor instead.
 func (*NoSuchUser) Descriptor() ([]byte, []int) {
-	return file_virtax_init_init_proto_rawDescGZIP(), []int{32}
+	return file_virtax_init_init_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *NoSuchUser) GetUser() string {
@@ -2267,7 +2462,7 @@ type InUse struct {
 
 func (x *InUse) Reset() {
 	*x = InUse{}
-	mi := &file_virtax_init_init_proto_msgTypes[33]
+	mi := &file_virtax_init_init_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2279,7 +2474,7 @@ func (x *InUse) String() string {
 func (*InUse) ProtoMessage() {}
 
 func (x *InUse) ProtoReflect() protoreflect.Message {
-	mi := &file_virtax_init_init_proto_msgTypes[33]
+	mi := &file_virtax_init_init_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2292,7 +2487,7 @@ func (x *InUse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InUse.ProtoReflect.Descriptor instead.
 func (*InUse) Descriptor() ([]byte, []int) {
-	return file_virtax_init_init_proto_rawDescGZIP(), []int{33}
+	return file_virtax_init_init_proto_rawDescGZIP(), []int{36}
 }
 
 type NotAllowed struct {
@@ -2304,7 +2499,7 @@ type NotAllowed struct {
 
 func (x *NotAllowed) Reset() {
 	*x = NotAllowed{}
-	mi := &file_virtax_init_init_proto_msgTypes[34]
+	mi := &file_virtax_init_init_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2316,7 +2511,7 @@ func (x *NotAllowed) String() string {
 func (*NotAllowed) ProtoMessage() {}
 
 func (x *NotAllowed) ProtoReflect() protoreflect.Message {
-	mi := &file_virtax_init_init_proto_msgTypes[34]
+	mi := &file_virtax_init_init_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2329,7 +2524,7 @@ func (x *NotAllowed) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NotAllowed.ProtoReflect.Descriptor instead.
 func (*NotAllowed) Descriptor() ([]byte, []int) {
-	return file_virtax_init_init_proto_rawDescGZIP(), []int{34}
+	return file_virtax_init_init_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *NotAllowed) GetUser() string {
@@ -2347,7 +2542,7 @@ type NoUserSaid struct {
 
 func (x *NoUserSaid) Reset() {
 	*x = NoUserSaid{}
-	mi := &file_virtax_init_init_proto_msgTypes[35]
+	mi := &file_virtax_init_init_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2359,7 +2554,7 @@ func (x *NoUserSaid) String() string {
 func (*NoUserSaid) ProtoMessage() {}
 
 func (x *NoUserSaid) ProtoReflect() protoreflect.Message {
-	mi := &file_virtax_init_init_proto_msgTypes[35]
+	mi := &file_virtax_init_init_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2372,7 +2567,7 @@ func (x *NoUserSaid) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NoUserSaid.ProtoReflect.Descriptor instead.
 func (*NoUserSaid) Descriptor() ([]byte, []int) {
-	return file_virtax_init_init_proto_rawDescGZIP(), []int{35}
+	return file_virtax_init_init_proto_rawDescGZIP(), []int{38}
 }
 
 type NoSuchConnection struct {
@@ -2384,7 +2579,7 @@ type NoSuchConnection struct {
 
 func (x *NoSuchConnection) Reset() {
 	*x = NoSuchConnection{}
-	mi := &file_virtax_init_init_proto_msgTypes[36]
+	mi := &file_virtax_init_init_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2396,7 +2591,7 @@ func (x *NoSuchConnection) String() string {
 func (*NoSuchConnection) ProtoMessage() {}
 
 func (x *NoSuchConnection) ProtoReflect() protoreflect.Message {
-	mi := &file_virtax_init_init_proto_msgTypes[36]
+	mi := &file_virtax_init_init_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2409,7 +2604,7 @@ func (x *NoSuchConnection) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NoSuchConnection.ProtoReflect.Descriptor instead.
 func (*NoSuchConnection) Descriptor() ([]byte, []int) {
-	return file_virtax_init_init_proto_rawDescGZIP(), []int{36}
+	return file_virtax_init_init_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *NoSuchConnection) GetConnection() string {
@@ -2427,7 +2622,7 @@ type NothingListens struct {
 
 func (x *NothingListens) Reset() {
 	*x = NothingListens{}
-	mi := &file_virtax_init_init_proto_msgTypes[37]
+	mi := &file_virtax_init_init_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2439,7 +2634,7 @@ func (x *NothingListens) String() string {
 func (*NothingListens) ProtoMessage() {}
 
 func (x *NothingListens) ProtoReflect() protoreflect.Message {
-	mi := &file_virtax_init_init_proto_msgTypes[37]
+	mi := &file_virtax_init_init_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2452,7 +2647,7 @@ func (x *NothingListens) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NothingListens.ProtoReflect.Descriptor instead.
 func (*NothingListens) Descriptor() ([]byte, []int) {
-	return file_virtax_init_init_proto_rawDescGZIP(), []int{37}
+	return file_virtax_init_init_proto_rawDescGZIP(), []int{40}
 }
 
 type DiskBusy struct {
@@ -2465,7 +2660,7 @@ type DiskBusy struct {
 
 func (x *DiskBusy) Reset() {
 	*x = DiskBusy{}
-	mi := &file_virtax_init_init_proto_msgTypes[38]
+	mi := &file_virtax_init_init_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2477,7 +2672,7 @@ func (x *DiskBusy) String() string {
 func (*DiskBusy) ProtoMessage() {}
 
 func (x *DiskBusy) ProtoReflect() protoreflect.Message {
-	mi := &file_virtax_init_init_proto_msgTypes[38]
+	mi := &file_virtax_init_init_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2490,7 +2685,7 @@ func (x *DiskBusy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiskBusy.ProtoReflect.Descriptor instead.
 func (*DiskBusy) Descriptor() ([]byte, []int) {
-	return file_virtax_init_init_proto_rawDescGZIP(), []int{38}
+	return file_virtax_init_init_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *DiskBusy) GetBlock() string {
@@ -2663,7 +2858,18 @@ const file_virtax_init_init_proto_rawDesc = "" +
 	"\x06moment\x18\x01 \x01(\x0e2\x11.virtax.init.HookR\x06moment\"(\n" +
 	"\n" +
 	"ToldAnswer\x12\x1a\n" +
-	"\banswered\x18\x01 \x03(\tR\banswered\"#\n" +
+	"\banswered\x18\x01 \x03(\tR\banswered\"$\n" +
+	"\fEndedRequest\x12\x14\n" +
+	"\x05after\x18\x01 \x01(\x04R\x05after\">\n" +
+	"\vEndedAnswer\x12'\n" +
+	"\x03end\x18\x01 \x01(\v2\x10.virtax.init.EndH\x00R\x03end\x88\x01\x01B\x06\n" +
+	"\x04_end\"o\n" +
+	"\x03End\x12\x16\n" +
+	"\x06number\x18\x01 \x01(\x04R\x06number\x12\x14\n" +
+	"\x04code\x18\x02 \x01(\x05H\x00R\x04code\x12\x18\n" +
+	"\x06signal\x18\x03 \x01(\tH\x00R\x06signal\x12\x19\n" +
+	"\bgoes_off\x18\x04 \x01(\bR\agoesOffB\x05\n" +
+	"\x03how\"#\n" +
 	"\vStopRequest\x12\x14\n" +
 	"\x05grace\x18\x01 \x01(\x01R\x05grace\"&\n" +
 	"\n" +
@@ -2706,7 +2912,7 @@ const file_virtax_init_init_proto_rawDesc = "" +
 	"\x04Hook\x12\x17\n" +
 	"\x13HOOK_BEFORE_CAPTURE\x10\x00\x12\x1f\n" +
 	"\x1bHOOK_AFTER_START_FROM_POINT\x10\x01\x12\x13\n" +
-	"\x0fHOOK_AFTER_WAKE\x10\x022\xe2\x04\n" +
+	"\x0fHOOK_AFTER_WAKE\x10\x022\xa0\x05\n" +
 	"\x04Init\x12<\n" +
 	"\x05Begin\x12\x19.virtax.init.BeginRequest\x1a\x18.virtax.init.BeginAnswer\x12:\n" +
 	"\x04Exec\x12\x18.virtax.init.ExecRequest\x1a\x14.virtax.init.Written(\x010\x01\x12:\n" +
@@ -2717,7 +2923,8 @@ const file_virtax_init_init_proto_rawDesc = "" +
 	"\x04Logs\x12\x18.virtax.init.LogsRequest\x1a\x11.virtax.init.Line0\x01\x128\n" +
 	"\x04Call\x12\x18.virtax.init.CallRequest\x1a\x12.virtax.init.Chunk(\x010\x01\x129\n" +
 	"\x04Told\x12\x18.virtax.init.ToldRequest\x1a\x17.virtax.init.ToldAnswer\x129\n" +
-	"\x04Stop\x12\x18.virtax.init.StopRequest\x1a\x17.virtax.init.StopAnswerB\xa2\x01\n" +
+	"\x04Stop\x12\x18.virtax.init.StopRequest\x1a\x17.virtax.init.StopAnswer\x12<\n" +
+	"\x05Ended\x12\x19.virtax.init.EndedRequest\x1a\x18.virtax.init.EndedAnswerB\xa2\x01\n" +
 	"\x0fcom.virtax.initB\tInitProtoP\x01Z7github.com/Manuel-dev01/vxlet/virtax-go/gen/init;initpb\xa2\x02\x03VIX\xaa\x02\vVirtax.Init\xca\x02\vVirtax\\Init\xe2\x02\x17Virtax\\Init\\GPBMetadata\xea\x02\fVirtax::Initb\x06proto3"
 
 var (
@@ -2733,7 +2940,7 @@ func file_virtax_init_init_proto_rawDescGZIP() []byte {
 }
 
 var file_virtax_init_init_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_virtax_init_init_proto_msgTypes = make([]protoimpl.MessageInfo, 41)
+var file_virtax_init_init_proto_msgTypes = make([]protoimpl.MessageInfo, 44)
 var file_virtax_init_init_proto_goTypes = []any{
 	(WhenItEnds)(0),               // 0: virtax.init.WhenItEnds
 	(Signal)(0),                   // 1: virtax.init.Signal
@@ -2768,24 +2975,27 @@ var file_virtax_init_init_proto_goTypes = []any{
 	(*CallRequest)(nil),           // 30: virtax.init.CallRequest
 	(*ToldRequest)(nil),           // 31: virtax.init.ToldRequest
 	(*ToldAnswer)(nil),            // 32: virtax.init.ToldAnswer
-	(*StopRequest)(nil),           // 33: virtax.init.StopRequest
-	(*StopAnswer)(nil),            // 34: virtax.init.StopAnswer
-	(*NoSuchService)(nil),         // 35: virtax.init.NoSuchService
-	(*NoSuchUser)(nil),            // 36: virtax.init.NoSuchUser
-	(*InUse)(nil),                 // 37: virtax.init.InUse
-	(*NotAllowed)(nil),            // 38: virtax.init.NotAllowed
-	(*NoUserSaid)(nil),            // 39: virtax.init.NoUserSaid
-	(*NoSuchConnection)(nil),      // 40: virtax.init.NoSuchConnection
-	(*NothingListens)(nil),        // 41: virtax.init.NothingListens
-	(*DiskBusy)(nil),              // 42: virtax.init.DiskBusy
-	nil,                           // 43: virtax.init.BeginRequest.EnvEntry
-	nil,                           // 44: virtax.init.ExecRequest.EnvEntry
-	(*timestamppb.Timestamp)(nil), // 45: google.protobuf.Timestamp
+	(*EndedRequest)(nil),          // 33: virtax.init.EndedRequest
+	(*EndedAnswer)(nil),           // 34: virtax.init.EndedAnswer
+	(*End)(nil),                   // 35: virtax.init.End
+	(*StopRequest)(nil),           // 36: virtax.init.StopRequest
+	(*StopAnswer)(nil),            // 37: virtax.init.StopAnswer
+	(*NoSuchService)(nil),         // 38: virtax.init.NoSuchService
+	(*NoSuchUser)(nil),            // 39: virtax.init.NoSuchUser
+	(*InUse)(nil),                 // 40: virtax.init.InUse
+	(*NotAllowed)(nil),            // 41: virtax.init.NotAllowed
+	(*NoUserSaid)(nil),            // 42: virtax.init.NoUserSaid
+	(*NoSuchConnection)(nil),      // 43: virtax.init.NoSuchConnection
+	(*NothingListens)(nil),        // 44: virtax.init.NothingListens
+	(*DiskBusy)(nil),              // 45: virtax.init.DiskBusy
+	nil,                           // 46: virtax.init.BeginRequest.EnvEntry
+	nil,                           // 47: virtax.init.ExecRequest.EnvEntry
+	(*timestamppb.Timestamp)(nil), // 48: google.protobuf.Timestamp
 }
 var file_virtax_init_init_proto_depIdxs = []int32{
 	0,  // 0: virtax.init.Run.when_it_ends:type_name -> virtax.init.WhenItEnds
 	5,  // 1: virtax.init.BeginRequest.run:type_name -> virtax.init.Run
-	43, // 2: virtax.init.BeginRequest.env:type_name -> virtax.init.BeginRequest.EnvEntry
+	46, // 2: virtax.init.BeginRequest.env:type_name -> virtax.init.BeginRequest.EnvEntry
 	6,  // 3: virtax.init.BeginRequest.files:type_name -> virtax.init.File
 	7,  // 4: virtax.init.BeginRequest.mounts:type_name -> virtax.init.Mount
 	8,  // 5: virtax.init.BeginRequest.services:type_name -> virtax.init.UsesService
@@ -2793,7 +3003,7 @@ var file_virtax_init_init_proto_depIdxs = []int32{
 	4,  // 7: virtax.init.Typed.chunk:type_name -> virtax.init.Chunk
 	13, // 8: virtax.init.Typed.resize:type_name -> virtax.init.Resize
 	1,  // 9: virtax.init.Typed.signal:type_name -> virtax.init.Signal
-	44, // 10: virtax.init.ExecRequest.env:type_name -> virtax.init.ExecRequest.EnvEntry
+	47, // 10: virtax.init.ExecRequest.env:type_name -> virtax.init.ExecRequest.EnvEntry
 	12, // 11: virtax.init.ExecRequest.terminal:type_name -> virtax.init.Terminal
 	14, // 12: virtax.init.ExecRequest.typed:type_name -> virtax.init.Typed
 	14, // 13: virtax.init.JoinRequest.typed:type_name -> virtax.init.Typed
@@ -2804,35 +3014,38 @@ var file_virtax_init_init_proto_depIdxs = []int32{
 	4,  // 18: virtax.init.TunnelRequest.sent:type_name -> virtax.init.Chunk
 	23, // 19: virtax.init.ListenRequest.at:type_name -> virtax.init.Place
 	4,  // 20: virtax.init.AcceptRequest.sent:type_name -> virtax.init.Chunk
-	45, // 21: virtax.init.Line.at:type_name -> google.protobuf.Timestamp
+	48, // 21: virtax.init.Line.at:type_name -> google.protobuf.Timestamp
 	2,  // 22: virtax.init.Line.stream:type_name -> virtax.init.Stream
 	4,  // 23: virtax.init.CallRequest.said:type_name -> virtax.init.Chunk
 	3,  // 24: virtax.init.ToldRequest.moment:type_name -> virtax.init.Hook
-	10, // 25: virtax.init.Init.Begin:input_type -> virtax.init.BeginRequest
-	15, // 26: virtax.init.Init.Exec:input_type -> virtax.init.ExecRequest
-	16, // 27: virtax.init.Init.Join:input_type -> virtax.init.JoinRequest
-	24, // 28: virtax.init.Init.Tunnel:input_type -> virtax.init.TunnelRequest
-	25, // 29: virtax.init.Init.Listen:input_type -> virtax.init.ListenRequest
-	27, // 30: virtax.init.Init.Accept:input_type -> virtax.init.AcceptRequest
-	28, // 31: virtax.init.Init.Logs:input_type -> virtax.init.LogsRequest
-	30, // 32: virtax.init.Init.Call:input_type -> virtax.init.CallRequest
-	31, // 33: virtax.init.Init.Told:input_type -> virtax.init.ToldRequest
-	33, // 34: virtax.init.Init.Stop:input_type -> virtax.init.StopRequest
-	11, // 35: virtax.init.Init.Begin:output_type -> virtax.init.BeginAnswer
-	21, // 36: virtax.init.Init.Exec:output_type -> virtax.init.Written
-	21, // 37: virtax.init.Init.Join:output_type -> virtax.init.Written
-	4,  // 38: virtax.init.Init.Tunnel:output_type -> virtax.init.Chunk
-	26, // 39: virtax.init.Init.Listen:output_type -> virtax.init.ListenAnswer
-	4,  // 40: virtax.init.Init.Accept:output_type -> virtax.init.Chunk
-	29, // 41: virtax.init.Init.Logs:output_type -> virtax.init.Line
-	4,  // 42: virtax.init.Init.Call:output_type -> virtax.init.Chunk
-	32, // 43: virtax.init.Init.Told:output_type -> virtax.init.ToldAnswer
-	34, // 44: virtax.init.Init.Stop:output_type -> virtax.init.StopAnswer
-	35, // [35:45] is the sub-list for method output_type
-	25, // [25:35] is the sub-list for method input_type
-	25, // [25:25] is the sub-list for extension type_name
-	25, // [25:25] is the sub-list for extension extendee
-	0,  // [0:25] is the sub-list for field type_name
+	35, // 25: virtax.init.EndedAnswer.end:type_name -> virtax.init.End
+	10, // 26: virtax.init.Init.Begin:input_type -> virtax.init.BeginRequest
+	15, // 27: virtax.init.Init.Exec:input_type -> virtax.init.ExecRequest
+	16, // 28: virtax.init.Init.Join:input_type -> virtax.init.JoinRequest
+	24, // 29: virtax.init.Init.Tunnel:input_type -> virtax.init.TunnelRequest
+	25, // 30: virtax.init.Init.Listen:input_type -> virtax.init.ListenRequest
+	27, // 31: virtax.init.Init.Accept:input_type -> virtax.init.AcceptRequest
+	28, // 32: virtax.init.Init.Logs:input_type -> virtax.init.LogsRequest
+	30, // 33: virtax.init.Init.Call:input_type -> virtax.init.CallRequest
+	31, // 34: virtax.init.Init.Told:input_type -> virtax.init.ToldRequest
+	36, // 35: virtax.init.Init.Stop:input_type -> virtax.init.StopRequest
+	33, // 36: virtax.init.Init.Ended:input_type -> virtax.init.EndedRequest
+	11, // 37: virtax.init.Init.Begin:output_type -> virtax.init.BeginAnswer
+	21, // 38: virtax.init.Init.Exec:output_type -> virtax.init.Written
+	21, // 39: virtax.init.Init.Join:output_type -> virtax.init.Written
+	4,  // 40: virtax.init.Init.Tunnel:output_type -> virtax.init.Chunk
+	26, // 41: virtax.init.Init.Listen:output_type -> virtax.init.ListenAnswer
+	4,  // 42: virtax.init.Init.Accept:output_type -> virtax.init.Chunk
+	29, // 43: virtax.init.Init.Logs:output_type -> virtax.init.Line
+	4,  // 44: virtax.init.Init.Call:output_type -> virtax.init.Chunk
+	32, // 45: virtax.init.Init.Told:output_type -> virtax.init.ToldAnswer
+	37, // 46: virtax.init.Init.Stop:output_type -> virtax.init.StopAnswer
+	34, // 47: virtax.init.Init.Ended:output_type -> virtax.init.EndedAnswer
+	37, // [37:48] is the sub-list for method output_type
+	26, // [26:37] is the sub-list for method input_type
+	26, // [26:26] is the sub-list for extension type_name
+	26, // [26:26] is the sub-list for extension extendee
+	0,  // [0:26] is the sub-list for field type_name
 }
 
 func init() { file_virtax_init_init_proto_init() }
@@ -2870,13 +3083,18 @@ func file_virtax_init_init_proto_init() {
 	file_virtax_init_init_proto_msgTypes[21].OneofWrappers = []any{}
 	file_virtax_init_init_proto_msgTypes[22].OneofWrappers = []any{}
 	file_virtax_init_init_proto_msgTypes[24].OneofWrappers = []any{}
+	file_virtax_init_init_proto_msgTypes[30].OneofWrappers = []any{}
+	file_virtax_init_init_proto_msgTypes[31].OneofWrappers = []any{
+		(*End_Code)(nil),
+		(*End_Signal)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_virtax_init_init_proto_rawDesc), len(file_virtax_init_init_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   41,
+			NumMessages:   44,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

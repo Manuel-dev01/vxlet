@@ -4438,10 +4438,14 @@ func (*Making_Url) isMaking_From() {}
 func (*Making_Empty) isMaking_From() {}
 
 type ReadyDisk struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Disk          string                 `protobuf:"bytes,1,opt,name=disk,proto3" json:"disk,omitempty"`
-	Size          uint64                 `protobuf:"varint,2,opt,name=size,proto3" json:"size,omitempty"`
-	Says          *machine.ImageSays     `protobuf:"bytes,3,opt,name=says,proto3" json:"says,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Disk  string                 `protobuf:"bytes,1,opt,name=disk,proto3" json:"disk,omitempty"`
+	Size  uint64                 `protobuf:"varint,2,opt,name=size,proto3" json:"size,omitempty"`
+	Says  *machine.ImageSays     `protobuf:"bytes,3,opt,name=says,proto3" json:"says,omitempty"`
+	// From rules 10, of a disk made from an image: the layer the worker made.
+	// The record takes the disk as ready only when it is the layer the image
+	// has; otherwise the disk fails, saying both layers.
+	Layer         string `protobuf:"bytes,4,opt,name=layer,proto3" json:"layer,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4495,6 +4499,13 @@ func (x *ReadyDisk) GetSays() *machine.ImageSays {
 		return x.Says
 	}
 	return nil
+}
+
+func (x *ReadyDisk) GetLayer() string {
+	if x != nil {
+		return x.Layer
+	}
+	return ""
 }
 
 type TakenHere struct {
@@ -4757,6 +4768,7 @@ type Reported struct {
 	//	*Reported_GivenBack_
 	//	*Reported_Dropped_
 	//	*Reported_Local_
+	//	*Reported_HoldsNothing
 	Reported    isReported_Reported `protobuf_oneof:"reported"`
 	By          string              `protobuf:"bytes,100,opt,name=by,proto3" json:"by,omitempty"`
 	Incarnation uint64              `protobuf:"varint,101,opt,name=incarnation,proto3" json:"incarnation,omitempty"`
@@ -5023,6 +5035,15 @@ func (x *Reported) GetLocal() *Reported_Local {
 	return nil
 }
 
+func (x *Reported) GetHoldsNothing() string {
+	if x != nil {
+		if x, ok := x.Reported.(*Reported_HoldsNothing); ok {
+			return x.HoldsNothing
+		}
+	}
+	return ""
+}
+
 func (x *Reported) GetBy() string {
 	if x != nil {
 		return x.By
@@ -5151,6 +5172,13 @@ type Reported_Local_ struct {
 	Local *Reported_Local `protobuf:"bytes,24,opt,name=local,proto3,oneof"`
 }
 
+type Reported_HoldsNothing struct {
+	// From rules 10: a whole frozen layer of a disk, by its name, that the
+	// reporter's storage server found holds nothing. The record takes it out
+	// of every chain that names it.
+	HoldsNothing string `protobuf:"bytes,25,opt,name=holds_nothing,json=holdsNothing,proto3,oneof"`
+}
+
 func (*Reported_Transition) isReported_Reported() {}
 
 func (*Reported_Granted_) isReported_Reported() {}
@@ -5198,6 +5226,8 @@ func (*Reported_GivenBack_) isReported_Reported() {}
 func (*Reported_Dropped_) isReported_Reported() {}
 
 func (*Reported_Local_) isReported_Reported() {}
+
+func (*Reported_HoldsNothing) isReported_Reported() {}
 
 type Places struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -7074,11 +7104,12 @@ const file_virtax_cluster_cluster_proto_rawDesc = "" +
 	"\x06digest\x18\x06 \x01(\tR\x06digest\x12E\n" +
 	"\farchitecture\x18\a \x01(\x0e2\x1c.virtax.machine.ArchitectureH\x01R\farchitecture\x88\x01\x01B\x06\n" +
 	"\x04fromB\x0f\n" +
-	"\r_architecture\"b\n" +
+	"\r_architecture\"x\n" +
 	"\tReadyDisk\x12\x12\n" +
 	"\x04disk\x18\x01 \x01(\tR\x04disk\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x04R\x04size\x12-\n" +
-	"\x04says\x18\x03 \x01(\v2\x19.virtax.machine.ImageSaysR\x04says\"b\n" +
+	"\x04says\x18\x03 \x01(\v2\x19.virtax.machine.ImageSaysR\x04says\x12\x14\n" +
+	"\x05layer\x18\x04 \x01(\tR\x05layer\"b\n" +
 	"\tTakenHere\x12\x14\n" +
 	"\x05point\x18\x01 \x01(\tR\x05point\x12%\n" +
 	"\x02of\x18\x02 \x01(\v2\x15.virtax.cluster.TakenR\x02of\x12\x18\n" +
@@ -7093,7 +7124,7 @@ const file_virtax_cluster_cluster_proto_rawDesc = "" +
 	"\amachine\x18\x01 \x01(\tR\amachine\x12\x14\n" +
 	"\x04code\x18\x02 \x01(\x05H\x00R\x04code\x12\x18\n" +
 	"\x06signal\x18\x03 \x01(\tH\x00R\x06signalB\x05\n" +
-	"\x03how\"\xb0\x17\n" +
+	"\x03how\"\xd7\x17\n" +
 	"\bReported\x12<\n" +
 	"\n" +
 	"transition\x18\x01 \x01(\v2\x1a.virtax.cluster.TransitionH\x00R\n" +
@@ -7126,7 +7157,8 @@ const file_virtax_cluster_cluster_proto_rawDesc = "" +
 	"\n" +
 	"given_back\x18\x16 \x01(\v2\".virtax.cluster.Reported.GivenBackH\x00R\tgivenBack\x12<\n" +
 	"\adropped\x18\x17 \x01(\v2 .virtax.cluster.Reported.DroppedH\x00R\adropped\x126\n" +
-	"\x05local\x18\x18 \x01(\v2\x1e.virtax.cluster.Reported.LocalH\x00R\x05local\x12\x0e\n" +
+	"\x05local\x18\x18 \x01(\v2\x1e.virtax.cluster.Reported.LocalH\x00R\x05local\x12%\n" +
+	"\rholds_nothing\x18\x19 \x01(\tH\x00R\fholdsNothing\x12\x0e\n" +
 	"\x02by\x18d \x01(\tR\x02by\x12 \n" +
 	"\vincarnation\x18e \x01(\x04R\vincarnation\x12\x1a\n" +
 	"\bsequence\x18f \x01(\x04R\bsequence\x12/\n" +
@@ -7926,6 +7958,7 @@ func file_virtax_cluster_cluster_proto_init() {
 		(*Reported_GivenBack_)(nil),
 		(*Reported_Dropped_)(nil),
 		(*Reported_Local_)(nil),
+		(*Reported_HoldsNothing)(nil),
 	}
 	file_virtax_cluster_cluster_proto_msgTypes[34].OneofWrappers = []any{}
 	file_virtax_cluster_cluster_proto_msgTypes[60].OneofWrappers = []any{}
