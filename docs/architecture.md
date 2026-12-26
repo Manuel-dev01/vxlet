@@ -195,9 +195,11 @@ What was measured on two workers is in [bench/README.md](../bench/README.md#load
 
 ## When a worker dies
 
-virtax calls a worker dead that has said nothing for 30 seconds (`dead_after`). Kubernetes does not see it, as all workers are one node, so vxlet does what Kubernetes does for a node ([dead.go](../internal/provider/dead.go)). This is tested against a fake virtax; [deadworker.sh](../test/e2e/deadworker.sh) is the test for two servers.
+virtax calls a worker dead that has said nothing for 30 seconds (`dead_after`). Kubernetes does not see it, as all workers are one node, so vxlet does what Kubernetes does for a node ([dead.go](../internal/provider/dead.go)). What vxlet does here is tested against a fake virtax only; [deadworker.sh](../test/e2e/deadworker.sh) is the test for two servers.
 
 **What virtax says, and what it does not.** The machines of a dead worker [stay assigned to it](https://docs.virtax.dev/setup/worker-failure), in the phase that it last told, and cannot be started on another worker. A disk is a block of one machine at a time, and stays so as long as that machine exists. virtax's documentation names nothing that stops the machines of a worker that is only cut off. They may run on, and vxlet never takes them for stopped.
+
+With virtax 0.1.22 on two servers, one of them frozen for 83 seconds, a machine on the dead worker could be stopped and removed at once by hand. Its disk could not be removed: "a worker has not let the disk go yet". The documentation has this refusal from 0.1.22, and we do not know what older versions do. So vxlet does not rely on it. As long as the worker is dead it sends its machines no stop and no removal, and with the machine there virtax gives its disks to no other.
 
 | | What happens |
 |---|---|

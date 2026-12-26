@@ -423,6 +423,39 @@ func TestDeletedOnDeadWorker(t *testing.T) {
 	}
 }
 
+// What a pod's worker is told before it stops or removes a machine.
+func TestMayRun(t *testing.T) {
+	r := newRig(t, fakecontrol.Workers("worker-1", "worker-2"))
+	r.cluster.LoseWorker("worker-2")
+	r.until("the death is known", func() bool { _, dead := r.deadSince("worker-2"); return dead })
+	data := &modelpb.Shape{Devices: []*modelpb.Device{{Kind: &modelpb.Device_Block{Block: &modelpb.BlockDevice{Name: "vol-data"}}}}}
+	running, stopped := modelpb.Phase_PHASE_RUNNING, modelpb.Phase_PHASE_STOPPED
+	for _, c := range []struct {
+		name    string
+		machine *clusterpb.Placed
+		was     string // where it was seen last
+		want    bool
+	}{
+		{"on a worker that lives", &clusterpb.Placed{On: proto.String("worker-1"), Phase: running, Shape: data}, "", false},
+		{"on the dead one", &clusterpb.Placed{On: proto.String("worker-2"), Phase: running}, "", true},
+		{"stopped there", &clusterpb.Placed{On: proto.String("worker-2"), Phase: stopped}, "", true},
+		{"stopped, and was there", &clusterpb.Placed{Phase: stopped}, "worker-2", true},
+		{"stopped, and was elsewhere", &clusterpb.Placed{Phase: stopped, Shape: data}, "worker-1", false},
+		{"stopped with a volume, nobody knows where", &clusterpb.Placed{Phase: stopped, Shape: data}, "", true},
+		{"stopped without a volume, nobody knows where", &clusterpb.Placed{Phase: stopped}, "", false},
+	} {
+		w := newWorker(r.Provider, podOf("web"))
+		w.on = c.was
+		if got, err := w.mayRun(t.Context(), c.machine); got != c.want || err != nil {
+			t.Errorf("%s: %v, %v, want %v", c.name, got, err, c.want)
+		}
+	}
+	r.cluster.Override("Cluster.Nodes", func(context.Context, proto.Message) (proto.Message, error) { return nil, fakecontrol.NoLeader() })
+	if _, err := newWorker(r.Provider, podOf("web")).mayRun(t.Context(), &clusterpb.Placed{Phase: stopped, Shape: data}); err == nil {
+		t.Error("nobody knows whether the worker is dead, and that is no error")
+	}
+}
+
 func TestPatience(t *testing.T) {
 	set := ownedBy("ReplicaSet")
 	with := func(one corev1.Toleration) func(*corev1.Pod) {
