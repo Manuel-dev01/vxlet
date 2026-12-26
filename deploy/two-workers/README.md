@@ -36,6 +36,14 @@ There is no ingress node, as virtax's installer refuses one on a worker's server
      --host nqn.2026-12.dev.vxlet:worker-0 --host nqn.2026-12.dev.vxlet:worker-1
    ```
 
+   **Where the kernel has no `nvmet-tcp`** (some providers' own kernels), share a directory as a bucket instead, with the small S3-compatible server in [bucket/](bucket). `bucket.sh` needs Go on worker-0. For step 3 take [cluster-bucket.toml.example](cluster-bucket.toml.example) then, and put at its end what `bucket.sh pool` prints.
+
+   ```sh
+   deploy/two-workers/bucket.sh up --at 172.30.0.11                 # on worker-0
+   deploy/two-workers/bucket.sh ca > ca.pem                         # on worker-0; copy the file to worker-1
+   deploy/two-workers/bucket.sh trust ca.pem --at 172.30.0.11       # on worker-1
+   ```
+
 3. On worker-0, copy [cluster.toml.example](cluster.toml.example) to `cluster.toml` in a directory outside the repository, replace the words in capitals (`CONTROL_AT` is 172.30.0.11, `WORKER_0_AT` 172.30.0.1, `WORKER_1_AT` 172.30.0.2), and install virtax. `.virtax-state/` beside the file then holds the cluster's keys: keep it private.
 
    ```sh

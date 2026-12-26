@@ -6,6 +6,7 @@ vxlet serves a CSI driver, `vxlet.dev`, on the socket `/run/vxlet/csi.sock`. The
 
 ```bash
 kubectl apply -k "https://github.com/kubernetes-csi/external-snapshotter/client/config/crd?ref=v8.7.1"
+kubectl wait --for=condition=Established --timeout=60s crd/volumesnapshotclasses.snapshot.storage.k8s.io crd/volumesnapshots.snapshot.storage.k8s.io crd/volumesnapshotcontents.snapshot.storage.k8s.io
 kubectl apply -f deploy/csi/
 ```
 

@@ -87,8 +87,6 @@ A disk copy, a cold boot, a capture, and a start from the point, for a small mac
 | 1 to 16, by fork | 5 | 2.87 s | 3.50 s | 32 MiB | 54 MiB |
 | 1 to 50, by fork | 5 | 11.87 s | 12.95 s | 36 MiB | 55 MiB |
 
-**From 1 to 50 again, by hand:** six more took 12.1 to 13.9 s, and the first from a new point was no slower than the next ones. One more took 26.9 s, while a second rented machine of ours was starting sixteen cold replicas. The two probably shared a host, so on rented virtual machines the neighbours count.
-
 Fifty cold replicas need about 70 GB and were not tried. All 370 forks had the first replica's random number in memory, no cold replica had it, and each had a name and an address of its own.
 
 | First request | Replicas | Median | Slowest | Later requests, median |
