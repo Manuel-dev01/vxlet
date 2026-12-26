@@ -100,7 +100,7 @@ These need a cluster where vxlet runs, with `kubectl`, `jq` and `curl`, and `vx`
 | [move.sh](../test/e2e/move.sh) | A pod moves to another worker under load and keeps its IP, its boot and its restart count, and no request fails. Skipped with one worker. |
 | [controls.sh](../test/e2e/controls.sh) | The checks notice what they are there for: see [below](#tests-that-have-to-fail). |
 
-**Where it stands.** On 25 December 2026 all scripts but `move.sh` passed on one small server, in one round with vxlet v0.1.3 (commit `c891782`) and virtax 0.1.21. The case `private_image` was skipped, since it needs a registry with a password. `move.sh` needs two workers. It passed on the same day on [two small servers](../deploy/two-workers/README.md), with commit `26a9290` and virtax 0.1.18.
+**Where it stands.** On 25 December 2026 all scripts but `move.sh` passed on one small server, in one round with vxlet v0.1.3 (commit `c891782`) and virtax 0.1.21. The case `private_image` was skipped, since it needs a registry with a password. `move.sh` needs two workers. It passed on 26 December on [two servers with 16 processors](../deploy/two-workers/README.md), with commit `06a0b19` and virtax 0.1.21, and the day before on two small ones with virtax 0.1.18.
 
 ## virtual-kubelet's suite for providers
 

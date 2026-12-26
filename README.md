@@ -20,7 +20,7 @@ vxlet is a [virtual-kubelet](https://github.com/virtual-kubelet/virtual-kubelet)
 On top of that, vxlet uses virtax's copy-on-write memory and points for what a normal node does not do:
 
 - **Scale-out by fork.** With `vxlet.dev/scale: "fork"` on a Deployment, new replicas start from a point of the ReplicaSet's first Ready replica. They are warm at once and share its memory until they write to it. On a server with 16 processors nine more replicas of a model server were ready in 2.33 s instead of 68.74 s, and each took 33 MiB instead of 1,433. Its first request is slow: [the figures](#figures).
-- **Live pod migration.** `kubectl vxlet move pod/x --to <worker>` moves a running pod to another worker. It keeps its memory, its IP and its open connections. In 100 moves under 200 requests a second, none of 197,874 requests failed, and the pod stood still for 64 ms (median; 334 ms at most). [How it was measured](bench/README.md#load).
+- **Live pod migration.** `kubectl vxlet move pod/x --to <worker>` moves a running pod to another worker. It keeps its memory, its IP and its open connections. In 100 moves under 200 requests a second, none of 143,522 requests failed, and the pod stood still for 40 ms (median; 57 ms at most). [How it was measured](bench/README.md#load).
 - **Pod fork.** `kubectl vxlet fork pod/x` makes a copy of a running pod with the same memory, for debugging. No Service selects it.
 - **Fast volume snapshots.** CSI snapshots and clones are copy-on-write disk copies. A snapshot could be used after 0.86 s (median of 5; 2.88 s at most).
 - **Scale to zero that keeps memory.** With `vxlet.dev/idle-after: "10m"` on a pod template, a Deployment that nobody uses hibernates and gives its memory back. The next connection to its Service wakes it as it was, without a cold start. [How it works](docs/scale-to-zero.md). The first answer after sleep took 0.81 s (median of 10; 0.91 s at most).
@@ -62,7 +62,7 @@ Third-party parts, under their own licenses: virtual-kubelet (Apache-2.0), k3s (
 ## How to run it
 
 ### Requirements
-- A virtax cluster with version 0.1.21. The tests and figures below are from it, but for live moves, which were last tested with 0.1.18. One server is enough for everything except live migration, which needs two workers.
+- A virtax cluster with version 0.1.21. The tests and figures below are from it. One server is enough for everything except live migration, which needs two workers.
 - `VIRTAX_API` and `VIRTAX_API_KEY` for that cluster, on the host where vxlet runs.
 - `kubectl`.
 
@@ -148,14 +148,14 @@ A cold figure is the median of 5 runs. A fork's is the median over 16 *ready-poi
 **A fork is Ready before it is fast.** It loads memory when it first touches it, so its first request is slow; later ones are as fast as after a cold start. Until the first answer, one fork was about 7 times as fast as a cold start here, and 43 times until Ready. Much of that wait comes from virtual machines inside a virtual machine: [how that was tested](docs/figures.md#why-the-first-request-is-slow).
 
 ## Tests
-On 25 December 2026, all of them on commit `c891782` but those for live moves. The suites on a real cluster ran on one small server, itself a virtual machine (4 processors, 8 GB), with virtax 0.1.21 and k3s v1.37.4. [docs/testing.md](docs/testing.md) says what each proves, what it does not, and how to run it.
+On 25 December 2026, all of them on commit `c891782` but those for live moves. The other suites on a real cluster ran on one small server, itself a virtual machine (4 processors, 8 GB), with virtax 0.1.21 and k3s v1.37.4. [docs/testing.md](docs/testing.md) says what each proves, what it does not, and how to run it.
 
 | Suite | Against | Passed | Failed | Notes |
 |---|---|---|---|---|
 | Unit | a fake virtax | all | 0 | `go test` in both Go modules |
 | Crashes: vxlet and the agent killed at fixed and at random points | a real API server, a fake virtax | all | 0 | |
 | End to end, 9 scripts | a real cluster | all | 0 | One case skipped: it needs a private registry |
-| End to end, live moves | a real cluster of two small servers | all | 0 | With virtax 0.1.18, on commit `26a9290`. The 100 moves under load afterwards were on `c1e2254` |
+| End to end, live moves | a real cluster of two servers with 16 processors | all | 0 | On 26 December, on commit `06a0b19`, with 100 moves under load after it |
 | Part of Kubernetes' conformance tests, 160 chosen | a real cluster | 159 | 1 | The one that fails needs a file of the host. This is not a certification |
 | virtual-kubelet's suite for providers | a real cluster | 7 | 2 | The two expect the provider to run in a pod. A third fails at times, when nginx ignores the signal to stop |
 | Negative controls: checks that have to notice a fault | a real cluster | 5 | 0 | |
