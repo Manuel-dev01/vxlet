@@ -113,6 +113,13 @@ type Scaler struct {
 	removing map[string]time.Time               // points that are being removed: since when
 	leaving  map[string]time.Time               // machines that are to stop: since when
 	sources  map[string]*attempt                // the captures under way, by machine
+	measured map[types.UID]measure              // by Deployment: the last of its ReplicaSets' cold starts
+}
+
+// measure is how long a cold start took, and when that was known.
+type measure struct {
+	took time.Duration
+	at   time.Time
 }
 
 // set is what is remembered of a ReplicaSet.
@@ -126,7 +133,8 @@ type set struct {
 	pods   map[types.UID]*asker
 	warned bool // of a template that cannot be forked
 	// measured is how long it last took from a cold start to the capture.
-	measured time.Duration
+	measured   time.Duration
+	deployment types.UID // whose ReplicaSet it is, once known
 
 	queue     []*candidate
 	source    *candidate // the one being worked on
@@ -169,6 +177,7 @@ func New(ctx context.Context, config Config) *Scaler {
 		slots: make(chan struct{}, capturesAtOnce), look: make(chan struct{}, 1),
 		sets: map[types.UID]*set{}, leases: map[string]map[types.UID]time.Time{}, failures: map[string]int{},
 		givenUp: map[string]string{}, removing: map[string]time.Time{}, leaving: map[string]time.Time{}, sources: map[string]*attempt{},
+		measured: map[types.UID]measure{},
 	}
 	s.points.ctx, s.machines.ctx = ctx, ctx
 	s.points.call = func(ctx context.Context) ([]*modelpb.Point, error) {
@@ -229,6 +238,11 @@ func (s *Scaler) Next(ctx context.Context, pod *corev1.Pod, gets Now) (Decision,
 	if err != nil {
 		return Decision{}, nil, err
 	}
+	if found, err := s.ReplicaSets.ReplicaSets(rs.namespace).Get(rs.name); err == nil && found.UID == rs.uid {
+		s.mu.Lock()
+		s.set(rs).deployment = deploymentOf(found)
+		s.mu.Unlock()
+	} // Else the lister does not have it yet, and nothing is known of the ReplicaSets before it.
 	decision, point, known := s.decide(rs, pod, gets, points, pods, nil)
 	if !known {
 		// Nobody of whom this controller knows starts cold. The machines say whether one did before it.
@@ -353,11 +367,25 @@ func (s *Scaler) decide(rs owner, pod *corev1.Pod, gets Now, points []*modelpb.P
 			replica.Since = one.waits // no pod waits its time again for a replica that came after another
 		}
 	}
-	decision := Hold(is, replica, set.measured, now)
+	decision := Hold(is, replica, s.coldStart(set), now)
 	if is == StateNone && decision.Action == ActionWait && one.waits.IsZero() {
 		one.waits = now
 	}
 	return decision, nil, true
+}
+
+// coldStart is how long a cold start of a ReplicaSet's pods can be expected to take, and 0 when nothing is known. A
+// new one goes by the last of its Deployment, or each rollout of an application that starts slowly would have all its
+// pods give up waiting and start cold together. The new template may take longer than the last did, so that can only
+// make them wait longer than they would without it. With s.mu held.
+func (s *Scaler) coldStart(set *set) time.Duration {
+	if set.measured > 0 {
+		return set.measured
+	}
+	if last, there := s.measured[set.deployment]; there {
+		return max(last.took, defaultHold/2)
+	}
+	return 0
 }
 
 // first is the replica that started cold first, of those that got what a pod would get now.

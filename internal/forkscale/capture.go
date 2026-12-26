@@ -68,9 +68,10 @@ type candidate struct {
 	label   string // of what it got when it was started
 	began   time.Time
 	warmed  bool
-	counted bool // the label counts the capture that is asked for next
-	unsure  bool // the answer to a capture was lost
-	free    bool // nothing is to be captured of it any more, though its point may not be pinned yet. With s.mu held
+	counted bool          // the label counts the capture that is asked for next
+	unsure  bool          // the answer to a capture was lost
+	took    time.Duration // from its start to the capture that is asked for, 0 when that is not measured
+	free    bool          // nothing is to be captured of it any more, though its point may not be pinned yet. With s.mu held
 }
 
 // attempt is one try at a capture.
@@ -407,6 +408,9 @@ func (s *Scaler) capture(set *set, c *candidate) (*modelpb.Point, error) {
 	if run := c.pod.Labels[state.LabelRun]; run != "" {
 		labels = labels.With(state.LabelRun, run)
 	}
+	if c.took = s.took(set, c); c.took > 0 {
+		labels = labels.With(LabelColdStart, strconv.FormatInt(c.took.Milliseconds(), 10))
+	}
 	if err := labels.Validate(); err != nil {
 		return nil, hopeless{fmt.Errorf("the point's labels: %w", err)}
 	}
@@ -438,13 +442,44 @@ func (s *Scaler) capture(set *set, c *candidate) (*modelpb.Point, error) {
 	return point, err
 }
 
-// captured measures how long it took from the cold start until here, which is what the next pods wait for.
-func (s *Scaler) captured(set *set, c *candidate) {
+// took is how long it took from a replica's cold start until now, which is what the next pods wait for.
+func (s *Scaler) took(set *set, c *candidate) time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if first := set.cold[c.pod.UID]; first != nil && first.timed {
+		return min(time.Since(first.since), mostColdStart)
+	}
+	return 0
+}
+
+// captured is for when the cluster has taken up the capture of a replica. A later one of it measures nothing.
+func (s *Scaler) captured(set *set, c *candidate) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if first := set.cold[c.pod.UID]; first != nil && first.timed && c.took > 0 {
 		first.timed = false
-		set.measured = min(time.Since(first.since), mostColdStart)
+		s.learn(set, c.took, time.Now())
+	}
+}
+
+// learn notes how long a cold start of a ReplicaSet took, as was known at a moment. With s.mu held.
+func (s *Scaler) learn(set *set, took time.Duration, at time.Time) {
+	set.measured = took
+	if set.deployment != "" && at.After(s.measured[set.deployment].at) {
+		s.measured[set.deployment] = measure{took, at}
+	}
+}
+
+// relearn is for the points of a controller before this one, which say how long their replicas took. With s.mu held.
+func (s *Scaler) relearn(set *set, points []*modelpb.Point) {
+	if set.measured > 0 {
+		return
+	}
+	for _, point := range slices.SortedFunc(slices.Values(points), older) {
+		ms, err := strconv.ParseInt(point.GetLabels()[LabelColdStart], 10, 64)
+		if took := time.Duration(ms) * time.Millisecond; err == nil && took > 0 && took <= mostColdStart {
+			s.learn(set, took, point.GetMade().AsTime())
+		}
 	}
 }
 

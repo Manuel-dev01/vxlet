@@ -2,6 +2,7 @@ package forkscale
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -10,8 +11,10 @@ import (
 	"testing/synctest"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/internal/state"
@@ -208,6 +211,70 @@ func TestStartedCold(t *testing.T) {
 			t.Errorf("it waits %v more", time.Until(got.Until))
 		}
 	})
+}
+
+// An application that needs more than a minute to start. Of its first ReplicaSet nothing is known yet, but at each
+// rollout after that the pods wait for the first one, also with a controller that has started anew.
+func TestSlowStartOverARollout(t *testing.T) {
+	const takes, next = 90 * time.Second, types.UID("bbbb0000-0000-4000-8000-000000000002")
+	by := func(uid types.UID) func(*appsv1.ReplicaSet) {
+		return func(rs *appsv1.ReplicaSet) {
+			rs.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: string(uid), UID: uid, Controller: &[]bool{true}[0]}}
+		}
+	}
+	for _, c := range []struct {
+		name       string
+		takes      time.Duration
+		deployment types.UID // of the second ReplicaSet
+		restart    bool
+		want       time.Duration
+	}{
+		{"the same Deployment", takes, "web", false, 2 * takes},
+		{"the same Deployment, after a restart", takes, "web", true, 2 * takes},
+		{"another Deployment", takes, "other", false, defaultHold},
+		{"no Deployment", takes, "", false, defaultHold},
+		{"one that was quick, and may not be now", time.Second, "web", false, defaultHold},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			inBubble(t, func(t *testing.T, r *rig) {
+				r.scale(2, by("web"))
+				old := podsOf(0, 2)
+				r.add(old...)
+				r.wants(old[0], ActionCold)
+				if got := r.wants(old[1], ActionWait); time.Until(got.Until) != defaultHold {
+					t.Fatalf("of the first ReplicaSet one waits %v", time.Until(got.Until))
+				}
+				time.Sleep(c.takes)
+				r.Ready(old[0], r.cold(old[0], hash), hash)
+				synctest.Wait()
+				if got := r.one().GetLabels()[LabelColdStart]; got != fmt.Sprint(c.takes.Milliseconds()) {
+					t.Errorf("the point says %q", got)
+				}
+				if c.restart {
+					r.restart()
+				}
+
+				r.scale(2, by(c.deployment), func(rs *appsv1.ReplicaSet) {
+					rs.Name, rs.UID, rs.Labels = "web-new", next, map[string]string{"pod-template-hash": "new"}
+				})
+				pods := podsOf(0, 2, of(next, "new"))
+				r.add(pods...)
+				r.wants(pods[0], ActionCold)
+				if got := r.wants(pods[1], ActionWait); time.Until(got.Until) != c.want {
+					t.Errorf("after the rollout one waits %v, want %v", time.Until(got.Until), c.want)
+				}
+
+				// What a Deployment that is gone took is forgotten.
+				_ = r.sets.Replace(nil, "")
+				time.Sleep(2 * time.Minute)
+				r.Scaler.mu.Lock()
+				defer r.Scaler.mu.Unlock()
+				if len(r.Scaler.measured) != 0 {
+					t.Errorf("still known: %v", r.Scaler.measured)
+				}
+			}, fakecontrol.PointsReadyAtOnce())
+		})
+	}
 }
 
 func TestForkTwiceThenCold(t *testing.T) {

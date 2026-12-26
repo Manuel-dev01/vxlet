@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -88,6 +90,11 @@ func (s *Scaler) sweep(ctx context.Context) error {
 		}
 	}
 	s.prune(points, now)
+	deployments := map[types.UID]bool{}
+	for _, rs := range found {
+		deployments[deploymentOf(rs)] = true
+	}
+	maps.DeleteFunc(s.measured, func(uid types.UID, _ measure) bool { return !deployments[uid] })
 	s.mu.Unlock()
 
 	for rs, why := range paused {
@@ -149,6 +156,7 @@ func (s *Scaler) review(uid types.UID, found *appsv1.ReplicaSet, points []*model
 	if found != nil {
 		set.missing = time.Time{}
 		set.rs = owner{uid: uid, namespace: found.Namespace, name: found.Name, template: templateHash(found)}
+		set.deployment = deploymentOf(found)
 	} else if set.missing.IsZero() {
 		set.missing = now
 	}
@@ -157,6 +165,7 @@ func (s *Scaler) review(uid types.UID, found *appsv1.ReplicaSet, points []*model
 	} else if set.empty.IsZero() {
 		set.empty = now
 	}
+	s.relearn(set, points)
 	for machine, again := range set.notBefore {
 		if !now.Before(again) {
 			delete(set.notBefore, machine)
@@ -245,6 +254,14 @@ func (set *set) outdated(point *modelpb.Point) bool {
 	has := point.GetLabels()
 	_, givenUp := has[LabelInvalid]
 	return !givenUp && point.Failed == nil && point.Doubtful == nil && has[state.LabelTemplateHash] == set.rs.template && !set.now.Same(has[state.LabelInputsHash])
+}
+
+// deploymentOf is the uid of a ReplicaSet's Deployment, and empty when it has none.
+func deploymentOf(rs *appsv1.ReplicaSet) types.UID {
+	if ref := metav1.GetControllerOf(rs); ref != nil && ref.Kind == "Deployment" {
+		return ref.UID
+	}
+	return ""
 }
 
 func templateHash(rs *appsv1.ReplicaSet) string {

@@ -34,6 +34,10 @@ func (s State) Forks() bool { return s == StateReady || s == StatePinned }
 // that a restart does not forget them.
 const LabelInvalid = "vxlet.dev/invalid"
 
+// LabelColdStart says of a point how many milliseconds its replica took from the start until it was captured, if that
+// was measured. The controllers after this one go by it, also for the next ReplicaSet of the same Deployment.
+const LabelColdStart = "vxlet.dev/cold-start"
+
 // ReplicaSetView is what must be known of a ReplicaSet to find its points.
 type ReplicaSetView struct {
 	// Cluster is the vxlet cluster's name.
