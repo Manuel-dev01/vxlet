@@ -84,6 +84,7 @@ A machine has one size, so requests and limits become one number: the container'
 | `setHostnameAsFQDN` | Warning | Not applied. |
 | `hostAliases` | Applied | Lines in `/etc/hosts`. |
 | `dnsPolicy`, `dnsConfig` | Applied | `ClusterFirst` and `ClusterFirstWithHostNet` give the cluster's DNS, `None` only `dnsConfig`. `Default` gives the machine's own resolver settings, since there is no node whose settings it could have. |
+| the host name and `/etc/resolv.conf` after a live move | Applied | Virtax gives a machine that arrives its own host name and name server. The agent puts back the pod's within a fraction of a second. The host name is always the pod's. What the pod itself wrote into `/etc/resolv.conf` stays, as on another node. |
 | `hostNetwork` | Refused | `UnsupportedPodSpec` |
 | `hostPID`, `hostIPC` | Refused | `UnsupportedPodSpec` |
 | `shareProcessNamespace` | Warning | Not applied as such: all processes of a pod's machine are in one process namespace. |

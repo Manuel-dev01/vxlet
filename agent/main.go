@@ -96,6 +96,7 @@ func serve(socket string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	context.AfterFunc(ctx, func() { server.Close(); to.Stop() })
+	go server.KeepNames(ctx)
 	if err := openDoor(ctx, log); err != nil {
 		log.Error("no command can be run in the containers besides the main one", "error", err)
 	}

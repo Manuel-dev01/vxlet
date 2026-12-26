@@ -214,12 +214,12 @@ func (s *Server) runsOf(name string) Runs {
 	return s.containerRuns(name)
 }
 
-// shareNames gives the containers the pod's names. They have the files themselves mounted, so these are written over
+// shareNames gives the containers those of the pod's names that are given. They have the files themselves mounted, so these are written over
 // and never replaced.
 func (s *Server) shareNames(names map[string][]byte) error {
 	var failed []error
-	for _, name := range sharedNames {
-		text, path := names[name], s.path(namesDir+"/"+name)
+	for name, text := range names {
+		path := s.path(namesDir + "/" + name)
 		if was, err := os.ReadFile(path); err == nil && string(was) == string(text) {
 			continue
 		}

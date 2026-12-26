@@ -159,24 +159,23 @@ func (s *Server) writeMachineID(id string) error {
 // containers have the names that they would have without it.
 func (s *Server) writeNames(config *agentv1.Config, address string) error {
 	var failed []error
-	names := map[string][]byte{"hosts": hosts(config.Pod, config.Cluster.Domain, address, config.HostAliases)}
+	names := map[string][]byte{
+		"hosts":    hosts(config.Pod, config.Cluster.Domain, address, config.HostAliases),
+		"hostname": []byte(config.Pod.Hostname + "\n"),
+	}
 	if config.Pod.Hostname != "" {
 		failed = append(failed, s.system.SetHostname(config.Pod.Hostname))
-		names["hostname"] = []byte(config.Pod.Hostname + "\n")
 	}
 	failed = append(failed, s.writeMachineID(machineID(config.Pod.UID)))
 
-	resolv := s.path("/etc/resolv.conf")
-	was, err := os.ReadFile(resolv)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		failed = append(failed, err)
-	}
-	names["resolv.conf"] = resolvConf(config.DNS, was)
 	for name, text := range names {
-		if at := "/etc/" + name; !slices.Contains(config.OwnFiles, at) && (name != "resolv.conf" || !bytes.Equal(text, was)) {
+		if at := "/etc/" + name; (name != "hostname" || config.Pod.Hostname != "") && !slices.Contains(config.OwnFiles, at) {
 			failed = append(failed, put(s.path(at), text, 0o644))
 		}
 	}
+	text, _, err := s.keepResolver(config) // names.go
+	names["resolv.conf"] = []byte(text)
+	failed = append(failed, err)
 	if len(config.Containers) > 0 {
 		failed = append(failed, s.shareNames(names))
 	}
