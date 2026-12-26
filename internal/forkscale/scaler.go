@@ -48,6 +48,10 @@ const (
 	lagTime = 5 * time.Second
 	// mostColdStart bounds what is taken for a cold start's time, and with it the hold.
 	mostColdStart = 2 * time.Minute
+	// keepUnready is the usual Config.KeepUnready. A machine that is to stop waits as long for its point, and the
+	// other pods wait at least twice as long for this one. After it the memory has most likely been taken, and what
+	// goes on is the writing of it.
+	keepUnready = ReleaseTime
 )
 
 // The reasons of the events on a ReplicaSet.
@@ -78,6 +82,9 @@ type Config struct {
 	// and those that are ready call Ready. It is called from several goroutines, must not block, and can come
 	// while a call of Next is still under way.
 	Changed func(rs types.UID)
+	// KeepUnready is how long a replica whose probes pass may be kept from being Ready so that it is captured
+	// before anybody uses it. Zero stands for 30 seconds.
+	KeepUnready time.Duration
 	// Metrics may be nil.
 	Metrics *metrics.Metrics
 	Log     *slog.Logger
@@ -156,6 +163,7 @@ func New(ctx context.Context, config Config) *Scaler {
 	if config.Log == nil {
 		config.Log = slog.New(slog.DiscardHandler)
 	}
+	config.KeepUnready = cmp.Or(config.KeepUnready, keepUnready)
 	s := &Scaler{
 		Config: config, ctx: ctx, began: time.Now(),
 		slots: make(chan struct{}, capturesAtOnce), look: make(chan struct{}, 1),

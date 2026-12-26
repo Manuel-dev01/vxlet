@@ -101,7 +101,9 @@ type rig struct {
 	table      atomic.Pointer[agentv1.ServiceTable]
 	image      *modelpb.Disk
 	events     *record.FakeRecorder
-	stopNow    context.CancelFunc
+	// keepUnready is for the next controller: how long a pod may wait for its capture before it is Ready.
+	keepUnready time.Duration
+	stopNow     context.CancelFunc
 	// hangs has every agent answer nothing, and probeHangs only no probe.
 	hangs, probeHangs atomic.Bool
 	// guestMemory is what every guest says it has, when that is not 0.
@@ -128,6 +130,7 @@ func newRig(t *testing.T, options ...fakecontrol.Option) *rig {
 	}
 	r := &rig{
 		t: t, kube: fake.NewClientset(), pods: index(), configMaps: index(), secrets: index(), sets: index(), claims: index(), volumes: index(), events: record.NewFakeRecorder(1000),
+		keepUnready: 300 * time.Millisecond, // most tests are not about it, and let no point be ready
 	}
 	r.logs = t.TempDir()
 	r.cluster = fakecontrol.New(t, append(options, fakecontrol.GuestService(agentv1.ServiceName, func(host fakecontrol.Host, from any) fakecontrol.Guest {
@@ -177,7 +180,8 @@ func (r *rig) restart() {
 	var p *Provider // the one that these forks are for, also after another restart
 	forks := forkscale.New(ctx, forkscale.Config{
 		Virtax: r.api, Cluster: "test", Node: "virtax-amd64", Pods: corev1listers.NewPodLister(r.pods), ReplicaSets: appsv1listers.NewReplicaSetLister(r.sets),
-		Changed: func(rs types.UID) { p.ForksChanged(rs) },
+		KeepUnready: r.keepUnready,
+		Changed:     func(rs types.UID) { p.ForksChanged(rs) },
 	})
 	p = New(ctx, Config{
 		Virtax: r.api, Kube: r.kube,

@@ -16,6 +16,7 @@ import (
 	"github.com/Manuel-dev01/vxlet/internal/metrics/metricstest"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
+	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
 	machinepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/machine"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 	"github.com/Manuel-dev01/vxlet/virtax-go/testing/fakecontrol"
@@ -258,6 +259,81 @@ func TestRestartDuringCapture(t *testing.T) {
 					t.Errorf("events %v", reasons)
 				}
 			})
+		})
+	}
+}
+
+// Only the replica that is captured is told to keep others waiting, and only until its point is ready or will not be.
+func TestReadyWhileCaptured(t *testing.T) {
+	var first *clusterpb.Placed
+	for _, c := range []struct {
+		name string
+		test func(t *testing.T, r *rig, is func(n int, want bool, when string))
+		with []fakecontrol.Option
+	}{
+		{"it becomes the point", func(_ *testing.T, r *rig, is func(int, bool, string)) {
+			is(0, true, "at first")
+			is(1, false, "as the second")
+			synctest.Wait()
+			is(0, true, "while the point is written")
+			is(1, false, "while that is written")
+			told := r.changes(rsUID)
+			r.cluster.AdvancePoint(r.one().GetId())
+			synctest.Wait()
+			if r.changes(rsUID) == told {
+				r.t.Error("nobody is told that it is over")
+			}
+			is(0, false, "once the point is ready")
+		}, nil},
+		{"as soon as the pods hear of it", func(t *testing.T, r *rig, is func(int, bool, string)) {
+			is(0, true, "at first")
+			last := true // some hear of the capture before it is over
+			r.mu.Lock()
+			r.onTell = func(types.UID) { last = r.Ready(podOf(0), first, hash) }
+			r.mu.Unlock()
+			synctest.Wait()
+			if last {
+				t.Error("those who were told heard that it goes on")
+			}
+		}, []fakecontrol.Option{fakecontrol.PointsReadyAtOnce()}},
+		{"its capture is refused", func(_ *testing.T, r *rig, is func(int, bool, string)) {
+			r.cluster.FailNext("Machine.Capture", &client.Failure{Class: client.Forbidden, Message: "not with this key"}, 1)
+			is(0, true, "at first")
+			synctest.Wait()
+			if r.changes(rsUID) == 0 {
+				r.t.Error("nobody is told that it may serve")
+			}
+			is(0, false, "once it failed")
+		}, nil},
+		{"another controller had it captured", func(_ *testing.T, r *rig, is func(int, bool, string)) {
+			is(0, true, "at first")
+			synctest.Wait()
+			r.restart()
+			is(0, true, "after the restart")
+			synctest.Wait()
+			is(0, true, "while the point is written")
+			is(1, false, "as the second")
+		}, nil},
+		{"another controller had another captured", func(_ *testing.T, r *rig, is func(int, bool, string)) {
+			is(0, true, "at first")
+			synctest.Wait()
+			r.restart()
+			synctest.Wait()
+			is(1, false, "while the other is captured")
+		}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			inBubble(t, func(t *testing.T, r *rig) {
+				pods := podsOf(0, 2)
+				machines := []*clusterpb.Placed{r.cold(pods[0], hash), r.cold(pods[1], hash)}
+				first = machines[0]
+				c.test(t, r, func(n int, want bool, when string) {
+					t.Helper()
+					if got := r.Ready(pods[n], machines[n], hash); got != want {
+						t.Errorf("%s, of %s: %v, want %v", when, pods[n].Name, got, want)
+					}
+				})
+			}, c.with...)
 		})
 	}
 }

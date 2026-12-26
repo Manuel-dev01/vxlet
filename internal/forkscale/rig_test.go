@@ -239,8 +239,8 @@ func (r *rig) Next(ctx context.Context, pod *corev1.Pod, label string) (Decision
 	return r.Scaler.Next(ctx, pod, Now{Label: label})
 }
 
-func (r *rig) Ready(pod *corev1.Pod, machine *clusterpb.Placed, label string) {
-	r.Scaler.Ready(pod, machine, Now{Label: label})
+func (r *rig) Ready(pod *corev1.Pod, machine *clusterpb.Placed, label string) bool {
+	return r.Scaler.Ready(pod, machine, Now{Label: label})
 }
 
 func (r *rig) next(pod *corev1.Pod, hash string) (Decision, *modelpb.Point) {

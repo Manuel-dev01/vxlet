@@ -374,6 +374,119 @@ func TestForkInputsInFiles(t *testing.T) {
 	}
 }
 
+// readyOnce says whether a pod was ever told to be Ready.
+func (r *rig) readyOnce(pod *corev1.Pod) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.ContainsFunc(r.told, func(one *corev1.Pod) bool { return one.UID == pod.UID && is(one.Status, corev1.PodReady) })
+}
+
+// The first replica is captured before a Service sends it anything, and all the same it is Ready before long.
+func TestCapturedBeforeItServes(t *testing.T) {
+	kept := func(r *rig, pod *corev1.Pod) {
+		r.t.Helper()
+		r.until("it is captured", func() bool { return len(r.points()) == 1 })
+		r.until("it says so", func() bool {
+			return slices.ContainsFunc(r.status(pod).Conditions, func(c corev1.PodCondition) bool {
+				return c.Type == corev1.PodReady && strings.Contains(c.Message, "captured before it serves")
+			})
+		})
+		time.Sleep(300 * time.Millisecond)
+		if r.readyOnce(pod) {
+			r.t.Fatal("it was Ready before its point was")
+		}
+	}
+	for name, c := range map[string]struct {
+		keep time.Duration
+		test func(r *rig, first, second *corev1.Pod)
+	}{
+		"until its point is ready": {time.Minute, func(r *rig, first, second *corev1.Pod) {
+			kept(r, first)
+			r.cluster.AdvancePoint(r.points()[0].GetId())
+			r.ready(first)
+			r.ready(second)
+			if r.forked(first, second) != 1 {
+				r.t.Error("the second was not forked")
+			}
+		}},
+		"over a restart of the controller": {time.Minute, func(r *rig, first, second *corev1.Pod) {
+			kept(r, first)
+			r.restart()
+			r.take(second, false) // as virtual-kubelet does for a pod that it does not know to run
+			kept(r, first)
+			r.cluster.AdvancePoint(r.points()[0].GetId())
+			r.ready(first)
+			r.ready(second)
+			if len(r.points()) != 1 || r.forked(first, second) != 1 {
+				r.t.Errorf("points %v", r.points())
+			}
+		}},
+		"not for longer than it may be": {time.Second, func(r *rig, first, second *corev1.Pod) {
+			kept(r, first)
+			r.ready(first)
+			if point := r.points()[0]; point.GetReady() {
+				r.t.Fatal("the point is ready, so this shows nothing")
+			}
+			r.cluster.AdvancePoint(r.points()[0].GetId()) // which goes on meanwhile
+			r.ready(second)
+			if r.forked(first, second) != 1 {
+				r.t.Error("the second was not forked")
+			}
+		}},
+		"not when it cannot be captured": {time.Minute, func(r *rig, first, _ *corev1.Pod) {
+			r.ready(first)
+			if len(r.points()) != 0 {
+				r.t.Errorf("points %v", r.points())
+			}
+		}},
+		"not when it serves already": {time.Minute, func(r *rig, first, _ *corev1.Pod) {
+			kept(r, first)
+			before := r.points()[0].GetId()
+			r.cluster.AdvancePoint(before)
+			r.ready(first)
+			if _, err := r.api.Point.Remove(r.t.Context(), &pointpb.RemoveRequest{Point: before}); err != nil {
+				r.t.Fatal(err)
+			}
+			r.restart()
+			r.until("it is captured again", func() bool { return len(r.points()) == 1 && r.points()[0].GetId() != before })
+			time.Sleep(300 * time.Millisecond)
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			var served bool
+			for _, one := range r.told {
+				if one.UID != first.UID {
+					continue
+				}
+				now := is(one.Status, corev1.PodReady)
+				if served && !now {
+					r.t.Errorf("it was Ready, and then not: %+v", one.Status.Conditions)
+				}
+				served = served || now
+			}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.keepUnready = c.keep
+			r.restart()
+			if name == "not when it cannot be captured" {
+				r.cluster.FailNext("Machine.Capture", grpcstatus.Error(codes.PermissionDenied, "not with this key"), 1)
+			}
+			first, second := replica(0), replica(1)
+			r.create(first)
+			if name != "not when it serves already" {
+				r.create(second)
+			}
+			_ = r.sets.Add(&appsv1.ReplicaSet{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "web-5d4", UID: rsUID, Labels: map[string]string{appsv1.DefaultDeploymentUniqueLabelKey: "5d4"}},
+				Spec:       appsv1.ReplicaSetSpec{Replicas: proto.Int32(2)},
+			})
+			c.test(r, first, second)
+		})
+	}
+}
+
 // A pod that is deleted while it is captured stops once its memory is in the pool.
 func TestDeletedWhileCaptured(t *testing.T) {
 	r := newRig(t)

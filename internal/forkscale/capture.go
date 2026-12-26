@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -69,6 +70,7 @@ type candidate struct {
 	warmed  bool
 	counted bool // the label counts the capture that is asked for next
 	unsure  bool // the answer to a capture was lost
+	free    bool // nothing is to be captured of it any more, though its point may not be pinned yet. With s.mu held
 }
 
 // attempt is one try at a capture.
@@ -83,14 +85,18 @@ type hopeless struct{ error }
 
 func (h hopeless) Unwrap() error { return h.error }
 
-// Ready says that a pod's machine is ready. When its ReplicaSet has no point, and the machine started cold
-// with the inputs that the pod would start with now, it is captured in the background. Call it whenever a
-// ready pod is looked at, and not only the first time: that costs little, and a point that was lost is made
-// again.
-func (s *Scaler) Ready(pod *corev1.Pod, machine *clusterpb.Placed, gets Now) {
+// Ready says that the probes of a pod's machine pass. When its ReplicaSet has no point, and the machine started
+// cold with the inputs that the pod would start with now, it is captured in the background. Call it whenever such
+// a pod is looked at, and not only the first time: that costs little, and a point that was lost is made again.
+//
+// It gives true for as long as this machine is the one that is captured and its point is not ready. A pod that
+// nobody has used yet is better kept from being Ready until then: a request that it is in the middle of goes on in
+// every fork. Changed is called when that is over, but not each time. That a second replica waits for its turn gives
+// false, since the first will most likely do.
+func (s *Scaler) Ready(pod *corev1.Pod, machine *clusterpb.Placed, gets Now) (capturing bool) {
 	rs, ok := ownerOf(pod)
 	if !ok || !Wants(pod) || gets.Label == "" || s.refused(rs, pod) {
-		return
+		return false
 	}
 	_, fork := machine.GetLabels()[state.LabelForkedFrom]
 	points := s.points.peek()
@@ -102,24 +108,39 @@ func (s *Scaler) Ready(pod *corev1.Pod, machine *clusterpb.Placed, gets Now) {
 	s.has(set, gets, now)
 	label := machine.GetLabels()[state.LabelInputsHash]
 	if fork || !gets.Same(label) || spent(machine) {
-		return
+		return false
 	}
-	if is, _, _ := DeriveState(s.current(points), s.view(rs), gets); is.Forks() {
-		return
+	is, point, _ := DeriveState(s.current(points), s.view(rs), gets)
+	if is.Forks() {
+		return false
 	}
 	if _, leaves := s.leaving[machine.GetId()]; leaves || now.Before(set.notBefore[machine.GetId()]) {
-		return
+		return false
 	}
+	other := is == StateCapturing && point.GetOf() != machine.GetId()
 	if set.source != nil && set.source.machine == machine.GetId() {
+		return !set.source.free && !other
+	}
+	set.queue = slices.DeleteFunc(set.queue, func(c *candidate) bool { return !gets.Same(c.label) })
+	if !slices.ContainsFunc(set.queue, func(c *candidate) bool { return c.machine == machine.GetId() }) {
+		set.queue = append(set.queue, &candidate{pod: pod, machine: machine.GetId(), label: label})
+		s.start(set)
+	}
+	return set.source == nil && set.queue[0].machine == machine.GetId() && !other
+}
+
+// let says that a candidate is not captured any more. c may be nil.
+func (s *Scaler) let(set *set, c *candidate) {
+	if c == nil {
 		return
 	}
-	for _, one := range set.queue {
-		if one.machine == machine.GetId() {
-			return
-		}
+	s.mu.Lock()
+	before := c.free
+	c.free = true
+	s.mu.Unlock()
+	if !before {
+		s.tell(set.rs.uid)
 	}
-	set.queue = append(set.queue, &candidate{pod: pod, machine: machine.GetId(), label: label})
-	s.start(set)
 }
 
 // start has a goroutine see to a ReplicaSet's point, unless one does. With s.mu held.
@@ -153,7 +174,6 @@ func (s *Scaler) work(set *set) {
 			continue
 		}
 
-		var lost bool
 		s.mu.Lock()
 		switch {
 		case c == nil:
@@ -164,7 +184,7 @@ func (s *Scaler) work(set *set) {
 			if _, never := errors.AsType[hopeless](err); never {
 				set.notBefore[c.machine] = time.Now().Add(24 * time.Hour) // in case the label is not there
 				if first := set.cold[c.pod.UID]; first != nil && first.label == c.label {
-					first.hopeless, lost = true, true
+					first.hopeless = true
 				}
 			}
 		}
@@ -172,9 +192,7 @@ func (s *Scaler) work(set *set) {
 		if err != nil {
 			s.Log.Warn("the ReplicaSet has no ready-point yet", "replicaSet", set.rs.namespace+"/"+set.rs.name, "error", err)
 		}
-		if lost {
-			s.tell(set.rs.uid) // nobody has to wait for it any longer
-		}
+		s.let(set, c) // nor does anybody have to wait for it, if it is hopeless
 	}
 }
 
@@ -238,18 +256,22 @@ func (s *Scaler) step(set *set, gets Now, c *candidate) error {
 	}
 	switch {
 	case is == StateCapturing:
+		if c != nil && point.GetOf() != c.machine {
+			s.let(set, c)
+		}
 		if point, err = s.follow(point); err == nil {
-			s.usable(set.rs, point)
+			s.usable(set, c, point)
 		}
 	case is.Forks():
 		if unsure {
-			s.usable(set.rs, point) // it was made after all
+			s.usable(set, c, point) // it was made after all
 		}
+		s.let(set, c)
 	case c == nil:
 		return nil
 	default:
 		if point, err = s.capture(set, c); err == nil {
-			s.usable(set.rs, point)
+			s.usable(set, c, point)
 		}
 	}
 	if err != nil {
@@ -258,11 +280,16 @@ func (s *Scaler) step(set *set, gets Now, c *candidate) error {
 	return s.pin(point)
 }
 
-// usable says that a point became ready. The pods need not wait for the pin.
-func (s *Scaler) usable(rs owner, point *modelpb.Point) {
+// usable says that a point became ready. Neither the pods that wait for it nor c wait for the pin.
+func (s *Scaler) usable(set *set, c *candidate, point *modelpb.Point) {
 	s.points.forget()
-	s.event(rs, corev1.EventTypeNormal, EventCaptured, fmt.Sprintf("the pod %s was captured, and new pods are forked from it", point.GetLabels()[state.LabelPod]))
-	s.tell(rs.uid)
+	if c != nil {
+		s.mu.Lock()
+		c.free = true
+		s.mu.Unlock()
+	}
+	s.event(set.rs, corev1.EventTypeNormal, EventCaptured, fmt.Sprintf("the pod %s was captured, and new pods are forked from it", point.GetLabels()[state.LabelPod]))
+	s.tell(set.rs.uid)
 }
 
 // pin has every worker keep the point, so that forks start at full speed everywhere.

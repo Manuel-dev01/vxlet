@@ -104,6 +104,8 @@ type worker struct {
 	tried     bool      // a disk was made for the pod, or may have been
 	parted    bool      // the others of its ReplicaSet know that it is no first replica
 	marked    bool      // the pod says which one it was forked from, and its point is gone
+	passed    time.Time // when its probes first passed, unless it served by then
+	serving   bool      // it may be Ready as soon as its probes pass, and is not kept for its capture
 
 	times Start // when each step of the pod's start was over
 	kept  bool  // they were kept, once it was ready
@@ -950,6 +952,7 @@ func (w *worker) watch(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 			}
 			after, err = w.serve(ctx, pod, machine, &seen)
 		}
+		after = min(after, w.keep(pod, machine, &seen))
 		w.dozes(pod, machine, &seen) // sleep.go
 		if seen.ready && w.times.Ready.IsZero() {
 			w.times.Ready = time.Now()
@@ -1209,6 +1212,7 @@ func (w *worker) clear(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 			if seen := (sight{machine: machine}); machine.GetPhase() == modelpb.Phase_PHASE_RUNNING && w.serves(&seen) {
 				w.prober.Terminating()
 				w.serves(&seen)
+				w.keep(pod, machine, &seen)
 				w.tell(seen)
 			}
 			w.lastWords(ctx, machine)
