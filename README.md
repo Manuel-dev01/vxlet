@@ -100,7 +100,7 @@ demo/scale/scale.sh model-server 10            # kubectl scale, with a count of 
 demo/scale/who.sh                              # asks each replica for its name, its address and its memory; needs jq
 kubectl vxlet fork pod/<name> --name debug-copy   # copies one running pod with its memory
 ```
-On a server with 8 GB this went to ten replicas. More demos: [an app that sleeps and wakes](demo/sleep), [a pod that moves to another worker](demo/move), [the guestbook](demo/guestbook) and [Postgres from a snapshot](demo/postgres).
+A server with 8 GB went to ten replicas, and one with 32 GB to fifty. More demos: [an app that sleeps and wakes](demo/sleep), [a pod that moves to another worker](demo/move), [the guestbook](demo/guestbook) and [Postgres from a snapshot](demo/postgres).
 
 ### Remove it
 ```sh
@@ -130,18 +130,21 @@ deploy/vxlet-down.sh                           # lists all that vxlet and k3s ma
 **Not every pod may be forked.** A process that learnt its own name or address from a variable would keep the first replica's. vxlet checks the pod template for that, starts such pods cold, and says why in an event (`ForkUnsafe`). It cannot see an application that reads its hostname once at the start: only the user knows that.
 
 ## Figures
-Measured on 25 December 2026 with vxlet v0.1.3 and virtax 0.1.21 on one small cloud server: 4 virtual CPUs, 8 GB, itself a virtual machine. A physical server has not been measured. The application is a [model server](demo/model-server) that loads a text-embedding model when it starts, with a limit of 1400 MiB. [docs/figures.md](docs/figures.md) has the method, all tables and what they do not show, and [bench/results](bench/results/small-1225-v0121) the samples.
+Measured on 26 December 2026 with vxlet v0.1.3 and virtax 0.1.21 on a rented server with 16 virtual CPUs and 32 GB, itself a virtual machine. A physical server has not been measured. The application is a [model server](demo/model-server) that loads a text-embedding model when it starts, with a limit of 1400 MiB. [docs/figures.md](docs/figures.md) has the method, all tables, the same on a server with 4 CPUs, and what they do not show. The samples are in [bench/results](bench/results/boxd-1226-v0121).
 
 | Medians of 5 runs | Cold start | Fork |
 |---|---|---|
-| One more replica is Ready | 34.01 s (slowest 35.59) | **1.23 s** (slowest 1.64) |
-| Nine more replicas are Ready | did not fit: about 14 GB | **6.28 s** (slowest 6.80) |
-| Memory for each new replica, one more | 1,391 MiB | **24 MiB** |
-| The same after 20 requests | 1,383 MiB | 41 MiB |
-| First request to the new replica, one more | 0.11 s | 2.09 s |
-| First request to each, nine more | did not fit | 9.36 s |
+| One more replica is Ready | 20.53 s (slowest 21.52) | **0.50 s** (slowest 0.52) |
+| Nine more replicas are Ready | 68.74 s (slowest 69.06) | **1.78 s** (slowest 2.29) |
+| Fifteen more | 115.83 s (slowest 118.91) | **2.87 s** (slowest 3.50) |
+| Forty-nine more | not tried: about 70 GB | **11.87 s** (slowest 12.95) |
+| Memory for each new replica, nine more | 1,433 MiB | **31 MiB** |
+| The same after 20 requests | 1,434 MiB | 54 MiB |
+| First request to the new replica, one more | 0.09 s | 2.70 s |
+| First request to each of nine, eight at a time | 0.22 s | 15.09 s |
+| An autoscaler asks for more: until they are Ready (3 runs) | 64.3 s (slowest 74.9) | **0.7 s** (slowest 0.9) |
 
-**A fork is Ready before it is fast.** It loads memory when it first touches it, so its first request is slow; later ones are as fast as after a cold start when there is one new replica. Until the first answer, a fork was about 10 times as fast as a cold start here, and 28 times until Ready.
+**A fork is Ready before it is fast.** It loads memory when it first touches it, so its first request is slow; later ones are as fast as after a cold start. Until the first answer, one fork was about 6 times as fast as a cold start here, and 41 times until Ready. Much of that wait comes from virtual machines inside a virtual machine: [how that was tested](docs/figures.md#why-the-first-request-is-slow).
 
 ## Tests
 On 25 December 2026, all of them on commit `c891782` but those for live moves. The suites on a real cluster ran on one small server, itself a virtual machine (4 processors, 8 GB), with virtax 0.1.21 and k3s v1.37.4. [docs/testing.md](docs/testing.md) says what each proves, what it does not, and how to run it.

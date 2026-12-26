@@ -1,0 +1,5 @@
+measured memory: all machines use 1543 MiB with 2 pods awake, and 1070 MiB with both asleep
+ok sleeps 54
+measured first answer after sleep: 301 362 317 294 303 331 298 292 418 307 ms; when awake: 3 4 3 4 4 4 4 5 5 4 ms
+ok wakes 417
+ok nothing_left 6

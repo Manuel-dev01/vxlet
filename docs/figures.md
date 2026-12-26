@@ -2,7 +2,7 @@
 
 This page says what each figure means, how it is taken, and what it does not show. The commands to run are in [bench/README.md](../bench/README.md), and the results are in [bench/results](../bench/results).
 
-**What has been measured so far:** [vxlet on one small server](#measured-vxlet-on-one-small-server), [moves between two](../bench/README.md#load), and [virtax alone](#measured-virtax-alone), without Kubernetes and vxlet. The autoscaler has not been measured, nor anything on a physical server.
+**What has been measured so far:** vxlet on [a server with 16 processors](#measured-vxlet-on-a-server-with-16-processors) and on [a small one with 4](#measured-vxlet-on-one-small-server), [moves between two workers](../bench/README.md#load), and [virtax alone](#measured-virtax-alone), without Kubernetes and vxlet. Nothing has been measured on a physical server.
 
 ## Rules for every figure
 
@@ -70,6 +70,67 @@ The first time is from the creation of a VolumeSnapshot until it says that it is
 
 A disk copy, a cold boot, a capture, and a start from the point, for a small machine without a network. There is no Kubernetes and no vxlet in it. The table sets the times beside virtax's own published ones. So one can see how much of a difference is the server's.
 
+## Measured: vxlet on a server with 16 processors
+
+- **Run:** 26 December 2026, [samples and tables](../bench/results/boxd-1226-v0121).
+- **Hardware:** a [boxd](https://boxd.sh) machine with 16 virtual CPUs and 32 GB, itself a virtual machine, so each pod runs two levels deep. virtax 0.1.21 needs 2.27 s here for a cold boot that takes 0.69 s on [its makers' server](https://docs.virtax.dev/internals/performance), and 0.14 s instead of 0.09 s for a start from a point.
+- **Software:** vxlet v0.1.3, virtax 0.1.21, k3s v1.37.4.
+- **Application:** the [model server](../demo/model-server) with a limit of 2 CPUs and 1400 MiB. Its image was on the server already.
+
+| Scale-out | Runs | All ready, median | Slowest | Memory for each new replica | After 20 requests |
+|---|---|---|---|---|---|
+| 1 to 2, cold | 5 | 20.53 s | 21.52 s | 1,422 MiB | 1,427 MiB |
+| 1 to 2, by fork | 5 | 0.50 s | 0.52 s | 28 MiB | 47 MiB |
+| 1 to 10, cold | 5 | 68.74 s | 69.06 s | 1,433 MiB | 1,434 MiB |
+| 1 to 10, by fork | 5 | 1.78 s | 2.29 s | 31 MiB | 54 MiB |
+| 1 to 16, cold | 5 | 115.83 s | 118.91 s | 1,422 MiB | 1,424 MiB |
+| 1 to 16, by fork | 5 | 2.87 s | 3.50 s | 32 MiB | 54 MiB |
+| 1 to 50, by fork | 5 | 11.87 s | 12.95 s | 36 MiB | 55 MiB |
+
+**From 1 to 50 again, by hand:** six more took 12.1 to 13.9 s, and the first from a new point was no slower than the next ones. One more took 26.9 s, while a second rented machine of ours was starting sixteen cold replicas. The two probably shared a host, so on rented virtual machines the neighbours count.
+
+Fifty cold replicas need about 70 GB and were not tried. All 370 forks had the first replica's random number in memory, no cold replica had it, and each had a name and an address of its own.
+
+| First request | Replicas | Median | Slowest | Later requests, median |
+|---|---|---|---|---|
+| 1 to 2, cold | 5 | 0.09 s | 0.15 s | 0.06 s |
+| 1 to 2, by fork | 5 | 2.70 s | 2.76 s | 0.07 s |
+| 1 to 10, cold | 45 | 0.22 s | 0.28 s | 0.09 s |
+| 1 to 10, by fork | 45 | 15.09 s | 15.27 s | 0.08 s |
+| 1 to 16, cold | 75 | 0.21 s | 0.35 s | 0.09 s |
+| 1 to 16, by fork | 75 | 14.00 s | 14.87 s | 0.08 s |
+| 1 to 50, by fork | 245 | 14.25 s | 15.25 s | 0.09 s |
+
+With the time of the first request added, one fork is about 6 times as fast as one cold start, and nine are about 4 times as fast as nine.
+
+### Why the first request is slow
+
+It is the same for ten replicas and for fifty, because the bench sends the first requests to **eight replicas at a time**. The wait is for memory that a machine touches for the first time, and on this server such first touches go one after another, for all machines together. We tested that by hand on the same server, with the model server's machines:
+
+| A machine reads 400 MiB of the memory that it shares with the first replica | Each took |
+|---|---|
+| one alone | 4.14 s |
+| two at once | 6.2 s |
+| four at once | 11.2 s |
+| nine at once | 25.8 s |
+
+Memory that is new, and not shared, was no better: writing the same amount took 5.41 s in one machine, and 21.6 s in each of eight at once. So the cost is not one of forking. A cold replica pays it too, while it starts: that is why nine cold replicas took 69 s here, and one took 21 s. The likely cause is the virtual machine around the server, whose host has to take part in each first touch. Only a physical server can show how much of it stays, and none has been measured.
+
+| Autoscaler, 1 to at most 15 replicas, 50 requests a second | Runs | Detect, median | Actuate, median | Slowest | Whole, median |
+|---|---|---|---|---|---|
+| cold | 3 | 5.1 s | 64.3 s | 74.9 s | 69.2 s |
+| by fork | 3 | 10.0 s | 0.7 s | 0.9 s | 10.7 s |
+
+In every run the autoscaler first asked for four replicas. How soon it asks depends on when it and metrics-server look, and not on the way of starting: see [the bench](#autoscaling-bench-hpa).
+
+| Other times | Runs | Median | Slowest |
+|---|---|---|---|
+| VolumeSnapshot until it can be used | 5 | 1.20 s | 2.36 s |
+| Claim of the snapshot until a Postgres with it is ready | 5 | 20.58 s | 21.61 s |
+| First answer of a Deployment that slept | 10 | 0.31 s | 0.42 s |
+
+**What this does not show:** a physical server, or replicas that work for hours and share less and less memory.
+
 ## Measured: vxlet on one small server
 
 - **Run:** 25 December 2026, [samples and tables](../bench/results/small-1225-v0121).
@@ -93,7 +154,7 @@ Ten cold replicas need about 14 GB and did not fit, so there is no comparison at
 | 1 to 2, by fork | 5 | 2.09 s | 2.16 s | 0.10 s |
 | 1 to 10, by fork | 45 | 9.36 s | 10.29 s | 0.50 s |
 
-With ten, eight replicas answered at once on four processors. With the time of the first request added, the fork from 1 to 2 is about 10 times as fast as the cold start, and not 28 times. The wait is for memory that the fork has not touched before. In a try by hand with two forks (with virtax 0.1.18), a program first read all memory that the application had, and the first request then took 0.45 and 0.49 s, against 2.02 and 2.08 s in two others. Reading it took 9 s for each fork here, so vxlet does not do that.
+With ten, the requests went to eight replicas at a time ([what that does](#why-the-first-request-is-slow)). With the time of the first request added, the fork from 1 to 2 is about 10 times as fast as the cold start, and not 28 times. The wait is for memory that the fork has not touched before. In a try by hand with two forks (with virtax 0.1.18), a program first read all memory that the application had, and the first request then took 0.45 and 0.49 s, against 2.02 and 2.08 s in two others. Reading it took 9 s for each fork here, so vxlet does not do that.
 
 | Other times | Runs | Median | Slowest |
 |---|---|---|---|
