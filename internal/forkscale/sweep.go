@@ -223,7 +223,7 @@ func (s *Scaler) review(uid types.UID, found *appsv1.ReplicaSet, points []*model
 			continue
 		}
 		s.removing[point.GetId()] = now
-		s.Log.Info("a ready-point is removed", "point", point.GetId(), "replicaSet", set.rs.namespace+"/"+set.rs.name, "why", why)
+		s.Log.Info("a ready-point is removed", "point", point.GetId(), "replicaSet", nameOf(set.rs, point), "why", why)
 	}
 	for _, point := range points {
 		if _, there := s.removing[point.GetId()]; there {
@@ -254,6 +254,15 @@ func (set *set) outdated(point *modelpb.Point) bool {
 	has := point.GetLabels()
 	_, givenUp := has[LabelInvalid]
 	return !givenUp && point.Failed == nil && point.Doubtful == nil && has[state.LabelTemplateHash] == set.rs.template && !set.now.Same(has[state.LabelInputsHash])
+}
+
+// nameOf names a ReplicaSet for the log. Of one that was deleted before this controller began, only what the point
+// says is known: the namespace, and the uid.
+func nameOf(rs owner, point *modelpb.Point) string {
+	if rs.name == "" {
+		return point.GetLabels()[state.LabelNamespace] + "/" + string(rs.uid)
+	}
+	return rs.namespace + "/" + rs.name
 }
 
 // deploymentOf is the uid of a ReplicaSet's Deployment, and empty when it has none.

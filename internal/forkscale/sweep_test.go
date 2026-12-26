@@ -148,6 +148,9 @@ func TestSweepRemovesOnlyOurs(t *testing.T) {
 		if r.there(orphan) {
 			t.Error("the point of a deleted ReplicaSet is still there")
 		}
+		if !strings.Contains(r.said(), "replicaSet=default/deleted") {
+			t.Error("the log does not name the deleted ReplicaSet")
+		}
 		time.Sleep(time.Hour)
 		for name, id := range foreign {
 			if !r.there(id) {
