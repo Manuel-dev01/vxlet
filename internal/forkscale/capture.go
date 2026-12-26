@@ -140,8 +140,15 @@ func (s *Scaler) let(set *set, c *candidate) {
 	c.free = true
 	s.mu.Unlock()
 	if !before {
-		s.tell(set.rs.uid)
+		s.tell(s.rsOf(set).uid)
 	}
+}
+
+// rsOf is a set's ReplicaSet, for those that do not hold s.mu: a sweep may note another name for it.
+func (s *Scaler) rsOf(set *set) owner {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return set.rs
 }
 
 // start has a goroutine see to a ReplicaSet's point, unless one does. With s.mu held.
@@ -191,7 +198,7 @@ func (s *Scaler) work(set *set) {
 		}
 		s.mu.Unlock()
 		if err != nil {
-			s.Log.Warn("the ReplicaSet has no ready-point yet", "replicaSet", set.rs.namespace+"/"+set.rs.name, "error", err)
+			s.Log.Warn("the ReplicaSet has no ready-point yet", "replicaSet", s.rsOf(set).String(), "error", err)
 		}
 		s.let(set, c) // nor does anybody have to wait for it, if it is hopeless
 	}
@@ -225,7 +232,7 @@ func (s *Scaler) settle(set *set, gets Now, c *candidate) error {
 		if client.MayHaveHappened(err) {
 			wait = max(wait, settleTime)
 		}
-		s.Log.Info("a step towards the ready-point failed, and is tried again", "replicaSet", set.rs.namespace+"/"+set.rs.name, "error", err)
+		s.Log.Info("a step towards the ready-point failed, and is tried again", "replicaSet", s.rsOf(set).String(), "error", err)
 		sleep(s.ctx, wait)
 		if s.ctx.Err() != nil {
 			return s.ctx.Err()
@@ -247,7 +254,7 @@ func (s *Scaler) step(set *set, gets Now, c *candidate) error {
 	s.mu.Lock()
 	points = s.current(points)
 	s.mu.Unlock()
-	is, point, _ := DeriveState(points, s.view(set.rs), gets)
+	is, point, _ := DeriveState(points, s.view(s.rsOf(set)), gets)
 	unsure := c != nil && c.unsure
 	if unsure {
 		c.unsure = false
@@ -289,8 +296,9 @@ func (s *Scaler) usable(set *set, c *candidate, point *modelpb.Point) {
 		c.free = true
 		s.mu.Unlock()
 	}
-	s.event(set.rs, corev1.EventTypeNormal, EventCaptured, fmt.Sprintf("the pod %s was captured, and new pods are forked from it", point.GetLabels()[state.LabelPod]))
-	s.tell(set.rs.uid)
+	rs := s.rsOf(set)
+	s.event(rs, corev1.EventTypeNormal, EventCaptured, fmt.Sprintf("the pod %s was captured, and new pods are forked from it", point.GetLabels()[state.LabelPod]))
+	s.tell(rs.uid)
 }
 
 // pin has every worker keep the point, so that forks start at full speed everywhere.
@@ -353,6 +361,7 @@ func (s *Scaler) untilReady(point *modelpb.Point) (*modelpb.Point, error) {
 
 // capture makes a point of a replica and waits until it is ready.
 func (s *Scaler) capture(set *set, c *candidate) (*modelpb.Point, error) {
+	rs := s.rsOf(set)
 	ctx, cancel := context.WithCancel(s.ctx)
 	try := &attempt{cancel: cancel, over: make(chan struct{})}
 	s.mu.Lock()
@@ -378,7 +387,7 @@ func (s *Scaler) capture(set *set, c *candidate) (*modelpb.Point, error) {
 		return nil, err
 	}
 	// Outside the slots, since it can take long and costs the cluster nothing.
-	if err := s.warmUp(ctx, set.rs, c, machine); err != nil {
+	if err := s.warmUp(ctx, rs, c, machine); err != nil {
 		return nil, err
 	}
 	select {
@@ -399,7 +408,7 @@ func (s *Scaler) capture(set *set, c *candidate) (*modelpb.Point, error) {
 		return nil, err
 	}
 
-	labels := state.ForReadyPoint(s.Cluster, set.rs.namespace, string(set.rs.uid), set.rs.template, c.label).
+	labels := state.ForReadyPoint(s.Cluster, rs.namespace, string(rs.uid), rs.template, c.label).
 		With(state.LabelPod, c.pod.Name). // which a fork says it is from
 		With(state.LabelPodUID, string(c.pod.UID))
 	if s.Node != "" {
@@ -425,7 +434,7 @@ func (s *Scaler) capture(set *set, c *candidate) (*modelpb.Point, error) {
 	asking, done := context.WithTimeout(ctx, callTime)
 	defer done()
 	point, err := s.Virtax.Machine.Capture(asking, &machinepb.CaptureRequest{Machine: c.machine, Described: &modelpb.Described{
-		Name: proto.String(state.ReadyPointName(string(set.rs.uid), set.rs.template)), Labels: &modelpb.Labels{Labels: labels},
+		Name: proto.String(state.ReadyPointName(string(rs.uid), rs.template)), Labels: &modelpb.Labels{Labels: labels},
 	}})
 	s.points.forget()
 	if err != nil {

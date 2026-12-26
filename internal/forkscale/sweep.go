@@ -262,7 +262,7 @@ func nameOf(rs owner, point *modelpb.Point) string {
 	if rs.name == "" {
 		return point.GetLabels()[state.LabelNamespace] + "/" + string(rs.uid)
 	}
-	return rs.namespace + "/" + rs.name
+	return rs.String()
 }
 
 // deploymentOf is the uid of a ReplicaSet's Deployment, and empty when it has none.

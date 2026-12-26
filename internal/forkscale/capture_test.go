@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -287,12 +288,13 @@ func TestReadyWhileCaptured(t *testing.T) {
 		}, nil},
 		{"as soon as the pods hear of it", func(t *testing.T, r *rig, is func(int, bool, string)) {
 			is(0, true, "at first")
-			last := true // some hear of the capture before it is over
+			var last atomic.Bool // some hear of the capture before it is over
+			last.Store(true)
 			r.mu.Lock()
-			r.onTell = func(types.UID) { last = r.Ready(podOf(0), first, hash) }
+			r.onTell = func(types.UID) { last.Store(r.Ready(podOf(0), first, hash)) }
 			r.mu.Unlock()
 			synctest.Wait()
-			if last {
+			if last.Load() {
 				t.Error("those who were told heard that it goes on")
 			}
 		}, []fakecontrol.Option{fakecontrol.PointsReadyAtOnce()}},

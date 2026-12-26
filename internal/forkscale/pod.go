@@ -36,6 +36,9 @@ type owner struct {
 	template        string // the pod-template-hash
 }
 
+// String is for the log.
+func (rs owner) String() string { return rs.namespace + "/" + rs.name }
+
 func ownerOf(pod *corev1.Pod) (owner, bool) {
 	ref := metav1.GetControllerOf(pod)
 	if ref == nil || ref.Kind != string(OwnerReplicaSet) || !strings.HasPrefix(ref.APIVersion, "apps/") {
