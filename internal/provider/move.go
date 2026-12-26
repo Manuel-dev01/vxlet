@@ -29,6 +29,8 @@ const (
 	// firstLook and moveLook bound the wait between two looks at a machine that is on its way. A small one is there
 	// in a tenth of a second, and then nobody says any more how long it was held still.
 	firstLook, moveLook = 10 * time.Millisecond, 200 * time.Millisecond
+	// stuckLook is the wait between two looks at a machine that has not arrived in time, which can stay so for long.
+	stuckLook = time.Second
 	// listenTime is how long to listen to how a move goes before the machine is looked at again.
 	listenTime = 30 * time.Second
 	// arriveTime is how long after the switch the new worker may take to say that it runs the machine, before
@@ -232,7 +234,7 @@ func (w *worker) follow(ctx context.Context, machine *clusterpb.Placed) (end Mov
 		end.From, end.To = arriving.GetFrom(), machine.GetOn()
 	}
 	var switched time.Time
-	for warned, wait := false, firstLook; ; wait = min(2*wait, moveLook) {
+	for warned, wait, most := false, firstLook, moveLook; ; wait = min(2*wait, most) {
 		if end.HeldStill == nil {
 			if last := w.progress(ctx, id); last.HeldStill != nil && last.GetTo() == end.To {
 				held := time.Duration(last.GetHeldStill()) * time.Millisecond
@@ -256,9 +258,10 @@ func (w *worker) follow(ctx context.Context, machine *clusterpb.Placed) (end Mov
 				switched = time.Now()
 			}
 			if time.Since(switched) > w.p.arriveTime && !warned {
-				warned = true
+				warned, most = true, stuckLook
 				w.event(corev1.EventTypeWarning, state.ReasonMoveStuck, "The machine %s is between two workers: %s does not say that it runs there. "+
-					"If it does not come to it, bring it back with: vx machine back %s", id, now.GetOn(), id)
+					"If it does not come to it, bring it back with: vx machine back %s. virtax refuses that while %s does not answer. "+
+					"Make sure then that %s does not run the machine, as by switching that server off, and add --silent", id, now.GetOn(), id, now.GetOn(), now.GetOn())
 			}
 		case now.Moving != nil:
 			end.settle(now.GetMoving())
