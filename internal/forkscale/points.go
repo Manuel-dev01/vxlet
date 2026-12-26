@@ -49,10 +49,10 @@ type ReplicaSetView struct {
 // and is empty in every other state.
 //
 // A crash between a capture and its answer can leave more than one point. The most usable one is
-// chosen, then the oldest, then the one with the lowest id; Extras gives the others. inputsHash is
-// that of a pod that would start now. A point is never good for an empty one.
-func DeriveState(points []*modelpb.Point, rs ReplicaSetView, inputsHash string) (State, *modelpb.Point, string) {
-	chosen, _ := choose(points, rs, inputsHash)
+// chosen, then the oldest, then the one with the lowest id; Extras gives the others. now is
+// what a pod gets that would start now. No point is good while that is not known.
+func DeriveState(points []*modelpb.Point, rs ReplicaSetView, now Now) (State, *modelpb.Point, string) {
+	chosen, _ := choose(points, rs, now)
 	if chosen == nil {
 		return StateNone, nil, ""
 	}
@@ -63,8 +63,8 @@ func DeriveState(points []*modelpb.Point, rs ReplicaSetView, inputsHash string) 
 // second captures, and points of a template hash the ReplicaSet no longer has. Points whose labels
 // do not say they are this ReplicaSet's are never among them. An invalid point that was chosen is
 // not either, though it is to be removed too.
-func Extras(points []*modelpb.Point, rs ReplicaSetView, inputsHash string) []*modelpb.Point {
-	_, extras := choose(points, rs, inputsHash)
+func Extras(points []*modelpb.Point, rs ReplicaSetView, now Now) []*modelpb.Point {
+	_, extras := choose(points, rs, now)
 	return extras
 }
 
@@ -74,7 +74,7 @@ type judged struct {
 	why   string
 }
 
-func choose(points []*modelpb.Point, rs ReplicaSetView, inputsHash string) (*judged, []*modelpb.Point) {
+func choose(points []*modelpb.Point, rs ReplicaSetView, now Now) (*judged, []*modelpb.Point) {
 	// Without these three, points that lack a label would match.
 	if rs.Cluster == "" || rs.UID == "" || rs.TemplateHash == "" {
 		return nil, nil
@@ -95,7 +95,7 @@ func choose(points []*modelpb.Point, rs ReplicaSetView, inputsHash string) (*jud
 			extras = append(extras, point)
 			continue
 		}
-		is, why := judge(point, rs, inputsHash)
+		is, why := judge(point, rs, now)
 		current = append(current, judged{point, is, why})
 	}
 	var chosen *judged
@@ -123,7 +123,7 @@ func older(a, b *modelpb.Point) int {
 }
 
 // judge says what state one point is in.
-func judge(point *modelpb.Point, rs ReplicaSetView, inputsHash string) (State, string) {
+func judge(point *modelpb.Point, rs ReplicaSetView, now Now) (State, string) {
 	labels := point.GetLabels()
 	if rs.Gone {
 		return StateInvalid, "the ReplicaSet is gone"
@@ -141,8 +141,8 @@ func judge(point *modelpb.Point, rs ReplicaSetView, inputsHash string) (State, s
 	switch captured := labels[state.LabelInputsHash]; {
 	case captured == "":
 		return StateInvalid, "the point does not say what inputs it was captured with"
-	case captured != inputsHash:
-		return StateInvalid, fmt.Sprintf("the pod's image, environment or agent has changed since the capture: the inputs hash was %s and is now %q", captured, inputsHash)
+	case !now.Same(captured):
+		return StateInvalid, fmt.Sprintf("the pod's image, environment, files or agent has changed since the capture: the inputs hash was %s and is now %q", captured, now.Label)
 	}
 	switch {
 	case !point.GetReady():

@@ -3,6 +3,7 @@ package forkscale
 import (
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,8 @@ import (
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	machinepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/machine"
+	pointpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/point"
+	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 	"github.com/Manuel-dev01/vxlet/virtax-go/testing/fakecontrol"
 )
 
@@ -309,59 +312,195 @@ func TestNextWhenTheAPIFails(t *testing.T) {
 	})
 }
 
-func TestInputsOf(t *testing.T) {
+func TestNow(t *testing.T) {
 	object := func(name, version string) metav1.ObjectMeta {
-		return metav1.ObjectMeta{Name: name, ResourceVersion: version}
+		return metav1.ObjectMeta{Name: name, Namespace: "default", ResourceVersion: version}
 	}
 	yes := true
+	named := func(name string) corev1.LocalObjectReference { return corev1.LocalObjectReference{Name: name} }
 	pod := podOf(0, func(p *corev1.Pod) {
 		p.Spec.Containers[0].Env = []corev1.EnvVar{
 			{Name: "MODE", Value: "fast"},
-			{Name: "PASSWORD", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "db"}, Key: "password"}}},
-			{Name: "LATER", ValueFrom: &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "later"}, Key: "x", Optional: &yes}}},
+			{Name: "PASSWORD", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: named("db"), Key: "password"}}},
+			{Name: "LATER", ValueFrom: &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{LocalObjectReference: named("later"), Key: "x", Optional: &yes}}},
+			{Name: "URL", Value: "http://$(NEW_SERVICE_HOST)"},
 		}
-		p.Spec.Containers[0].EnvFrom = []corev1.EnvFromSource{{ConfigMapRef: &corev1.ConfigMapEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "settings"}}}}
+		p.Spec.Containers[0].EnvFrom = []corev1.EnvFromSource{{ConfigMapRef: &corev1.ConfigMapEnvSource{LocalObjectReference: named("settings")}}}
+		p.Spec.Volumes = []corev1.Volume{
+			{Name: "tls", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "tls"}}},
+			{Name: "rules", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: named("rules"), Optional: &yes}}},
+			{Name: "all", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{
+				{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Path: "token"}},
+				{Secret: &corev1.SecretProjection{LocalObjectReference: named("key")}},
+				{ConfigMap: &corev1.ConfigMapProjection{LocalObjectReference: named("ca")}},
+			}}}},
+			{Name: "scratch", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		}
 	})
-	in := func(configVersion, color, secretVersion, password string) mapping.Input {
-		return mapping.Input{Pod: pod, Objects: mapping.Objects{
-			ConfigMaps: map[string]*corev1.ConfigMap{"settings": {ObjectMeta: object("settings", configVersion), Data: map[string]string{"COLOR": color}}},
-			Secrets:    map[string]*corev1.Secret{"db": {ObjectMeta: object("db", secretVersion), Data: map[string][]byte{"password": []byte(password)}}},
-		}}
+	service := func(name, ip string, second int64) *corev1.Service {
+		return &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", CreationTimestamp: metav1.Unix(second, 0)},
+			Spec:       corev1.ServiceSpec{ClusterIP: ip, Ports: []corev1.ServicePort{{Port: 80}}},
+		}
 	}
-	got, err := InputsOf(in("7", "red", "3", "hunter2"), "sha256:abc", "0.1")
-	if err != nil {
-		t.Fatal(err)
+	input := func(changes ...func(*mapping.Objects)) mapping.Input {
+		objects := mapping.Objects{
+			ConfigMaps: map[string]*corev1.ConfigMap{
+				"settings": {ObjectMeta: object("settings", "7"), Data: map[string]string{"COLOR": "red"}}, "ca": {ObjectMeta: object("ca", "1")},
+			},
+			Secrets: map[string]*corev1.Secret{
+				"db": {ObjectMeta: object("db", "3"), Data: map[string][]byte{"password": []byte("hunter2")}}, "tls": {ObjectMeta: object("tls", "4")},
+				"key": {ObjectMeta: object("key", "5")}, "unused": {ObjectMeta: object("unused", "6")},
+			},
+			Services: []*corev1.Service{service("kubernetes", "10.43.0.1", 10), service("db", "10.43.0.2", 20)},
+		}
+		for _, change := range changes {
+			change(&objects)
+		}
+		return mapping.Input{Pod: pod, Objects: objects}
 	}
-	want := Inputs{ImageDigest: "sha256:abc", AgentVersion: "0.1", Env: got.Env, Objects: map[ObjectRef]string{
-		{"ConfigMap", "settings"}: "7", {"ConfigMap", "later"}: "", {"Secret", "db"}: "3"}}
-	if !maps.Equal(got.Objects, want.Objects) || got.ImageDigest != want.ImageDigest || got.AgentVersion != want.AgentVersion {
-		t.Errorf("got %+v, want %+v", got, want)
-	}
-	if _, there := got.Env["PASSWORD"]; there || got.Env["MODE"] != "fast" || got.Env["COLOR"] != "red" {
-		t.Errorf("the variables %v", got.Env)
-	}
-	base := InputsHash(got)
-	for _, c := range []struct {
-		name string
-		in   mapping.Input
-		same bool
-	}{
-		{"nothing changed", in("7", "red", "3", "hunter2"), true},
-		{"a value of a Secret, with its version kept", in("7", "red", "3", "secret"), true},
-		{"a new version of the Secret", in("7", "red", "4", "hunter2"), false},
-		{"a new version of the ConfigMap", in("8", "blue", "3", "hunter2"), false},
-	} {
-		now, err := InputsOf(c.in, "sha256:abc", "0.1")
+	gets := func(in mapping.Input) Now {
+		t.Helper()
+		got, err := NowOf(in, "sha256:abc", "0.1")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if (InputsHash(now) == base) != c.same {
-			t.Errorf("%s: the hash is the same: %v, want %v", c.name, !c.same, c.same)
+		return got
+	}
+	was := gets(input())
+	want := map[ObjectRef]string{
+		{"ConfigMap", "settings"}: "7", {"ConfigMap", "later"}: "",
+		{"Secret", "db"}: "3",
+	}
+	if !maps.Equal(was.inputs.Objects, want) || was.inputs.ImageDigest != "sha256:abc" || was.inputs.AgentVersion != "0.1" {
+		t.Errorf("got %+v, want the objects %v", was.inputs, want)
+	}
+	if env := was.inputs.Env; env["PASSWORD"] != "" || env["MODE"] != "fast" || env["COLOR"] != "red" || env["DB_SERVICE_HOST"] != "10.43.0.2" {
+		t.Errorf("the variables %v", env)
+	}
+	if !strings.HasSuffix(was.Label, "-20") {
+		t.Errorf("the label %s does not say when the newest Service was made", was.Label)
+	}
+
+	secret := func(name, version string) func(*mapping.Objects) {
+		return func(o *mapping.Objects) {
+			o.Secrets[name] = &corev1.Secret{ObjectMeta: object(name, version), Data: map[string][]byte{"password": []byte("hunter3")}}
 		}
 	}
-	if _, err := InputsOf(mapping.Input{Pod: pod}, "sha256:abc", "0.1"); err == nil || strings.Contains(err.Error(), "hunter2") {
+	configMap := func(name, version string) func(*mapping.Objects) {
+		return func(o *mapping.Objects) { o.ConfigMaps[name] = &corev1.ConfigMap{ObjectMeta: object(name, version)} }
+	}
+	services := func(services ...*corev1.Service) func(*mapping.Objects) {
+		return func(o *mapping.Objects) { o.Services = services }
+	}
+	first, db := service("kubernetes", "10.43.0.1", 10), service("db", "10.43.0.2", 20)
+	for _, c := range []struct {
+		name   string
+		change func(*mapping.Objects)
+		why    string // empty when it is the same
+	}{
+		{"nothing", func(*mapping.Objects) {}, ""},
+		{"a Secret that it does not use", secret("unused", "9"), ""},
+		{"a Secret in a variable", secret("db", "9"), "the Secret db"},
+		{"a ConfigMap in variables", configMap("settings", "9"), "the ConfigMap settings"},
+		{"a Service more", services(first, db, service("more", "10.43.0.3", 30)), ""},
+		{"a Service more, that a variable names", services(first, db, service("new", "10.43.0.3", 30)), ""},
+		{"a Service with another port", services(first, func() *corev1.Service { s := db.DeepCopy(); s.Spec.Ports[0].Port = 81; return s }()), "the variable DB_PORT"},
+		{"a Service less", services(first), "the variable DB_PORT"},
+		{"a Service made anew", services(first, service("db", "10.43.0.9", 40)), "the variable DB_PORT"},
+		{"a Service less and one more", services(first, service("more", "10.43.0.3", 30)), "the variable DB_PORT"},
+		{"a Service of the same second, seen late", services(first, db, service("more", "10.43.0.3", 20)), "?"}, // which is only slow
+	} {
+		now := gets(input(c.change))
+		if got := now.Same(was.Label); got != (c.why == "") {
+			t.Errorf("%s: it is the same: %v", c.name, got)
+		}
+		if why := strings.Join(now.changedSince(was), ", "); why != c.why && c.why != "?" {
+			t.Errorf("%s: told as %q, want %q", c.name, why, c.why)
+		}
+		if !now.Same(now.Label) {
+			t.Errorf("%s: it is not the same as itself", c.name)
+		}
+	}
+	for _, label := range []string{"", "0123456789abcdef", "0123456789abcdef-20", "-", "resized"} {
+		if was.Same(label) {
+			t.Errorf("it is the same as %q", label)
+		}
+	}
+	if (Now{}).Same("") {
+		t.Error("nothing known is the same as nothing known")
+	}
+	if _, err := NowOf(mapping.Input{Pod: pod}, "sha256:abc", "0.1"); err == nil || strings.Contains(err.Error(), "hunter2") {
 		t.Errorf("a pod whose Secret is not there: %v", err)
 	}
+}
+
+// Services come and go while the replicas of a Deployment run. Only a new one leaves the point as it is, and a
+// replica that runs can still be captured.
+func TestServiceMore(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		services := []*corev1.Service{}
+		add := func(name string) {
+			services = append(services, &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", CreationTimestamp: metav1.Now()},
+				Spec:       corev1.ServiceSpec{ClusterIP: "10.43.0." + name[1:], Ports: []corev1.ServicePort{{Port: 80}}},
+			})
+			time.Sleep(time.Second)
+		}
+		gets := func(pod *corev1.Pod) Now {
+			now, err := NowOf(mapping.Input{Pod: pod, Objects: mapping.Objects{Services: services}}, "sha256:abc", "0.1")
+			r.must(err)
+			return now
+		}
+		fork := func(pod *corev1.Pod) *modelpb.Point {
+			t.Helper()
+			got, point, err := r.Scaler.Next(t.Context(), pod, gets(pod))
+			if err != nil || got.Action != ActionFork {
+				t.Fatalf("%s: %+v, %v\n%s", pod.Name, got, err, r.said())
+			}
+			return point
+		}
+		add("s1")
+		pods := podsOf(0, 5)
+		r.add(pods...)
+		if got, _, err := r.Scaler.Next(t.Context(), pods[0], gets(pods[0])); err != nil || got.Action != ActionCold {
+			t.Fatalf("%+v, %v", got, err)
+		}
+		source := r.cold(pods[0], gets(pods[0]).Label)
+		add("s2") // before the capture, and others wait all the same
+		if got, _, err := r.Scaler.Next(t.Context(), pods[1], gets(pods[1])); err != nil || got.Action != ActionWait {
+			t.Fatalf("%+v, %v", got, err)
+		}
+		r.Scaler.Ready(pods[0], source, gets(pods[0]))
+		synctest.Wait()
+		add("s3")
+		time.Sleep(10 * time.Minute)
+		first := fork(pods[1])
+		r.restart()
+		fork(pods[2])
+
+		// The point is lost, and is made again of the replica that runs.
+		_, err := r.api.Point.Remove(t.Context(), &pointpb.RemoveRequest{Point: first.GetId()})
+		r.must(err)
+		time.Sleep(time.Minute)
+		r.Scaler.Ready(pods[0], source, gets(pods[0]))
+		synctest.Wait()
+		if second := fork(pods[3]); second.GetId() == first.GetId() || second.GetOf() != source.GetId() {
+			t.Errorf("the second point is %v", second)
+		}
+		if slices.Contains(r.reasons(), EventPaused) {
+			t.Errorf("events %v", r.events)
+		}
+
+		services = services[1:]
+		if got, _, err := r.Scaler.Next(t.Context(), pods[4], gets(pods[4])); err != nil || got.Action == ActionFork {
+			t.Errorf("a Service that the source had is gone: %+v, %v", got, err)
+		}
+		synctest.Wait()
+		if last := r.events[len(r.events)-1]; last.reason != EventPaused || !strings.Contains(last.message, "the variable S1_PORT") {
+			t.Errorf("the last event is %+v", last)
+		}
+	}, fakecontrol.PointsReadyAtOnce())
 }
 
 func TestHolds(t *testing.T) {

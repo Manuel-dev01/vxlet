@@ -47,16 +47,12 @@ func (p *Provider) ForksChanged(rs types.UID) {
 // scales says whether the pod is one that scales by fork.
 func (w *worker) scales(pod *corev1.Pod) bool { return w.p.Forks != nil && forkscale.Wants(pod) }
 
-// inputs is the hash of what a pod that scales by fork gets from outside its template, and empty for any other.
-func (w *worker) inputs(pod *corev1.Pod, objects mapping.Objects, digest string) (string, error) {
+// inputs is what a pod that scales by fork gets from outside its template, and nothing for any other.
+func (w *worker) inputs(pod *corev1.Pod, objects mapping.Objects, digest string) (forkscale.Now, error) {
 	if !w.scales(pod) {
-		return "", nil
+		return forkscale.Now{}, nil
 	}
-	inputs, err := forkscale.InputsOf(mapping.Input{Pod: pod, Objects: objects, Cluster: w.p.Cluster}, digest, w.p.AgentVersion)
-	if err != nil {
-		return "", err
-	}
-	return forkscale.InputsHash(inputs), nil
+	return forkscale.NowOf(mapping.Input{Pod: pod, Objects: objects, Cluster: w.p.Cluster}, digest, w.p.AgentVersion)
 }
 
 // digestNow is the digest that a new pod with this one's image would run, as far as it is known here.
@@ -78,9 +74,9 @@ func (w *worker) offer(pod *corev1.Pod, machine *clusterpb.Placed) {
 	}
 	objects, err := w.p.objects(pod.Namespace)
 	if err == nil {
-		var hash string
-		if hash, err = w.inputs(pod, objects, w.digestNow(pod)); err == nil {
-			w.p.Forks.Ready(pod, machine, hash)
+		var gets forkscale.Now
+		if gets, err = w.inputs(pod, objects, w.digestNow(pod)); err == nil {
+			w.p.Forks.Ready(pod, machine, gets)
 		}
 	}
 	if err != nil { // a new pod could not start either, and says so

@@ -626,14 +626,14 @@ func (w *worker) create(ctx context.Context, pod *corev1.Pod) (time.Duration, er
 		return 0, err
 	}
 	digest := image.GetLabels()[state.LabelImageDigest]
-	hash, err := w.inputs(pod, objects, digest)
+	gets, err := w.inputs(pod, objects, digest)
 	if err != nil {
 		return 0, err
 	}
 	var point *modelpb.Point
-	if hash != "" {
+	if gets.Label != "" {
 		var next forkscale.Decision
-		if next, point, err = w.p.Forks.Next(ctx, pod, hash); err != nil {
+		if next, point, err = w.p.Forks.Next(ctx, pod, gets); err != nil {
 			return 0, err
 		}
 		if next.Action == forkscale.ActionWait {
@@ -646,7 +646,7 @@ func (w *worker) create(ctx context.Context, pod *corev1.Pod) (time.Duration, er
 	}
 	w.waits = nil
 
-	err = w.start(ctx, pod, image, objects, point, hash)
+	err = w.start(ctx, pod, image, objects, point, gets.Label)
 	if err != nil {
 		w.drop()
 	}
@@ -662,13 +662,13 @@ func (w *worker) create(ctx context.Context, pod *corev1.Pod) (time.Duration, er
 // errChanged says that the pod would get something else by now than when it was said how it starts.
 var errChanged = errors.New("what the pod gets has changed")
 
-// start makes the pod's machine from a point, or from the image when there is none. hash is of what the pod
+// start makes the pod's machine from a point, or from the image when there is none. label is of what the pod
 // was to get when that was decided, which objects have.
 func (w *worker) start(
-	ctx context.Context, pod *corev1.Pod, image *modelpb.Disk, objects mapping.Objects, point *modelpb.Point, hash string,
+	ctx context.Context, pod *corev1.Pod, image *modelpb.Disk, objects mapping.Objects, point *modelpb.Point, label string,
 ) error {
 	// The stores are filled meanwhile. A fork needs them only once it runs.
-	making, err := w.make(ctx, pod, mapping.Input{Objects: objects, Image: image.GetSays(), Beside: besideInput(w.several.disks), InputsHash: hash})
+	making, err := w.make(ctx, pod, mapping.Input{Objects: objects, Image: image.GetSays(), Beside: besideInput(w.several.disks), InputsHash: label})
 	if err != nil {
 		return err
 	}
@@ -706,7 +706,7 @@ func (w *worker) start(
 			}
 		}
 	}
-	machine, err := w.ask(ctx, pod, image, request, hash)
+	machine, err := w.ask(ctx, pod, image, request, label)
 	if err != nil {
 		if point == nil { // a fork names none of them yet
 			w.p.forgetStores(err, making.stores)
@@ -737,7 +737,7 @@ func (w *worker) start(
 }
 
 // ask has the cluster make the machine, when it is this pod's turn and the pod would still get the same.
-func (w *worker) ask(ctx context.Context, pod *corev1.Pod, image *modelpb.Disk, request *machinepb.CreateRequest, hash string) (*clusterpb.Placed, error) {
+func (w *worker) ask(ctx context.Context, pod *corev1.Pod, image *modelpb.Disk, request *machinepb.CreateRequest, label string) (*clusterpb.Placed, error) {
 	select {
 	case w.p.creating <- struct{}{}:
 		defer func() { <-w.p.creating }()
@@ -746,7 +746,7 @@ func (w *worker) ask(ctx context.Context, pod *corev1.Pod, image *modelpb.Disk, 
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	if hash != "" {
+	if label != "" {
 		objects, err := w.p.objects(pod.Namespace)
 		if err != nil {
 			return nil, err
@@ -755,7 +755,7 @@ func (w *worker) ask(ctx context.Context, pod *corev1.Pod, image *modelpb.Disk, 
 		if err != nil {
 			return nil, err
 		}
-		if now != hash {
+		if !now.Same(label) {
 			return nil, errChanged
 		}
 	}

@@ -123,13 +123,13 @@ func TestDeriveState(t *testing.T) {
 			if c.rs != nil {
 				rs = *c.rs
 			}
-			current := hash
+			current := Now{Label: hash}
 			switch c.hash {
 			case "":
 			case "none":
-				current = ""
+				current = Now{}
 			default:
-				current = c.hash
+				current.Label = c.hash
 			}
 			for _, order := range []string{"as given", "reversed"} {
 				is, p, why := DeriveState(c.points, rs, current)

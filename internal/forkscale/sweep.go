@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -67,6 +69,7 @@ func (s *Scaler) sweep(ctx context.Context) error {
 
 	var tell []types.UID
 	var doomed []*modelpb.Point
+	paused := map[owner]string{}
 	s.mu.Lock()
 	for uid := range s.sets {
 		if _, there := sets[uid]; !there {
@@ -75,8 +78,11 @@ func (s *Scaler) sweep(ctx context.Context) error {
 	}
 	now := time.Now()
 	for uid, points := range sets {
-		more, changed := s.review(uid, found[uid], points, now)
+		more, changed, why := s.review(uid, found[uid], points, now)
 		doomed = append(doomed, more...)
+		if why != "" {
+			paused[s.sets[uid].rs] = why
+		}
 		if changed {
 			tell = append(tell, uid)
 		}
@@ -84,6 +90,9 @@ func (s *Scaler) sweep(ctx context.Context) error {
 	s.prune(points, now)
 	s.mu.Unlock()
 
+	for rs, why := range paused {
+		s.event(rs, corev1.EventTypeNormal, EventPaused, why)
+	}
 	for _, uid := range tell {
 		s.tell(uid)
 	}
@@ -120,9 +129,9 @@ func (s *Scaler) replicaSets() (map[types.UID]*appsv1.ReplicaSet, error) {
 }
 
 // surplus are the points that a ReplicaSet has no use for, and why.
-func surplus(points []*modelpb.Point, rs ReplicaSetView, hash string) (old []*modelpb.Point, why string) {
-	is, chosen, why := DeriveState(points, rs, hash)
-	old = Extras(points, rs, hash)
+func surplus(points []*modelpb.Point, rs ReplicaSetView, gets Now) (old []*modelpb.Point, why string) {
+	is, chosen, why := DeriveState(points, rs, gets)
+	old = Extras(points, rs, gets)
 	if is == StateInvalid {
 		return append(old, chosen), why
 	}
@@ -130,8 +139,9 @@ func surplus(points []*modelpb.Point, rs ReplicaSetView, hash string) (old []*mo
 }
 
 // review looks at one ReplicaSet and its points. It gives the points to remove, marked as such, and says
-// whether its pods should be looked at again. With s.mu held.
-func (s *Scaler) review(uid types.UID, found *appsv1.ReplicaSet, points []*modelpb.Point, now time.Time) (doomed []*modelpb.Point, changed bool) {
+// whether its pods should be looked at again, and once why new ones do not start from its point any more. With s.mu
+// held.
+func (s *Scaler) review(uid types.UID, found *appsv1.ReplicaSet, points []*modelpb.Point, now time.Time) (doomed []*modelpb.Point, changed bool, paused string) {
 	set := s.sets[uid]
 	if set == nil {
 		set = s.set(owner{uid: uid})
@@ -155,10 +165,19 @@ func (s *Scaler) review(uid types.UID, found *appsv1.ReplicaSet, points []*model
 	}
 
 	current := s.current(points)
-	if set.hash == "" {
-		set.hash = newestHash(current, s.view(set.rs)) // no pod said since the start; the last capture is the best guess
+	if set.now.Label == "" {
+		set.now = newest(current, s.view(set.rs)) // no pod said since the start; the last capture is the best guess
 	}
-	is, chosen, _ := DeriveState(current, s.view(set.rs), set.hash)
+	is, chosen, _ := DeriveState(current, s.view(set.rs), set.now)
+	if is == StateInvalid && found != nil && set.outdated(chosen) && set.paused != chosen.GetId() {
+		set.paused = chosen.GetId()
+		what := "what its pods get from outside their template"
+		if len(set.why) > 0 {
+			what = strings.Join(set.why, ", ")
+		}
+		paused = fmt.Sprintf("new pods are not forked from the pod %s any more, since there was a change after it had started: %s. The next new pod starts from its image, and is captured for those after it",
+			chosen.GetLabels()[state.LabelPod], what)
+	}
 	seen := ""
 	if is != StateNone && is != StateInvalid {
 		seen = chosen.GetId()
@@ -176,7 +195,7 @@ func (s *Scaler) review(uid types.UID, found *appsv1.ReplicaSet, points []*model
 
 	// The controller before this one may have been making forks, and their leases went with it.
 	if now.Sub(s.began) < leaseTime {
-		return nil, changed
+		return nil, changed, paused
 	}
 	var old []*modelpb.Point
 	var why string
@@ -188,7 +207,7 @@ func (s *Scaler) review(uid types.UID, found *appsv1.ReplicaSet, points []*model
 	case !set.empty.IsZero() && now.Sub(set.empty) >= emptyTime:
 		old, why = current, "its ReplicaSet has had no replicas for a while"
 	default:
-		old, why = surplus(current, s.view(set.rs), set.hash)
+		old, why = surplus(current, s.view(set.rs), set.now)
 	}
 	for _, point := range old {
 		if s.spared(set, point, now) {
@@ -202,7 +221,7 @@ func (s *Scaler) review(uid types.UID, found *appsv1.ReplicaSet, points []*model
 			doomed = append(doomed, point) // also one whose removal failed before
 		}
 	}
-	return doomed, changed
+	return doomed, changed, paused
 }
 
 // spared says whether a point of no more use has to stay for now. With s.mu held.
@@ -218,9 +237,14 @@ func (s *Scaler) spared(set *set, point *modelpb.Point, now time.Time) bool {
 	if !point.GetReady() && now.Sub(point.GetMade().AsTime()) < captureTime {
 		return true // it is still being written
 	}
-	_, givenUp := point.GetLabels()[LabelInvalid]
-	other := point.GetLabels()[state.LabelInputsHash] != set.hash && point.GetLabels()[state.LabelTemplateHash] == set.rs.template
-	return !givenUp && point.Doubtful == nil && other && now.Sub(set.since) < hashGrace
+	return set.outdated(point) && now.Sub(set.since) < hashGrace
+}
+
+// outdated says that nothing is wrong with a point but that pods get something else by now.
+func (set *set) outdated(point *modelpb.Point) bool {
+	has := point.GetLabels()
+	_, givenUp := has[LabelInvalid]
+	return !givenUp && point.Failed == nil && point.Doubtful == nil && has[state.LabelTemplateHash] == set.rs.template && !set.now.Same(has[state.LabelInputsHash])
 }
 
 func templateHash(rs *appsv1.ReplicaSet) string {
@@ -230,16 +254,16 @@ func templateHash(rs *appsv1.ReplicaSet) string {
 	return rs.Spec.Template.Labels[appsv1.DefaultDeploymentUniqueLabelKey]
 }
 
-// newestHash is the inputs hash of the newest point that would do for it.
-func newestHash(points []*modelpb.Point, rs ReplicaSetView) string {
+// newest is what the pod got that the newest point is of which would do. Only the label of that is known.
+func newest(points []*modelpb.Point, rs ReplicaSetView) Now {
 	points = slices.SortedFunc(slices.Values(points), older)
 	for _, point := range slices.Backward(points) {
-		hash := point.GetLabels()[state.LabelInputsHash]
-		if is, _, _ := DeriveState([]*modelpb.Point{point}, rs, hash); is != StateNone && is != StateInvalid {
-			return hash
+		got := Now{Label: point.GetLabels()[state.LabelInputsHash]}
+		if is, _, _ := DeriveState([]*modelpb.Point{point}, rs, got); is != StateNone && is != StateInvalid {
+			return got
 		}
 	}
-	return ""
+	return Now{}
 }
 
 // remove removes a point. When that fails, it is tried again at the next sweep.
@@ -302,9 +326,9 @@ func (s *Scaler) prune(points []*modelpb.Point, now time.Time) {
 				delete(set.pods, pod)
 			}
 		}
-		for hash, first := range set.cold {
-			if hash != set.hash && now.Sub(first.since) > forgetTime {
-				delete(set.cold, hash)
+		for pod, one := range set.cold {
+			if !set.now.Same(one.label) && now.Sub(one.since) > forgetTime {
+				delete(set.cold, pod)
 			}
 		}
 		if !set.working && !set.missing.IsZero() && now.Sub(set.missing) > missingTime && set.seen == "" {
