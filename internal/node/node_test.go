@@ -17,6 +17,7 @@ import (
 
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
+	clusterapi "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/cluster"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 	"github.com/Manuel-dev01/vxlet/virtax-go/testing/fakecontrol"
 )
@@ -129,7 +130,7 @@ func TestCapacity(t *testing.T) {
 		{"no worker of the architecture", arm64, without(nil), 0, 0, 0, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			all, free := capacity(Config{Cluster: "test", Architecture: test.architecture}, test.members, machines)
+			all, free := capacity(Config{Cluster: "test", Architecture: test.architecture}, test.members, machines, nil)
 			if got := all.Memory().Value(); got != test.capacity*gib {
 				t.Errorf("capacity %v GiB, want %d", float64(got)/gib, test.capacity)
 			}
@@ -139,6 +140,79 @@ func TestCapacity(t *testing.T) {
 			for _, list := range []corev1.ResourceList{all, free} {
 				if list.Cpu().Value() != test.cpus || list.Pods().Value() != test.pods {
 					t.Errorf("%v processors and %v pods, want %d and %d", list.Cpu(), list.Pods(), test.cpus, test.pods)
+				}
+			}
+		})
+	}
+}
+
+// The pods of a worker that is lost are still taken off the node's room by the scheduler. What they have counts on, so
+// that the room on the other worker can be used.
+func TestCapacityWithPodsOnADeadWorker(t *testing.T) {
+	worker := func(name string, health clusterpb.Health) *clusterpb.Member {
+		return &clusterpb.Member{
+			Node: &clusterpb.Learner{Kind: &clusterpb.Learner_Worker{Worker: &clusterpb.Worker{Name: name}}},
+			Cpus: proto.Uint32(8), MemoryTotal: proto.Uint64(8 * gib), Health: health,
+		}
+	}
+	machine := func(on string, labels state.Labels) *clusterpb.Placed {
+		return &clusterpb.Placed{Shape: &modelpb.Shape{Cpus: 2, Memory: 3 * gib}, Labels: labels, On: &on}
+	}
+	pod := state.ForPod("test", state.RolePod, state.Pod{UID: "1"})
+	all, free := capacity(Config{Cluster: "test"}, []*clusterpb.Member{
+		worker("worker-1", clusterpb.Health_HEALTH_ALIVE), worker("worker-2", clusterpb.Health_HEALTH_DEAD),
+	}, []*clusterpb.Placed{machine("worker-1", pod), machine("worker-2", pod), machine("worker-2", pod), machine("worker-2", nil)}, nil)
+	for _, list := range []corev1.ResourceList{all, free} {
+		if got := list.Memory().Value(); got != (2*8+2*3)*gib {
+			t.Errorf("%v GiB, want 16 of the one that lives and 6 of the pods on the other", float64(got)/gib)
+		}
+		if got := list.Cpu().Value(); got != 8+2*2 {
+			t.Errorf("%d processors, want 12", got)
+		}
+	}
+}
+
+func TestStorage(t *testing.T) {
+	pool := func(reserve uint64, volumes ...*clusterapi.PoolVolumeSeen) *clusterapi.PoolAnswer {
+		return &clusterapi.PoolAnswer{Reserve: reserve * gib, Volumes: volumes}
+	}
+	volume := func(size, used uint64) *clusterapi.PoolVolumeSeen {
+		return &clusterapi.PoolVolumeSeen{Size: size * gib, Used: used * gib}
+	}
+	const no, yes = corev1.ConditionFalse, corev1.ConditionTrue
+	for _, test := range []struct {
+		name               string
+		pool               *clusterapi.PoolAnswer
+		before, pressure   corev1.ConditionStatus
+		capacity, allocate int64 // GiB; nothing is said when there is no capacity
+	}{
+		{"nobody has said", nil, no, no, 0, 0},
+		{"a pool with no volumes yet", pool(0), no, no, 0, 0},
+		{"an empty pool", pool(64, volume(1024, 0)), no, no, 1024, 960},
+		{"what is in use is not taken off", pool(64, volume(1024, 500)), no, no, 1024, 960},
+		{"two volumes", pool(100, volume(1024, 1024), volume(1024, 100)), no, no, 2048, 1948},
+		{"down to the reserve", pool(64, volume(1024, 960)), no, yes, 1024, 960},
+		{"a little above it", pool(64, volume(1024, 959)), no, no, 1024, 960},
+		{"a little above it, and it was full", pool(64, volume(1024, 959)), yes, yes, 1024, 960},
+		{"there is room again", pool(64, volume(1024, 900)), yes, no, 1024, 960},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			node := NodeSpec(Config{Address: relay})
+			set(&node, corev1.NodeDiskPressure, test.before, "", "")
+			all, free := capacity(Config{}, nil, nil, test.pool)
+			pressure(&node, test.pool)
+			if got := all.StorageEphemeral().Value(); got != test.capacity*gib {
+				t.Errorf("capacity %d GiB, want %d", got/gib, test.capacity)
+			}
+			if got := free.StorageEphemeral().Value(); got != test.allocate*gib {
+				t.Errorf("allocatable %d GiB, want %d", got/gib, test.allocate)
+			}
+			if _, said := all[corev1.ResourceEphemeralStorage]; said != (test.capacity > 0) {
+				t.Errorf("the storage is in the capacity: %v", said)
+			}
+			for _, c := range node.Status.Conditions {
+				if c.Type == corev1.NodeDiskPressure && c.Status != test.pressure {
+					t.Errorf("DiskPressure is %s, want %s", c.Status, test.pressure)
 				}
 			}
 		})
@@ -191,7 +265,11 @@ func TestNodeFollowsVirtax(t *testing.T) {
 			return node
 		}
 		time.Sleep(time.Second)
-		look(corev1.ConditionTrue, ReasonReady, 128)
+		if got := look(corev1.ConditionTrue, ReasonReady, 128).Status.Allocatable.StorageEphemeral().Value(); got != (1024-64)*gib {
+			t.Errorf("%d GiB of storage are allocatable, want those of the pool without its reserve", got/gib)
+		}
+		// A cluster that does not say how large its pool is makes no worse node.
+		control.Override("Cluster.Pool", func(context.Context, proto.Message) (proto.Message, error) { return nil, fakecontrol.NoLeader() })
 
 		control.CapacityMemory(32*gib, 8)
 		time.Sleep(DefaultRefresh)

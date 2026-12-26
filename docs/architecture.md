@@ -46,6 +46,10 @@ flowchart LR
 
 There is one Kubernetes node for each processor architecture, `virtax-amd64` or `virtax-arm64` ([internal/node](../internal/node/node.go)). Its memory is the sum over the workers in service, each worker's memory times its overcommit, less what machines that are not pods were given. It is read again every 15 seconds. When virtax has not answered for a minute the node becomes `NotReady`.
 
+A worker that takes no new machines, as it is dead, drained or excluded, counts only for what its pods were given. The scheduler goes on taking those pods off the node's room for as long as they exist, and without this there would be no room for the pods that replace them.
+
+The node's `ephemeral-storage` is the size of virtax's storage pool, less the reserve that virtax keeps of it. What pods, volumes, images and ready-points have written is not taken off. The pool is shared by all workers, so with two architectures both nodes show all of it. A request only has the scheduler count: no pod is stopped for what it writes, and its root disk is no larger for it. The node has `DiskPressure` when no more than the reserve is free, since writes to disks wait then.
+
 The kubelet API answers only callers with a client certificate of the cluster's authority, or with a token that the API server accepts and allows ([auth.go](../internal/node/auth.go)). Its own certificate is signed by the cluster and renewed ([certificate.go](../internal/node/certificate.go)).
 
 ## The life of a pod
