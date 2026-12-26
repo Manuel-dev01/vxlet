@@ -24,8 +24,10 @@ type Inputs struct {
 	// goes into a label that anyone who can list points can read, and a short secret could be
 	// guessed from it.
 	Env map[string]string
-	// Objects gives the resourceVersion of each Secret and ConfigMap that the pod's variables use.
-	// An optional one that does not exist has an empty version, so that its creation counts as a change.
+	// Objects gives the resourceVersion of each Secret and ConfigMap that the pod uses, as variables or
+	// as files. An optional one that does not exist has an empty version, so that its creation counts
+	// as a change. Files are replaced in a running machine, but an application may have read them once,
+	// at its start: a fork would go on with the password from before.
 	Objects map[ObjectRef]string
 	// AgentVersion is that of vxlet-agent, which a fork keeps running from the point's memory.
 	AgentVersion string

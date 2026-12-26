@@ -92,5 +92,36 @@ func inputsOf(in mapping.Input, imageDigest, agentVersion string) (Inputs, error
 	for name, version := range sources.Secrets {
 		inputs.Objects[ObjectRef{"Secret", name}] = version
 	}
+	configMap := func(name string) {
+		ref := ObjectRef{"ConfigMap", name}
+		inputs.Objects[ref] = ""
+		if object := in.Objects.ConfigMaps[name]; object != nil {
+			inputs.Objects[ref] = object.ResourceVersion
+		}
+	}
+	secret := func(name string) {
+		ref := ObjectRef{"Secret", name}
+		inputs.Objects[ref] = ""
+		if object := in.Objects.Secrets[name]; object != nil {
+			inputs.Objects[ref] = object.ResourceVersion
+		}
+	}
+	for _, volume := range in.Pod.Spec.Volumes {
+		switch {
+		case volume.Secret != nil:
+			secret(volume.Secret.SecretName)
+		case volume.ConfigMap != nil:
+			configMap(volume.ConfigMap.Name)
+		case volume.Projected != nil:
+			for _, source := range volume.Projected.Sources {
+				if source.Secret != nil {
+					secret(source.Secret.Name)
+				}
+				if source.ConfigMap != nil {
+					configMap(source.ConfigMap.Name)
+				}
+			}
+		}
+	}
 	return inputs, nil
 }

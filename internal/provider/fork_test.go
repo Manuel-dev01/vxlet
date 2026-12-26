@@ -341,6 +341,39 @@ func TestForkInputs(t *testing.T) {
 	}
 }
 
+// An application may have read a file once, at its start. A replica that is made after the file has changed must not
+// go on from what it said before, and the first of these is the source of the others.
+func TestForkInputsInFiles(t *testing.T) {
+	r := newRig(t, fakecontrol.PointsReadyAtOnce())
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "db", UID: "cccc0000-0000-4000-8000-000000000002", ResourceVersion: "1"}, Data: map[string][]byte{"password": []byte("a")}}
+	_ = r.secrets.Add(secret)
+	reads := func(pod *corev1.Pod) {
+		pod.Spec.Volumes = []corev1.Volume{{Name: "db", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "db"}}}}
+		pod.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "db", MountPath: "/db"}}
+	}
+	first, second, third, fourth := replica(0, reads), replica(1, reads), replica(2, reads), replica(3, reads)
+	r.scale(first)
+	r.until("there is a point", func() bool { return len(r.points()) == 1 })
+	r.scale(second)
+	if got := r.machineOf(second).GetLabels()[state.LabelForkedFrom]; got != first.Name {
+		t.Fatalf("before the change the second is of %q", got)
+	}
+	secret = secret.DeepCopy()
+	secret.ResourceVersion, secret.Data["password"] = "2", []byte("b")
+	_ = r.secrets.Update(secret)
+	r.scale(third)
+	if forks(r.machineOf(third)) {
+		t.Error("it was forked from memory with the old password")
+	}
+	r.until("there is a point of the new one", func() bool {
+		return slices.ContainsFunc(r.points(), func(p *modelpb.Point) bool { return p.GetLabels()[state.LabelPod] == third.Name && p.GetReady() })
+	})
+	r.scale(fourth)
+	if got := r.machineOf(fourth).GetLabels()[state.LabelForkedFrom]; got != third.Name {
+		t.Errorf("the fourth is of %q, want one of %s", got, third.Name)
+	}
+}
+
 // A pod that is deleted while it is captured stops once its memory is in the pool.
 func TestDeletedWhileCaptured(t *testing.T) {
 	r := newRig(t)

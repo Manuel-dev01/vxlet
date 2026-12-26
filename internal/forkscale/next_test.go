@@ -369,8 +369,8 @@ func TestNow(t *testing.T) {
 	}
 	was := gets(input())
 	want := map[ObjectRef]string{
-		{"ConfigMap", "settings"}: "7", {"ConfigMap", "later"}: "",
-		{"Secret", "db"}: "3",
+		{"ConfigMap", "settings"}: "7", {"ConfigMap", "later"}: "", {"ConfigMap", "rules"}: "", {"ConfigMap", "ca"}: "1",
+		{"Secret", "db"}: "3", {"Secret", "tls"}: "4", {"Secret", "key"}: "5",
 	}
 	if !maps.Equal(was.inputs.Objects, want) || was.inputs.ImageDigest != "sha256:abc" || was.inputs.AgentVersion != "0.1" {
 		t.Errorf("got %+v, want the objects %v", was.inputs, want)
@@ -402,7 +402,11 @@ func TestNow(t *testing.T) {
 		{"nothing", func(*mapping.Objects) {}, ""},
 		{"a Secret that it does not use", secret("unused", "9"), ""},
 		{"a Secret in a variable", secret("db", "9"), "the Secret db"},
+		{"a Secret in a file", secret("tls", "9"), "the Secret tls"},
+		{"a Secret in a projected file", secret("key", "9"), "the Secret key"},
 		{"a ConfigMap in variables", configMap("settings", "9"), "the ConfigMap settings"},
+		{"a ConfigMap in a projected file", configMap("ca", "9"), "the ConfigMap ca"},
+		{"an optional ConfigMap in a file is there now", configMap("rules", "1"), "the ConfigMap rules"},
 		{"a Service more", services(first, db, service("more", "10.43.0.3", 30)), ""},
 		{"a Service more, that a variable names", services(first, db, service("new", "10.43.0.3", 30)), ""},
 		{"a Service with another port", services(first, func() *corev1.Service { s := db.DeepCopy(); s.Spec.Ports[0].Port = 81; return s }()), "the variable DB_PORT"},
