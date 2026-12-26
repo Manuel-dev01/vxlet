@@ -21,7 +21,7 @@ func inputs(change func(*Inputs)) Inputs {
 func TestInputsHash(t *testing.T) {
 	// Worked out apart from this code, from the format its comment describes. If this has to change,
 	// so does the format's version, and every point in every cluster is captured again.
-	const want = "a93c10ad9a92e21d"
+	const want = "8df7d9c055cd34a9"
 	if got := InputsHash(inputs(nil)); got != want {
 		t.Errorf("InputsHash = %q, want %q", got, want)
 	}

@@ -94,6 +94,9 @@ type identity struct {
 	Reidentified bool `json:"reidentified"`
 	// Captured says that the machine was readied for a capture since it got its identity.
 	Captured bool `json:"captured"`
+	// Foretold is the machine whose configuration said that it is a fork, before the hook did. It is for that hook
+	// alone: it is empty once that came, once the machine is a pod of its own, and from the next capture on.
+	Foretold string `json:"foretold,omitempty"`
 	// Stale are the addresses of the source, and of its source, whose connections are still to be ended.
 	Stale []string `json:"stale,omitempty"`
 	// Guarded says that the guard rule is in the kernel, and so in that of every fork. Without it, Silenced
@@ -239,7 +242,9 @@ func (s *Server) take(ctx context.Context, request *initpb.ConfigureRequest, con
 	case !s.identity.Reidentified:
 		// A fork. The names come with Reidentify, whether this is the source's configuration or its own.
 	case config.Generation > s.identity.Generation, differ(s.identity.Machine, s.machine), differ(s.identity.Address, s.address()):
-		s.log.Warn("the machine is a fork, and no hook said so")
+		// From 0.1.22 on virtax tells a fork its own id before the hook, and until then after it. The hook has the
+		// rest done that cannot be done yet.
+		s.identity.Foretold = s.machine
 		s.disown(ctx)
 	default:
 		s.own()
@@ -364,6 +369,13 @@ func (s *Server) Hook(ctx context.Context, request *initpb.HookRequest) (*initpb
 	defer s.mu.Unlock()
 	switch request.GetMoment() {
 	case initpb.Hook_HOOK_AFTER_START_FROM_POINT:
+		if s.identity.Foretold != "" && s.identity.Foretold == s.machine {
+			// The configuration said so already. The address may have changed only since.
+			s.identity.Foretold = ""
+			s.sever(ctx)
+			s.keepIdentity()
+			break
+		}
 		if s.identity.Reidentified && !s.identity.Captured && s.identity.Address != "" && s.identity.Address == s.address() {
 			// The machine has got its own identity since it was started, and must not lose it.
 			s.log.Warn("the hook after a start from a point came late")
@@ -386,7 +398,7 @@ func (s *Server) Hook(ctx context.Context, request *initpb.HookRequest) (*initpb
 // it goes on with it in the fork, so it says nothing here about whose the machine is.
 func (s *Server) prepare(ctx context.Context) {
 	s.mu.Lock()
-	s.identity.Captured = true
+	s.identity.Captured, s.identity.Foretold = true, ""
 	s.mu.Unlock()
 
 	// Each time, since the workload may have flushed it.
@@ -430,10 +442,17 @@ func (s *Server) disown(ctx context.Context) {
 	if err := s.writeMachineID(randomID()); err != nil {
 		s.warn("the machine id could not be replaced", err)
 	}
-	if _, _, err := s.cutOff(ctx, ""); err != nil {
-		s.log.Warn("the source's connections are still there, and Reidentify tries again", "error", err)
-	}
+	s.log.Info("the machine is a fork, and gave up the identity of its source", "machine", s.machine)
+	s.sever(ctx)
 	s.keepIdentity()
+}
+
+// sever ends the source's connections as far as that can be done now. Reidentify does not go on before all are
+// ended, and says why they are not.
+func (s *Server) sever(ctx context.Context) {
+	if _, _, err := s.cutOff(ctx, ""); err != nil {
+		s.log.Info("the source's connections are still there, and it is tried again", "error", err)
+	}
 }
 
 // cutOff ends the connections of the addresses that this memory had in other machines. They are the
@@ -653,7 +672,7 @@ func (s *Server) Reidentify(ctx context.Context, to *agentv1.Identity) (*agentv1
 		s.log.Warn("the on-fork command failed", "exit", answer.OnForkExit)
 		return answer, nil // not ready: the controller takes it as a fork that failed
 	}
-	s.identity.Address, s.identity.Generation, s.identity.Reidentified = address, to.GetGeneration(), true
+	s.identity.Address, s.identity.Generation, s.identity.Reidentified, s.identity.Foretold = address, to.GetGeneration(), true, ""
 	s.last = answer
 	s.keepOwner()
 	s.keepIdentity()

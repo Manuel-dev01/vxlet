@@ -15,6 +15,7 @@ import (
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
 	"github.com/Manuel-dev01/vxlet/internal/chaos"
 	"github.com/Manuel-dev01/vxlet/internal/forkscale"
+	sleeping "github.com/Manuel-dev01/vxlet/internal/idle"
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
@@ -28,6 +29,8 @@ const (
 	formTime = 30 * time.Second
 	// identityTime is how long one try at it may take, with all its calls. The pod's on-fork command has 10 s of it.
 	identityTime = 15 * time.Second
+	// keptLook is how often a pod that is kept from being Ready is looked at, should nobody say that this is over.
+	keptLook = time.Second
 )
 
 // ForksChanged has the pods of a ReplicaSet looked at: what they can be started from is another than before.
@@ -47,16 +50,12 @@ func (p *Provider) ForksChanged(rs types.UID) {
 // scales says whether the pod is one that scales by fork.
 func (w *worker) scales(pod *corev1.Pod) bool { return w.p.Forks != nil && forkscale.Wants(pod) }
 
-// inputs is the hash of what a pod that scales by fork gets from outside its template, and empty for any other.
-func (w *worker) inputs(pod *corev1.Pod, objects mapping.Objects, digest string) (string, error) {
+// inputs is what a pod that scales by fork gets from outside its template, and nothing for any other.
+func (w *worker) inputs(pod *corev1.Pod, objects mapping.Objects, digest string) (forkscale.Now, error) {
 	if !w.scales(pod) {
-		return "", nil
+		return forkscale.Now{}, nil
 	}
-	inputs, err := forkscale.InputsOf(mapping.Input{Pod: pod, Objects: objects, Cluster: w.p.Cluster}, digest, w.p.AgentVersion)
-	if err != nil {
-		return "", err
-	}
-	return forkscale.InputsHash(inputs), nil
+	return forkscale.NowOf(mapping.Input{Pod: pod, Objects: objects, Cluster: w.p.Cluster}, digest, w.p.AgentVersion)
 }
 
 // digestNow is the digest that a new pod with this one's image would run, as far as it is known here.
@@ -71,21 +70,53 @@ func (w *worker) digestNow(pod *corev1.Pod) string {
 	return ""
 }
 
-// offer gives a pod that is ready to those who may start others from it.
+// offer gives a pod whose probes pass to those who may start others from it. A pod that they do not capture now, or
+// not any more, serves from here on.
 func (w *worker) offer(pod *corev1.Pod, machine *clusterpb.Placed) {
+	var capturing bool
+	defer func() { w.serving = w.serving || !capturing }()
 	if !w.scales(pod) || machine.GetLabels()[state.LabelInputsHash] == resizedInputs || w.sizing.release != nil { // which it soon has
 		return
 	}
 	objects, err := w.p.objects(pod.Namespace)
 	if err == nil {
-		var hash string
-		if hash, err = w.inputs(pod, objects, w.digestNow(pod)); err == nil {
-			w.p.Forks.Ready(pod, machine, hash)
+		var gets forkscale.Now
+		if gets, err = w.inputs(pod, objects, w.digestNow(pod)); err == nil {
+			capturing = w.p.Forks.Ready(pod, machine, gets)
 		}
 	}
 	if err != nil { // a new pod could not start either, and says so
 		w.log.Debug("what a new pod of the ReplicaSet would get is not known", "error", err)
 	}
+}
+
+// keep has a pod whose probes pass not be Ready while its machine is captured, and says when to look again. No Service
+// sends it a request until then, which every fork would go on with. It is not kept for long: the capture goes on after
+// that, and so it does of a pod that serves already, when there is none that does not.
+func (w *worker) keep(pod *corev1.Pod, machine *clusterpb.Placed, seen *sight) time.Duration {
+	if w.serving {
+		return idle
+	}
+	// One that sleeps served before, and so did one that was Ready with an earlier controller.
+	served := w.slumber.slept || sleeping.Asleep(pod) || len(pod.Status.ContainerStatuses) > 0 && pod.Status.ContainerStatuses[0].Ready
+	if served || !w.scales(pod) || forks(machine) {
+		w.serving = true
+		return idle
+	}
+	if !seen.ready {
+		return idle
+	}
+	if w.passed.IsZero() {
+		w.passed = time.Now()
+	}
+	left := w.p.Forks.KeepUnready - time.Since(w.passed)
+	if left <= 0 { // counted once, also when the probes fail in between
+		w.log.Warn("the pod serves before its capture is over, which may fall into the middle of a request", "machine", machine.GetId())
+		w.serving = true
+		return idle
+	}
+	seen.ready, seen.message = false, "its machine is captured before it serves, so that other replicas can start from its memory"
+	return min(left, keptLook)
 }
 
 // forks says whether a machine was started from a point.

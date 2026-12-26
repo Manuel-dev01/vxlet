@@ -148,6 +148,9 @@ func TestSweepRemovesOnlyOurs(t *testing.T) {
 		if r.there(orphan) {
 			t.Error("the point of a deleted ReplicaSet is still there")
 		}
+		if !strings.Contains(r.said(), "replicaSet=default/deleted") {
+			t.Error("the log does not name the deleted ReplicaSet")
+		}
 		time.Sleep(time.Hour)
 		for name, id := range foreign {
 			if !r.there(id) {
@@ -244,8 +247,10 @@ func TestInputsChange(t *testing.T) {
 		if n := count(got); n[ActionCold] != 1 || n[ActionWait] != 2 {
 			t.Fatalf("%v, want 1 cold start and 2 waits", n)
 		}
-		r.sweepSoon()
 		synctest.Wait()
+		if reasons := r.reasons(); !slices.Equal(reasons, []string{EventCaptured, EventPaused}) || !strings.Contains(r.events[1].message, "web-0") {
+			t.Errorf("events %+v, want one that says why new pods are not forked", r.events)
+		}
 		if !r.there(point.GetId()) {
 			t.Error("the point goes the moment that one pod has other inputs")
 		}
@@ -253,6 +258,9 @@ func TestInputsChange(t *testing.T) {
 		first := pods[1:][slices.IndexFunc(pods[1:], func(p *corev1.Pod) bool { return got[p.Name].Action == ActionCold })]
 		r.Ready(first, r.cold(first, changed), changed)
 		time.Sleep(3 * time.Minute)
+		if reasons := r.reasons(); !slices.Equal(reasons, []string{EventCaptured, EventPaused, EventCaptured}) {
+			t.Errorf("events %v", reasons)
+		}
 		now := r.one()
 		if now.GetLabels()[state.LabelInputsHash] != changed || now.GetLabels()[state.LabelPod] != first.Name {
 			t.Errorf("the point %v", now)

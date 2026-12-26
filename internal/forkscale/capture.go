@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -64,11 +65,13 @@ func captures(machine *clusterpb.Placed) int {
 type candidate struct {
 	pod     *corev1.Pod
 	machine string
-	hash    string // the inputs it was started with
+	label   string // of what it got when it was started
 	began   time.Time
 	warmed  bool
-	counted bool // the label counts the capture that is asked for next
-	unsure  bool // the answer to a capture was lost
+	counted bool          // the label counts the capture that is asked for next
+	unsure  bool          // the answer to a capture was lost
+	took    time.Duration // from its start to the capture that is asked for, 0 when that is not measured
+	free    bool          // nothing is to be captured of it any more, though its point may not be pinned yet. With s.mu held
 }
 
 // attempt is one try at a capture.
@@ -83,14 +86,18 @@ type hopeless struct{ error }
 
 func (h hopeless) Unwrap() error { return h.error }
 
-// Ready says that a pod's machine is ready. When its ReplicaSet has no point, and the machine started cold
-// with the inputs that the pod would start with now, it is captured in the background. Call it whenever a
-// ready pod is looked at, and not only the first time: that costs little, and a point that was lost is made
-// again.
-func (s *Scaler) Ready(pod *corev1.Pod, machine *clusterpb.Placed, inputsHash string) {
+// Ready says that the probes of a pod's machine pass. When its ReplicaSet has no point, and the machine started
+// cold with the inputs that the pod would start with now, it is captured in the background. Call it whenever such
+// a pod is looked at, and not only the first time: that costs little, and a point that was lost is made again.
+//
+// It gives true for as long as this machine is the one that is captured and its point is not ready. A pod that
+// nobody has used yet is better kept from being Ready until then: a request that it is in the middle of goes on in
+// every fork. Changed is called when that is over, but not each time. That a second replica waits for its turn gives
+// false, since the first will most likely do.
+func (s *Scaler) Ready(pod *corev1.Pod, machine *clusterpb.Placed, gets Now) (capturing bool) {
 	rs, ok := ownerOf(pod)
-	if !ok || !Wants(pod) || inputsHash == "" || s.refused(rs, pod) {
-		return
+	if !ok || !Wants(pod) || gets.Label == "" || s.refused(rs, pod) {
+		return false
 	}
 	_, fork := machine.GetLabels()[state.LabelForkedFrom]
 	points := s.points.peek()
@@ -99,26 +106,49 @@ func (s *Scaler) Ready(pod *corev1.Pod, machine *clusterpb.Placed, inputsHash st
 	defer s.mu.Unlock()
 	now := time.Now()
 	set := s.set(rs)
-	set.has(inputsHash, now)
-	if fork || machine.GetLabels()[state.LabelInputsHash] != inputsHash || spent(machine) {
-		return
+	s.has(set, gets, now)
+	label := machine.GetLabels()[state.LabelInputsHash]
+	if fork || !gets.Same(label) || spent(machine) {
+		return false
 	}
-	if is, _, _ := DeriveState(s.current(points), s.view(rs), inputsHash); is.Forks() {
-		return
+	is, point, _ := DeriveState(s.current(points), s.view(rs), gets)
+	if is.Forks() {
+		return false
 	}
 	if _, leaves := s.leaving[machine.GetId()]; leaves || now.Before(set.notBefore[machine.GetId()]) {
-		return
+		return false
 	}
+	other := is == StateCapturing && point.GetOf() != machine.GetId()
 	if set.source != nil && set.source.machine == machine.GetId() {
+		return !set.source.free && !other
+	}
+	set.queue = slices.DeleteFunc(set.queue, func(c *candidate) bool { return !gets.Same(c.label) })
+	if !slices.ContainsFunc(set.queue, func(c *candidate) bool { return c.machine == machine.GetId() }) {
+		set.queue = append(set.queue, &candidate{pod: pod, machine: machine.GetId(), label: label})
+		s.start(set)
+	}
+	return set.source == nil && set.queue[0].machine == machine.GetId() && !other
+}
+
+// let says that a candidate is not captured any more. c may be nil.
+func (s *Scaler) let(set *set, c *candidate) {
+	if c == nil {
 		return
 	}
-	for _, one := range set.queue {
-		if one.machine == machine.GetId() {
-			return
-		}
+	s.mu.Lock()
+	before := c.free
+	c.free = true
+	s.mu.Unlock()
+	if !before {
+		s.tell(s.rsOf(set).uid)
 	}
-	set.queue = append(set.queue, &candidate{pod: pod, machine: machine.GetId(), hash: inputsHash})
-	s.start(set)
+}
+
+// rsOf is a set's ReplicaSet, for those that do not hold s.mu: a sweep may note another name for it.
+func (s *Scaler) rsOf(set *set) owner {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return set.rs
 }
 
 // start has a goroutine see to a ReplicaSet's point, unless one does. With s.mu held.
@@ -141,18 +171,17 @@ func (s *Scaler) work(set *set) {
 			return
 		}
 		set.source, set.unsettled = c, false
-		hash := set.hash
+		gets := set.now
 		if c != nil {
 			c.began = time.Now()
 		}
 		s.mu.Unlock()
 
-		err := s.settle(set, hash, c)
+		err := s.settle(set, gets, c)
 		if s.ctx.Err() != nil {
 			continue
 		}
 
-		var lost bool
 		s.mu.Lock()
 		switch {
 		case c == nil:
@@ -162,18 +191,16 @@ func (s *Scaler) work(set *set) {
 			set.notBefore[c.machine] = time.Now().Add(tryAfter)
 			if _, never := errors.AsType[hopeless](err); never {
 				set.notBefore[c.machine] = time.Now().Add(24 * time.Hour) // in case the label is not there
-				if first := set.cold[c.hash]; first != nil && first.pod == c.pod.UID {
-					first.hopeless, lost = true, true
+				if first := set.cold[c.pod.UID]; first != nil && first.label == c.label {
+					first.hopeless = true
 				}
 			}
 		}
 		s.mu.Unlock()
 		if err != nil {
-			s.Log.Warn("the ReplicaSet has no ready-point yet", "replicaSet", set.rs.namespace+"/"+set.rs.name, "error", err)
+			s.Log.Warn("the ReplicaSet has no ready-point yet", "replicaSet", s.rsOf(set).String(), "error", err)
 		}
-		if lost {
-			s.tell(set.rs.uid) // nobody has to wait for it any longer
-		}
+		s.let(set, c) // nor does anybody have to wait for it, if it is hopeless
 	}
 }
 
@@ -182,7 +209,7 @@ func (set *set) next() *candidate {
 	for len(set.queue) > 0 {
 		c := set.queue[0]
 		set.queue = set.queue[1:]
-		if c.hash == set.hash {
+		if set.now.Same(c.label) {
 			return c
 		}
 	}
@@ -191,10 +218,10 @@ func (set *set) next() *candidate {
 
 // settle brings a ReplicaSet's point to be ready and pinned. When there is no point it captures c, which is
 // nil when there is no candidate. Steps that fail are tried again for a while.
-func (s *Scaler) settle(set *set, hash string, c *candidate) error {
+func (s *Scaler) settle(set *set, gets Now, c *candidate) error {
 	until := time.Now().Add(tryFor)
 	for wait := firstRetry; ; wait = min(2*wait, lastRetry) {
-		err := s.step(set, hash, c)
+		err := s.step(set, gets, c)
 		if err == nil {
 			return nil
 		}
@@ -205,7 +232,7 @@ func (s *Scaler) settle(set *set, hash string, c *candidate) error {
 		if client.MayHaveHappened(err) {
 			wait = max(wait, settleTime)
 		}
-		s.Log.Info("a step towards the ready-point failed, and is tried again", "replicaSet", set.rs.namespace+"/"+set.rs.name, "error", err)
+		s.Log.Info("a step towards the ready-point failed, and is tried again", "replicaSet", s.rsOf(set).String(), "error", err)
 		sleep(s.ctx, wait)
 		if s.ctx.Err() != nil {
 			return s.ctx.Err()
@@ -218,7 +245,7 @@ var errDropped = errors.New("the replica cannot be captured")
 
 // step looks at what points there are and takes it from there, so that a point which was made without an
 // answer is found and not made again.
-func (s *Scaler) step(set *set, hash string, c *candidate) error {
+func (s *Scaler) step(set *set, gets Now, c *candidate) error {
 	s.points.forget()
 	points, err := s.points.get(s.ctx)
 	if err != nil {
@@ -227,7 +254,7 @@ func (s *Scaler) step(set *set, hash string, c *candidate) error {
 	s.mu.Lock()
 	points = s.current(points)
 	s.mu.Unlock()
-	is, point, _ := DeriveState(points, s.view(set.rs), hash)
+	is, point, _ := DeriveState(points, s.view(s.rsOf(set)), gets)
 	unsure := c != nil && c.unsure
 	if unsure {
 		c.unsure = false
@@ -237,18 +264,22 @@ func (s *Scaler) step(set *set, hash string, c *candidate) error {
 	}
 	switch {
 	case is == StateCapturing:
+		if c != nil && point.GetOf() != c.machine {
+			s.let(set, c)
+		}
 		if point, err = s.follow(point); err == nil {
-			s.usable(set.rs, point)
+			s.usable(set, c, point)
 		}
 	case is.Forks():
 		if unsure {
-			s.usable(set.rs, point) // it was made after all
+			s.usable(set, c, point) // it was made after all
 		}
+		s.let(set, c)
 	case c == nil:
 		return nil
 	default:
 		if point, err = s.capture(set, c); err == nil {
-			s.usable(set.rs, point)
+			s.usable(set, c, point)
 		}
 	}
 	if err != nil {
@@ -257,9 +288,15 @@ func (s *Scaler) step(set *set, hash string, c *candidate) error {
 	return s.pin(point)
 }
 
-// usable says that a point became ready. The pods need not wait for the pin.
-func (s *Scaler) usable(rs owner, point *modelpb.Point) {
+// usable says that a point became ready. Neither the pods that wait for it nor c wait for the pin.
+func (s *Scaler) usable(set *set, c *candidate, point *modelpb.Point) {
 	s.points.forget()
+	if c != nil {
+		s.mu.Lock()
+		c.free = true
+		s.mu.Unlock()
+	}
+	rs := s.rsOf(set)
 	s.event(rs, corev1.EventTypeNormal, EventCaptured, fmt.Sprintf("the pod %s was captured, and new pods are forked from it", point.GetLabels()[state.LabelPod]))
 	s.tell(rs.uid)
 }
@@ -324,6 +361,7 @@ func (s *Scaler) untilReady(point *modelpb.Point) (*modelpb.Point, error) {
 
 // capture makes a point of a replica and waits until it is ready.
 func (s *Scaler) capture(set *set, c *candidate) (*modelpb.Point, error) {
+	rs := s.rsOf(set)
 	ctx, cancel := context.WithCancel(s.ctx)
 	try := &attempt{cancel: cancel, over: make(chan struct{})}
 	s.mu.Lock()
@@ -349,7 +387,7 @@ func (s *Scaler) capture(set *set, c *candidate) (*modelpb.Point, error) {
 		return nil, err
 	}
 	// Outside the slots, since it can take long and costs the cluster nothing.
-	if err := s.warmUp(ctx, set.rs, c, machine); err != nil {
+	if err := s.warmUp(ctx, rs, c, machine); err != nil {
 		return nil, err
 	}
 	select {
@@ -370,7 +408,7 @@ func (s *Scaler) capture(set *set, c *candidate) (*modelpb.Point, error) {
 		return nil, err
 	}
 
-	labels := state.ForReadyPoint(s.Cluster, set.rs.namespace, string(set.rs.uid), set.rs.template, c.hash).
+	labels := state.ForReadyPoint(s.Cluster, rs.namespace, string(rs.uid), rs.template, c.label).
 		With(state.LabelPod, c.pod.Name). // which a fork says it is from
 		With(state.LabelPodUID, string(c.pod.UID))
 	if s.Node != "" {
@@ -378,6 +416,9 @@ func (s *Scaler) capture(set *set, c *candidate) (*modelpb.Point, error) {
 	}
 	if run := c.pod.Labels[state.LabelRun]; run != "" {
 		labels = labels.With(state.LabelRun, run)
+	}
+	if c.took = s.took(set, c); c.took > 0 {
+		labels = labels.With(LabelColdStart, strconv.FormatInt(c.took.Milliseconds(), 10))
 	}
 	if err := labels.Validate(); err != nil {
 		return nil, hopeless{fmt.Errorf("the point's labels: %w", err)}
@@ -393,7 +434,7 @@ func (s *Scaler) capture(set *set, c *candidate) (*modelpb.Point, error) {
 	asking, done := context.WithTimeout(ctx, callTime)
 	defer done()
 	point, err := s.Virtax.Machine.Capture(asking, &machinepb.CaptureRequest{Machine: c.machine, Described: &modelpb.Described{
-		Name: proto.String(state.ReadyPointName(string(set.rs.uid), set.rs.template)), Labels: &modelpb.Labels{Labels: labels},
+		Name: proto.String(state.ReadyPointName(string(rs.uid), rs.template)), Labels: &modelpb.Labels{Labels: labels},
 	}})
 	s.points.forget()
 	if err != nil {
@@ -410,20 +451,51 @@ func (s *Scaler) capture(set *set, c *candidate) (*modelpb.Point, error) {
 	return point, err
 }
 
-// captured measures how long it took from the cold start until here, which is what the next pods wait for.
+// took is how long it took from a replica's cold start until now, which is what the next pods wait for.
+func (s *Scaler) took(set *set, c *candidate) time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if first := set.cold[c.pod.UID]; first != nil && first.timed {
+		return min(time.Since(first.since), mostColdStart)
+	}
+	return 0
+}
+
+// captured is for when the cluster has taken up the capture of a replica. A later one of it measures nothing.
 func (s *Scaler) captured(set *set, c *candidate) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if first := set.cold[c.hash]; first != nil && first.pod == c.pod.UID && first.timed {
+	if first := set.cold[c.pod.UID]; first != nil && first.timed && c.took > 0 {
 		first.timed = false
-		set.measured = min(time.Since(first.since), mostColdStart)
+		s.learn(set, c.took, time.Now())
+	}
+}
+
+// learn notes how long a cold start of a ReplicaSet took, as was known at a moment. With s.mu held.
+func (s *Scaler) learn(set *set, took time.Duration, at time.Time) {
+	set.measured = took
+	if set.deployment != "" && at.After(s.measured[set.deployment].at) {
+		s.measured[set.deployment] = measure{took, at}
+	}
+}
+
+// relearn is for the points of a controller before this one, which say how long their replicas took. With s.mu held.
+func (s *Scaler) relearn(set *set, points []*modelpb.Point) {
+	if set.measured > 0 {
+		return
+	}
+	for _, point := range slices.SortedFunc(slices.Values(points), older) {
+		ms, err := strconv.ParseInt(point.GetLabels()[LabelColdStart], 10, 64)
+		if took := time.Duration(ms) * time.Millisecond; err == nil && took > 0 && took <= mostColdStart {
+			s.learn(set, took, point.GetMade().AsTime())
+		}
 	}
 }
 
 // fit gives the candidate's machine as it is now, and an error when it cannot be captured.
 func (s *Scaler) fit(ctx context.Context, set *set, c *candidate) (*clusterpb.Placed, error) {
 	s.mu.Lock()
-	current := set.hash == c.hash
+	current := set.now.Same(c.label)
 	s.mu.Unlock()
 	if !current {
 		return nil, fmt.Errorf("%w: what it started with has changed since", errDropped)
@@ -437,7 +509,7 @@ func (s *Scaler) fit(ctx context.Context, set *set, c *candidate) (*clusterpb.Pl
 	has := machine.GetLabels()
 	_, fork := has[state.LabelForkedFrom]
 	switch {
-	case fork, has[state.LabelInputsHash] != c.hash:
+	case fork, has[state.LabelInputsHash] != c.label:
 		return nil, fmt.Errorf("%w: its labels are of another start", errDropped)
 	case !c.counted && spent(machine):
 		return nil, hopeless{fmt.Errorf("no point can come of the replica %s: its warmup failed, or it was captured %d times", c.pod.Name, mostCaptures)}

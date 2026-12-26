@@ -34,14 +34,14 @@ func (s *Scaler) Points(ctx context.Context) ([]report.Point, error) {
 		if has[state.LabelPodFork] != "" {
 			continue // it is a single pod's
 		}
-		uid, hash := types.UID(has[state.LabelRSUID]), has[state.LabelInputsHash]
-		if set := s.sets[uid]; set != nil && set.hash != "" {
-			hash = set.hash
+		uid, now := types.UID(has[state.LabelRSUID]), Now{Label: has[state.LabelInputsHash]}
+		if set := s.sets[uid]; set != nil && set.now.Label != "" {
+			now = set.now
 		}
 		rs, there := names[uid]
 		view := s.view(rs)
 		view.Gone = !there
-		is, why := judge(point, view, hash)
+		is, why := judge(point, view, now)
 		if there && has[state.LabelTemplateHash] != rs.template {
 			is, why = StateInvalid, "the ReplicaSet has another template now"
 		}

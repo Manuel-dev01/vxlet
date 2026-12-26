@@ -38,9 +38,9 @@ func (s *Scaler) Orphans(ctx context.Context) ([]Orphan, error) {
 		one := &set{rs: owner{uid: uid}}
 		if found != nil {
 			one.rs = owner{uid: uid, namespace: found.Namespace, name: found.Name, template: templateHash(found)}
-			one.hash = newestHash(current, s.view(one.rs))
+			one.now = newest(current, s.view(one.rs))
 			if found.DeletionTimestamp == nil {
-				old, why = surplus(current, s.view(one.rs), one.hash)
+				old, why = surplus(current, s.view(one.rs), one.now)
 			}
 		}
 		for _, point := range old {

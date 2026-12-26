@@ -1,6 +1,7 @@
 package forkscale
 
 import (
+	"slices"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -35,6 +36,9 @@ type owner struct {
 	template        string // the pod-template-hash
 }
 
+// String is for the log.
+func (rs owner) String() string { return rs.namespace + "/" + rs.name }
+
 func ownerOf(pod *corev1.Pod) (owner, bool) {
 	ref := metav1.GetControllerOf(pod)
 	if ref == nil || ref.Kind != string(OwnerReplicaSet) || !strings.HasPrefix(ref.APIVersion, "apps/") {
@@ -53,10 +57,33 @@ func whyUnsafe(rs owner, pod *corev1.Pod) []Unsafe {
 	return found
 }
 
-// InputsOf gives what a pod gets from outside its template, for InputsHash. The digest is that of its image
-// for the platform it runs on, and in needs neither a disk nor a token yet. Take the hash once for each try
-// at a pod, and use it both for Next and for the machine that follows: a ConfigMap can change in between.
-func InputsOf(in mapping.Input, imageDigest, agentVersion string) (Inputs, error) {
+// NowOf gives what a pod gets from outside its template. The digest is that of its image for the platform it
+// runs on, and in needs neither a disk nor a token yet. Take it once for each try at a pod, and use it both for
+// Next and for the machine that follows: a ConfigMap can change in between.
+func NowOf(in mapping.Input, imageDigest, agentVersion string) (Now, error) {
+	services := in.Objects.Services
+	before := func(second int64) (Inputs, error) {
+		then := in
+		then.Objects.Services = slices.DeleteFunc(slices.Clone(services), func(s *corev1.Service) bool { return madeAt(s) > second })
+		return inputsOf(then, imageDigest, agentVersion)
+	}
+	var newest int64
+	for _, service := range services {
+		if at := madeAt(service); at > newest && len(mapping.ServiceLinks(in.Pod, []*corev1.Service{service})) > 0 {
+			newest = at
+		}
+	}
+	inputs, err := inputsOf(in, imageDigest, agentVersion)
+	if err != nil {
+		return Now{}, err
+	}
+	return Now{Label: labelOf(inputs, newest), inputs: inputs, before: before}, nil
+}
+
+// madeAt is when the API server made a Service, as exactly as that says it.
+func madeAt(service *corev1.Service) int64 { return max(0, service.CreationTimestamp.Unix()) }
+
+func inputsOf(in mapping.Input, imageDigest, agentVersion string) (Inputs, error) {
 	sources, err := mapping.Env(in)
 	if err != nil {
 		return Inputs{}, err
@@ -67,6 +94,37 @@ func InputsOf(in mapping.Input, imageDigest, agentVersion string) (Inputs, error
 	}
 	for name, version := range sources.Secrets {
 		inputs.Objects[ObjectRef{"Secret", name}] = version
+	}
+	configMap := func(name string) {
+		ref := ObjectRef{"ConfigMap", name}
+		inputs.Objects[ref] = ""
+		if object := in.Objects.ConfigMaps[name]; object != nil {
+			inputs.Objects[ref] = object.ResourceVersion
+		}
+	}
+	secret := func(name string) {
+		ref := ObjectRef{"Secret", name}
+		inputs.Objects[ref] = ""
+		if object := in.Objects.Secrets[name]; object != nil {
+			inputs.Objects[ref] = object.ResourceVersion
+		}
+	}
+	for _, volume := range in.Pod.Spec.Volumes {
+		switch {
+		case volume.Secret != nil:
+			secret(volume.Secret.SecretName)
+		case volume.ConfigMap != nil:
+			configMap(volume.ConfigMap.Name)
+		case volume.Projected != nil:
+			for _, source := range volume.Projected.Sources {
+				if source.Secret != nil {
+					secret(source.Secret.Name)
+				}
+				if source.ConfigMap != nil {
+					configMap(source.ConfigMap.Name)
+				}
+			}
+		}
 	}
 	return inputs, nil
 }

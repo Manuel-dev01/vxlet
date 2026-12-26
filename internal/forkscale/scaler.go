@@ -48,6 +48,10 @@ const (
 	lagTime = 5 * time.Second
 	// mostColdStart bounds what is taken for a cold start's time, and with it the hold.
 	mostColdStart = 2 * time.Minute
+	// keepUnready is the usual Config.KeepUnready. A machine that is to stop waits as long for its point, and the
+	// other pods wait at least twice as long for this one. After it the memory has most likely been taken, and what
+	// goes on is the writing of it.
+	keepUnready = ReleaseTime
 )
 
 // The reasons of the events on a ReplicaSet.
@@ -56,6 +60,7 @@ const (
 	EventWarmupFailed = "WarmupFailed"
 	EventCaptured     = "ReadyPointCaptured"
 	EventForkFailed   = "ForkFailed"
+	EventPaused       = "ForkPaused"
 )
 
 const waitsForFirst = "waiting for the first replica to be ready"
@@ -77,6 +82,9 @@ type Config struct {
 	// and those that are ready call Ready. It is called from several goroutines, must not block, and can come
 	// while a call of Next is still under way.
 	Changed func(rs types.UID)
+	// KeepUnready is how long a replica whose probes pass may be kept from being Ready so that it is captured
+	// before anybody uses it. Zero stands for 30 seconds.
+	KeepUnready time.Duration
 	// Metrics may be nil.
 	Metrics *metrics.Metrics
 	Log     *slog.Logger
@@ -105,18 +113,28 @@ type Scaler struct {
 	removing map[string]time.Time               // points that are being removed: since when
 	leaving  map[string]time.Time               // machines that are to stop: since when
 	sources  map[string]*attempt                // the captures under way, by machine
+	measured map[types.UID]measure              // by Deployment: the last of its ReplicaSets' cold starts
+}
+
+// measure is how long a cold start took, and when that was known.
+type measure struct {
+	took time.Duration
+	at   time.Time
 }
 
 // set is what is remembered of a ReplicaSet.
 type set struct {
 	rs     owner
-	hash   string // the inputs hash its pods last had
-	since  time.Time
-	cold   map[string]*coldStart // the replica that may become the point, by inputs hash
+	now    Now                      // what its pods get
+	since  time.Time                // when that became something else
+	why    []string                 // what of it did, as far as is known
+	paused string                   // the point of which an event said that it is not used any more for that
+	cold   map[types.UID]*coldStart // the replicas that may become the point, by pod
 	pods   map[types.UID]*asker
 	warned bool // of a template that cannot be forked
 	// measured is how long it last took from a cold start to the capture.
-	measured time.Duration
+	measured   time.Duration
+	deployment types.UID // whose ReplicaSet it is, once known
 
 	queue     []*candidate
 	source    *candidate // the one being worked on
@@ -132,6 +150,7 @@ type set struct {
 // coldStart is a replica that started cold.
 type coldStart struct {
 	pod   types.UID
+	label string // of what it got
 	since time.Time
 	// timed says that how long it takes is measured: not for one that a controller before this one sent, nor
 	// for one that was captured already.
@@ -152,11 +171,13 @@ func New(ctx context.Context, config Config) *Scaler {
 	if config.Log == nil {
 		config.Log = slog.New(slog.DiscardHandler)
 	}
+	config.KeepUnready = cmp.Or(config.KeepUnready, keepUnready)
 	s := &Scaler{
 		Config: config, ctx: ctx, began: time.Now(),
 		slots: make(chan struct{}, capturesAtOnce), look: make(chan struct{}, 1),
 		sets: map[types.UID]*set{}, leases: map[string]map[types.UID]time.Time{}, failures: map[string]int{},
 		givenUp: map[string]string{}, removing: map[string]time.Time{}, leaving: map[string]time.Time{}, sources: map[string]*attempt{},
+		measured: map[types.UID]measure{},
 	}
 	s.points.ctx, s.machines.ctx = ctx, ctx
 	s.points.call = func(ctx context.Context) ([]*modelpb.Point, error) {
@@ -202,11 +223,11 @@ func (s *Scaler) sweepSoon() {
 	}
 }
 
-// Next says what a pod that has no machine does now. inputsHash is that of the pod's Inputs. With ActionFork
-// the point comes with it, and is kept until Forked is called for the pod or two minutes have passed.
-func (s *Scaler) Next(ctx context.Context, pod *corev1.Pod, inputsHash string) (Decision, *modelpb.Point, error) {
+// Next says what a pod that has no machine does now. gets is what the pod would start with. With ActionFork the
+// point comes with it, and is kept until Forked is called for the pod or two minutes have passed.
+func (s *Scaler) Next(ctx context.Context, pod *corev1.Pod, gets Now) (Decision, *modelpb.Point, error) {
 	rs, ok := ownerOf(pod)
-	if !ok || !Wants(pod) || inputsHash == "" || s.refused(rs, pod) {
+	if !ok || !Wants(pod) || gets.Label == "" || s.refused(rs, pod) {
 		return Decision{Action: ActionCold}, nil, nil
 	}
 	points, err := s.points.get(ctx)
@@ -217,14 +238,19 @@ func (s *Scaler) Next(ctx context.Context, pod *corev1.Pod, inputsHash string) (
 	if err != nil {
 		return Decision{}, nil, err
 	}
-	decision, point, known := s.decide(rs, pod, inputsHash, points, pods, nil)
+	if found, err := s.ReplicaSets.ReplicaSets(rs.namespace).Get(rs.name); err == nil && found.UID == rs.uid {
+		s.mu.Lock()
+		s.set(rs).deployment = deploymentOf(found)
+		s.mu.Unlock()
+	} // Else the lister does not have it yet, and nothing is known of the ReplicaSets before it.
+	decision, point, known := s.decide(rs, pod, gets, points, pods, nil)
 	if !known {
 		// Nobody of whom this controller knows starts cold. The machines say whether one did before it.
 		machines, err := s.machines.get(ctx)
 		if err != nil {
 			return Decision{}, nil, fmt.Errorf("look for a replica that started cold: %w", err)
 		}
-		decision, point, _ = s.decide(rs, pod, inputsHash, points, pods, &machines)
+		decision, point, _ = s.decide(rs, pod, gets, points, pods, &machines)
 	}
 	return decision, point, nil
 }
@@ -269,13 +295,13 @@ func (s *Scaler) replicas(rs owner, asks *corev1.Pod) (map[types.UID]*corev1.Pod
 
 // decide works out what a pod does from what was read. It gives false when it has to know the machines for
 // that, which are nil when they were not read.
-func (s *Scaler) decide(rs owner, pod *corev1.Pod, hash string, points []*modelpb.Point, pods map[types.UID]*corev1.Pod, machines *[]*clusterpb.Placed) (Decision, *modelpb.Point, bool) {
+func (s *Scaler) decide(rs owner, pod *corev1.Pod, gets Now, points []*modelpb.Point, pods map[types.UID]*corev1.Pod, machines *[]*clusterpb.Placed) (Decision, *modelpb.Point, bool) {
 	cold := Decision{Action: ActionCold}
 	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	set := s.set(rs)
-	set.has(hash, now)
+	s.has(set, gets, now)
 	set.empty = time.Time{}
 	one := set.pods[pod.UID]
 	if one == nil {
@@ -287,7 +313,7 @@ func (s *Scaler) decide(rs owner, pod *corev1.Pod, hash string, points []*modelp
 		return cold, nil, true
 	}
 
-	is, point, _ := DeriveState(s.current(points), s.view(rs), hash)
+	is, point, _ := DeriveState(s.current(points), s.view(rs), gets)
 	if is.Forks() {
 		if s.leases[point.GetId()] == nil {
 			s.leases[point.GetId()] = map[types.UID]time.Time{}
@@ -304,17 +330,18 @@ func (s *Scaler) decide(rs owner, pod *corev1.Pod, hash string, points []*modelp
 
 	var replica ColdReplica
 	if is == StateNone {
-		first := set.cold[hash]
-		if first != nil && pods[first.pod] == nil && now.Sub(first.since) > lagTime {
-			delete(set.cold, hash) // it was deleted, or its machine failed
-			first = nil
+		for uid, one := range set.cold {
+			if pods[uid] == nil && now.Sub(one.since) > lagTime {
+				delete(set.cold, uid) // it was deleted, or its machine failed
+			}
 		}
+		first := set.first(gets)
 		if first == nil && machines == nil {
 			return Decision{}, nil, false
 		}
 		if first == nil {
-			if first = startedCold(*machines, pods, hash); first != nil {
-				set.cold[hash] = first
+			if first = startedCold(*machines, pods, gets); first != nil {
+				set.cold[first.pod] = first
 			}
 		}
 		switch {
@@ -327,37 +354,61 @@ func (s *Scaler) decide(rs owner, pod *corev1.Pod, hash string, points []*modelp
 				}
 				return Decision{Action: ActionWait, Until: one.waits.Add(turnTime), Message: waitsForFirst}, nil, true
 			}
-			set.cold[hash] = &coldStart{pod: pod.UID, since: now, timed: true}
+			set.cold[pod.UID] = &coldStart{pod: pod.UID, label: gets.Label, since: now, timed: true}
 			return cold, nil, true
 		case first.pod == pod.UID, first.hopeless:
 			return cold, nil, true
 		}
 		replica = ColdReplica{Running: true, Since: first.since}
-		if at := set.source; at != nil && at.hash == hash && at.began.After(replica.Since) {
+		if at := set.source; at != nil && gets.Same(at.label) && at.began.After(replica.Since) {
 			replica.Since = at.began // a replica that ran before is being captured now
 		}
 		if !one.waits.IsZero() && one.waits.Before(replica.Since) {
 			replica.Since = one.waits // no pod waits its time again for a replica that came after another
 		}
 	}
-	decision := Hold(is, replica, set.measured, now)
+	decision := Hold(is, replica, s.coldStart(set), now)
 	if is == StateNone && decision.Action == ActionWait && one.waits.IsZero() {
 		one.waits = now
 	}
 	return decision, nil, true
 }
 
+// coldStart is how long a cold start of a ReplicaSet's pods can be expected to take, and 0 when nothing is known. A
+// new one goes by the last of its Deployment, or each rollout of an application that starts slowly would have all its
+// pods give up waiting and start cold together. The new template may take longer than the last did, so that can only
+// make them wait longer than they would without it. With s.mu held.
+func (s *Scaler) coldStart(set *set) time.Duration {
+	if set.measured > 0 {
+		return set.measured
+	}
+	if last, there := s.measured[set.deployment]; there {
+		return max(last.took, defaultHold/2)
+	}
+	return 0
+}
+
+// first is the replica that started cold first, of those that got what a pod would get now.
+func (set *set) first(gets Now) (first *coldStart) {
+	for _, one := range set.cold {
+		if gets.Same(one.label) && (first == nil || cmp.Or(one.since.Compare(first.since), cmp.Compare(one.pod, first.pod)) < 0) {
+			first = one
+		}
+	}
+	return first
+}
+
 // startedCold finds the replica that started cold first with these inputs, by the machines' labels.
-func startedCold(machines []*clusterpb.Placed, pods map[types.UID]*corev1.Pod, hash string) *coldStart {
+func startedCold(machines []*clusterpb.Placed, pods map[types.UID]*corev1.Pod, gets Now) *coldStart {
 	var first *coldStart
 	for _, machine := range machines {
 		has := machine.GetLabels()
 		pod := types.UID(has[state.LabelPodUID])
-		if _, fork := has[state.LabelForkedFrom]; fork || has[state.LabelInputsHash] != hash || pods[pod] == nil || stopped(machine) {
+		if _, fork := has[state.LabelForkedFrom]; fork || !gets.Same(has[state.LabelInputsHash]) || pods[pod] == nil || stopped(machine) {
 			continue
 		}
 		if made := machine.GetMade().AsTime(); first == nil || made.Before(first.since) {
-			first = &coldStart{pod: pod, since: made, hopeless: spent(machine)}
+			first = &coldStart{pod: pod, label: has[state.LabelInputsHash], since: made, hopeless: spent(machine)}
 		}
 	}
 	return first
@@ -392,17 +443,22 @@ func (set *set) oldest(pods map[types.UID]*corev1.Pod, machines []*clusterpb.Pla
 func (s *Scaler) set(rs owner) *set {
 	one := s.sets[rs.uid]
 	if one == nil {
-		one = &set{rs: rs, cold: map[string]*coldStart{}, pods: map[types.UID]*asker{}, notBefore: map[string]time.Time{}}
+		one = &set{rs: rs, cold: map[types.UID]*coldStart{}, pods: map[types.UID]*asker{}, notBefore: map[string]time.Time{}}
 		s.sets[rs.uid] = one
 	}
 	return one
 }
 
-// has notes the inputs hash that a pod of the ReplicaSet has now.
-func (set *set) has(hash string, now time.Time) {
-	if set.hash != hash {
-		set.hash, set.since = hash, now
+// has notes what a pod of the ReplicaSet gets now. When that is something else than before, the next sweep says so.
+// With s.mu held.
+func (s *Scaler) has(set *set, gets Now, now time.Time) {
+	if !gets.Same(set.now.Label) {
+		set.since, set.why = now, gets.changedSince(set.now)
+		if set.now.Label != "" {
+			s.sweepSoon()
+		}
 	}
+	set.now = gets
 }
 
 func (s *Scaler) view(rs owner) ReplicaSetView {
@@ -630,12 +686,8 @@ func (s *Scaler) Gone(pod *corev1.Pod) {
 	set, first := s.sets[rs.uid], false
 	if set != nil {
 		delete(set.pods, pod.UID)
-		for hash, one := range set.cold {
-			if one.pod == pod.UID {
-				delete(set.cold, hash)
-				first = true
-			}
-		}
+		_, first = set.cold[pod.UID]
+		delete(set.cold, pod.UID)
 	}
 	s.mu.Unlock()
 	if first {

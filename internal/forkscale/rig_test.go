@@ -234,6 +234,15 @@ func (r *rig) must(err error) {
 	}
 }
 
+// Next and Ready are for pods of which only the label is known of what they get.
+func (r *rig) Next(ctx context.Context, pod *corev1.Pod, label string) (Decision, *modelpb.Point, error) {
+	return r.Scaler.Next(ctx, pod, Now{Label: label})
+}
+
+func (r *rig) Ready(pod *corev1.Pod, machine *clusterpb.Placed, label string) bool {
+	return r.Scaler.Ready(pod, machine, Now{Label: label})
+}
+
 func (r *rig) next(pod *corev1.Pod, hash string) (Decision, *modelpb.Point) {
 	r.t.Helper()
 	decision, point, err := r.Next(r.t.Context(), pod, hash)
