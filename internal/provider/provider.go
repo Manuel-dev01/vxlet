@@ -29,6 +29,7 @@ import (
 	"github.com/Manuel-dev01/vxlet/internal/inside"
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/internal/metrics"
+	"github.com/Manuel-dev01/vxlet/internal/node"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	clusterapi "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/cluster"
@@ -168,14 +169,15 @@ func (p *Provider) Run(ctx context.Context) error {
 	})
 }
 
-// largest is the largest worker, as it was a while ago.
+// largest is the largest worker that can take a pod of the node, as it was a while ago.
 type largest struct {
 	mu     sync.Mutex
 	worker mapping.Worker
 	at     time.Time
 }
 
-// largestWorker is the size of the largest worker, or nothing when that is not known.
+// largestWorker is the size of the largest worker that can take a pod of the node, or nothing when that is not known or
+// there is none.
 func (p *Provider) largestWorker(ctx context.Context) mapping.Worker {
 	l := &p.largest
 	l.mu.Lock()
@@ -190,7 +192,7 @@ func (p *Provider) largestWorker(ctx context.Context) mapping.Worker {
 	}
 	l.worker, l.at = mapping.Worker{}, time.Now()
 	for _, member := range nodes.GetMembers() {
-		if member.GetNode().GetWorker() != nil {
+		if node.Takes(member, p.Cluster.NodeName) {
 			l.worker.CPUs = max(l.worker.CPUs, member.GetCpus())
 			l.worker.Memory = max(l.worker.Memory, member.GetMemoryTotal())
 		}
