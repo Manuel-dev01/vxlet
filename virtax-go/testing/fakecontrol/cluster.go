@@ -121,7 +121,25 @@ func about(event *clusterapi.Event, r *clusterapi.EventsRequest) bool {
 	return true
 }
 
-// Totals counts the memory in use as MemoryInUse says it. The pool's figures are made up.
+// PoolHolds says how large the storage pool is and how much of it holds data. The fake does not count what its disks
+// take, so nothing of its 1 TiB is in use until this is called.
+func (c *Control) PoolHolds(size, used uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pool, c.poolUsed = size, used
+}
+
+// Pool has one volume. Its reserve is what the docs say: 5% of the pool, at least 64 GiB, and no more than half.
+func (s clusterServer) Pool(context.Context, *clusterapi.PoolRequest) (*clusterapi.PoolAnswer, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return &clusterapi.PoolAnswer{
+		Volumes: []*clusterapi.PoolVolumeSeen{{Volume: "storage-1", Size: s.pool, Used: s.poolUsed, Handed: s.poolUsed}},
+		Reserve: min(max(s.pool/20, 64*gib), s.pool/2),
+	}, nil
+}
+
+// Totals counts the memory in use as MemoryInUse says it, and the pool as PoolHolds does.
 func (s clusterServer) Totals(context.Context, *clusterapi.TotalsRequest) (*clusterapi.Totals, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -137,7 +155,7 @@ func (s clusterServer) Totals(context.Context, *clusterapi.TotalsRequest) (*clus
 	}
 	return &clusterapi.Totals{
 		Workers: sum.Workers, Machines: sum.Machines, Cpus: sum.Cpus, Memory: sum.Memory, MemoryUsed: sum.MemoryUsed,
-		Pool: 1024 * gib, PoolUsed: 0, ByArchitecture: []*clusterapi.ArchitectureTotals{sum},
+		Pool: s.pool, PoolUsed: s.poolUsed, ByArchitecture: []*clusterapi.ArchitectureTotals{sum},
 	}, nil
 }
 

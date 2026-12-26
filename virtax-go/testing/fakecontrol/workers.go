@@ -3,6 +3,7 @@ package fakecontrol
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 
 	"google.golang.org/protobuf/proto"
@@ -52,7 +53,7 @@ func (c *Control) MemoryInUse(bytes uint64) {
 }
 
 // LoseWorker makes a worker fail. Its machines stay on it in the phase they were last seen in, do not
-// answer, and do nothing that is asked of them. No machine is placed on it.
+// answer, and do nothing that is asked of them; see Stop for that. No machine is placed on it.
 func (c *Control) LoseWorker(name string) {
 	c.t.Helper()
 	c.health(name, true)
@@ -65,10 +66,34 @@ func (c *Control) RestoreWorker(name string) {
 	c.health(name, false)
 }
 
+// RebootWorker brings a lost worker back as a server that was started again does: nothing of its machines is left in
+// its memory, and it starts those from their disks that are to run. That it says of them first that they are stopped
+// is a guess.
+func (c *Control) RebootWorker(name string) {
+	c.t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.healthIs(name, false)
+	for _, m := range c.machines.all() {
+		if m.GetOn() == name && m.Phase == modelpb.Phase_PHASE_RUNNING {
+			m.cutOff()
+			m.guests = nil
+			c.phaseIs(m, modelpb.Phase_PHASE_STOPPED)
+		}
+	}
+	c.kickAll()
+}
+
 func (c *Control) health(name string, dead bool) {
 	c.t.Helper()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.healthIs(name, dead)
+}
+
+// healthIs is health with c.mu held.
+func (c *Control) healthIs(name string, dead bool) {
+	c.t.Helper()
 	w := c.worker(name)
 	if w == nil {
 		c.t.Errorf("fakecontrol: there is no worker %q", name)
@@ -78,6 +103,7 @@ func (c *Control) health(name string, dead bool) {
 		return
 	}
 	w.dead = dead
+	maps.DeleteFunc(c.held, func(_, worker string) bool { return worker == name && !dead })
 	to := clusterapi.NodeHealth_TO_ALIVE
 	if dead {
 		to = clusterapi.NodeHealth_TO_DEAD

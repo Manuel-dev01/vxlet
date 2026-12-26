@@ -209,6 +209,10 @@ func (s diskServer) Remove(_ context.Context, r *diskpb.RemoveRequest) (*diskpb.
 	if user := s.userOf(d.Id, nil); user != nil {
 		return nil, diskInUse(d.Id, user.Id)
 	}
+	// A new machine gets such a disk here. virtax documents only from 0.1.22 that it does not, so this is the worse case.
+	if worker := s.held[d.Id]; worker != "" {
+		return nil, failure(client.Conflict, "a worker has not let the disk go yet", &modelpb.DiskNotLetGo{Disk: d.Id, Worker: worker})
+	}
 	// A point holds its frozen disks. That it does not hold the disks it was captured from is unverified. The
 	// TypeScript fake removes a frozen disk; the docs say that one a point holds stays.
 	for _, p := range s.points.all() {

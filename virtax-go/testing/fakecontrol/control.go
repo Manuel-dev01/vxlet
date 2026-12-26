@@ -82,6 +82,7 @@ type Control struct {
 	points       table[*point]
 	networks     table[*modelpb.Network]
 	stores       table[*store]
+	held         map[string]string // the dead worker that has not let a disk go, by disk
 	addresses    map[string]uint32 // the last address given out, by network
 	images       map[string]image
 	exec         func(context.Context, Command) (Ran, error)
@@ -96,6 +97,8 @@ type Control struct {
 	events    []*clusterapi.Event // the ring, oldest first
 	at        uint64              // the position of the newest event
 	ring      int
+	pool      uint64 // how large the storage pool is, and how much of it holds data
+	poolUsed  uint64
 	streaming chan struct{} // closed, and made anew, by EndEvents
 }
 
@@ -145,9 +148,11 @@ func New(t testing.TB, opts ...Option) *Control {
 		changed:   make(chan struct{}),
 		workers:   []*worker{newWorker("worker-1")},
 		addresses: map[string]uint32{},
+		held:      map[string]string{},
 		images:    map[string]image{},
 		ring:      50000, // what a control node is said to keep; unverified
 		streaming: make(chan struct{}),
+		pool:      1024 * gib,
 	}
 	for _, opt := range opts {
 		opt(c)

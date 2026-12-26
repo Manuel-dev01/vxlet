@@ -29,9 +29,9 @@ func withAny(t *testing.T, code codes.Code, message string, detail *anypb.Any) e
 }
 
 func TestByReason(t *testing.T) {
-	// The counts of the tables in failures.ts of v0.1.18.
-	if len(byReason) != 149 || len(known) != 139 {
-		t.Errorf("byReason has %d entries and known %d, want 149 and 139", len(byReason), len(known))
+	// The counts of the tables in failures.ts of v0.1.18, and the reason that a server of v0.1.22 was seen to give.
+	if len(byReason) != 149+1 || len(known) != 139 {
+		t.Errorf("byReason has %d entries and known %d, want 150 and 139", len(byReason), len(known))
 	}
 	for reason, code := range byReason {
 		f := wantCode(t, FromError(status.Error(codes.FailedPrecondition, reason)), code, Conflict)
