@@ -255,6 +255,39 @@ func TestShimPutsTheAddressThere(t *testing.T) {
 	}
 }
 
+// Init gives the command the machine's name in HOSTNAME, whatever the pod has there.
+func TestShimGivesTheHostname(t *testing.T) {
+	hostname, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		own  *string
+		want string
+	}{
+		{"the pod's", nil, hostname},
+		{"a value of its own", new("mine"), "mine"},
+		{"its own is empty", new(""), ""},
+	} {
+		inPod(t)
+		t.Setenv("HOSTNAME", "p-0ab0af07cf53")
+		t.Setenv(agentv1.OwnHostname, "")
+		if c.own == nil {
+			os.Unsetenv(agentv1.OwnHostname)
+		} else {
+			os.Setenv(agentv1.OwnHostname, *c.own)
+		}
+		out := filepath.Join(t.TempDir(), "out")
+		if code := shim([]string{"--", "sh", "-c", `echo "$HOSTNAME ${` + agentv1.OwnHostname + `-none}" >"$0"`, out}); code != 0 {
+			t.Fatalf("exit code %d", code)
+		}
+		if got, _ := os.ReadFile(out); string(got) != c.want+" none\n" {
+			t.Errorf("%s: the command was told %q", c.name, got)
+		}
+	}
+}
+
 func endPod(t *testing.T) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(root, guest.RunDir, "end"), []byte(guest.Linux{}.BootID()), 0o644); err != nil {

@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -86,6 +87,34 @@ func TestPodFork(t *testing.T) {
 		r.remove(pod)
 	}
 	r.nothingLeft()
+}
+
+// A command of kubectl exec has the pod's hostname in HOSTNAME, and in a fork the fork's.
+func TestExecHostname(t *testing.T) {
+	r := newRig(t, fakecontrol.PointsReadyAtOnce())
+	var got string
+	r.cluster.OnExec(func(_ context.Context, command fakecontrol.Command) (fakecontrol.Ran, error) {
+		got = command.Env["HOSTNAME"]
+		return fakecontrol.Ran{}, nil
+	})
+	managed := func(p *corev1.Pod) {
+		p.Spec.Containers[0].SecurityContext = &corev1.SecurityContext{Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}}
+	}
+	own := func(p *corev1.Pod) { p.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "HOSTNAME", Value: "mine"}} }
+	named := func(p *corev1.Pod) { p.Spec.Hostname = "other" }
+	for _, c := range []struct {
+		pod  *corev1.Pod
+		want string
+	}{{podOf("web"), "web"}, {forkPodOf("copy", "web"), "copy"}, {podOf("managed", managed), "managed"}, {podOf("own", own), "mine"}, {podOf("named", named), "other"}} {
+		if c.pod.Annotations == nil {
+			c.pod.UID = types.UID(c.pod.Name + "-0000-4000-8000-000000000000")
+		}
+		r.create(c.pod)
+		r.ready(c.pod)
+		if err := r.RunInContainer(t.Context(), "default", c.pod.Name, "main", []string{"env"}, &session{}); err != nil || got != c.want {
+			t.Errorf("in %s HOSTNAME is %q, want %q (%v)", c.pod.Name, got, c.want, err)
+		}
+	}
 }
 
 func TestPodForkRefused(t *testing.T) {

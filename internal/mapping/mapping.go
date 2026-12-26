@@ -194,6 +194,9 @@ func New(in Input) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
+	if own := env["HOSTNAME"]; own != nil {
+		env[agentv1.OwnHostname] = proto.CloneOf(own)
+	}
 	run, err := b.run()
 	if err != nil {
 		return nil, err

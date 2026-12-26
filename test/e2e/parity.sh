@@ -14,11 +14,12 @@ spec:
   containers:
   - name: main
     image: $BUSYBOX
-    command: [sh, -c, 'echo first; echo to-stderr >&2; i=0; while :; do i=\$((i+1)); echo line-\$i; sleep 1; done']
+    command: [sh, -c, 'echo first; echo host-\$HOSTNAME; echo to-stderr >&2; i=0; while :; do i=\$((i+1)); echo line-\$i; sleep 1; done']
 YAML
   ready talker
   eventually 20 sh -c 'kubectl -n "$NS" logs talker | grep -q line-3'
   k logs talker | has -x first || fail "the first line is not there"
+  k logs talker | has -x host-talker || fail "the command has another HOSTNAME: $(k logs talker | grep host-)"
   k logs talker | has -x to-stderr || fail "stderr is not there"
   same 1 "$(k logs talker --tail=1 | wc -l | tr -d ' ')" "the number of lines of --tail=1"
   k logs talker --timestamps --tail=1 | has -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]+ line-' || fail "no timestamp: $(k logs talker --timestamps --tail=1)"
@@ -38,6 +39,7 @@ case_exec() {
   ready shell
   same "a b" "$(k exec shell -- echo a b)" "the output"
   local code=0
+  same shell "$(k exec shell -- printenv HOSTNAME)" "the variable HOSTNAME"
   k exec shell -- sh -c 'exit 7' 2>/dev/null || code=$?
   same 7 $code "the exit code"
   same 65536 "$(head -c 65536 /dev/zero | k exec -i shell -- wc -c | tr -d ' ')" "the size of what came in"

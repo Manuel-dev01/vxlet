@@ -367,6 +367,21 @@ func TestPodIPWhenChosen(t *testing.T) {
 	}
 }
 
+// Virtax's init puts the machine's name in HOSTNAME, so what a pod has there itself goes to the agent beside it.
+func TestOwnHostname(t *testing.T) {
+	plan := mustPlan(t, input(func(_ *corev1.Pod, c *corev1.Container) {
+		c.Env = []corev1.EnvVar{{Name: "HOSTNAME", Value: "mine"}}
+	}))
+	if env := inside(plan).GetEnvironment().GetEnv(); env["HOSTNAME"].GetValue() != "mine" || env[agentv1.OwnHostname].GetValue() != "mine" {
+		t.Errorf("the variables are %v", env)
+	}
+	// Every pod's would differ, and no pod could start from the memory of another.
+	env := inside(mustPlan(t, input(nil))).GetEnvironment().GetEnv()
+	if env["HOSTNAME"] != nil || env[agentv1.OwnHostname] != nil {
+		t.Errorf("a pod without a HOSTNAME has %v", env)
+	}
+}
+
 // A pod's address is not known when its machine is asked for. The agent puts it there.
 func TestPodIPLater(t *testing.T) {
 	plan := mustPlan(t, input(func(_ *corev1.Pod, c *corev1.Container) {

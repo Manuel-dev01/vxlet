@@ -60,6 +60,10 @@ type Config struct {
 // before it has an address, so the agent puts the address there when it starts the command.
 const PodIPHere = "{vxlet.dev/pod-ip}"
 
+// OwnHostname is a variable of the machine with the value of the pod's own variable HOSTNAME, where it has one. Virtax's
+// init gives the main command the machine's name in HOSTNAME, whatever the pod says, and the agent's shim puts that right.
+const OwnHostname = "VXLET_HOSTNAME"
+
 // ConfigPod is who the pod is.
 type ConfigPod struct {
 	Namespace string `json:"namespace"`

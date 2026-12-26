@@ -43,6 +43,7 @@ The fields that only the Kubernetes scheduler or a controller reads (`nodeSelect
 | other sources in `valueFrom` | Refused | `UnsupportedPodSpec` |
 | `envFrom` | Applied | `env` wins over `envFrom`, and that over Service variables. |
 | `enableServiceLinks` | Applied | |
+| `HOSTNAME`, which every container gets | Applied | The pod's hostname, unless the pod sets the variable itself. `kubectl exec` has it too. A process that came out of the memory of another pod keeps the variable of that one, as it keeps all its variables: it has to ask the system (`hostname`, `gethostname()`), which says the fork's own name. `kubectl exec` and a command that is started again in a fork have the fork's. |
 
 ## Size
 

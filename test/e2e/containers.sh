@@ -42,6 +42,7 @@ YAML
   k exec two -c writer -- sh -c 'exit 7' 2>/dev/null || code=$?
   same 7 $code "the exit code from the second container"
   [ "$(k exec two -c web -- hostname)" = two ] && [ "$(k exec two -c writer -- hostname)" = two ] || fail "the containers have other hostnames"
+  same "two two" "$(k exec two -c web -- printenv HOSTNAME) $(k exec two -c writer -- printenv HOSTNAME)" "the variable HOSTNAME of the containers"
 }
 
 case_init() {
