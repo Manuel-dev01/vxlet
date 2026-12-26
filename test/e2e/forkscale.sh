@@ -128,5 +128,79 @@ case_fork_pod() {
   same True "$(of "$source" '{.status.conditions[?(@.type=="Ready")].status}')" "whether the source is ready"
 }
 
+# The first replica is captured before it is Ready, so before a Service sends it anything.
+case_captured_before_ready() {
+  app early 'vxlet.dev/scale: fork'
+  eventually 60 has_point early-
+  local made ready
+  made=$(points | jq -r '[.items[] | select(.replicaSet | startswith("early-"))][0].madeAt | sub("\\.[0-9]+"; "") | fromdate')
+  ready=$(k get pods -l app=early -o json | jq -r '.items[0].status.conditions[] | select(.type == "Ready") | .lastTransitionTime | fromdate')
+  [ "$made" -le "$ready" ] || fail "it was Ready at $ready, and captured at $made"
+}
+
+# files: a Deployment as most are, with a token and the variables of Services. It reads a Secret's file once, at its start.
+files() {
+  k create secret generic password --from-literal=password=one >/dev/null
+  k apply -f - >/dev/null <<YAML
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: files}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: files}}
+  template:
+    metadata: {labels: {app: files}, annotations: {vxlet.dev/scale: fork}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      volumes: [{name: password, secret: {secretName: password}}]
+      containers:
+      - name: main
+        image: $BUSYBOX
+        volumeMounts: [{name: password, mountPath: /password}]
+        command:
+        - sh
+        - -c
+        - |
+          number=\$(cat /proc/sys/kernel/random/uuid) password=\$(cat /password/password)
+          while :; do
+            echo "\$password" >/tmp/password
+            echo "\$number \$(hostname) \$(hostname -i)" >/tmp/next && mv /tmp/next /tmp/page
+            sleep 0.5
+          done
+        readinessProbe: {exec: {command: [test, -e, /tmp/page]}, periodSeconds: 1}
+YAML
+  rolled files
+  eventually 60 has_point files-
+}
+
+# passwords: how many replicas go by which password, as in "3 one 1 two".
+passwords() {
+  local pod
+  for pod in $(k get pods -l app=files -o name); do k exec "$pod" -- cat /tmp/password; done | sort | uniq -c | xargs
+}
+
+# A Service that is added has nothing to do with the replicas that run, so new ones are still forked from them.
+case_service_added() {
+  files
+  k create service clusterip later --tcp=80 >/dev/null
+  sleep 3
+  to files 3
+  same 1 "$(numbers files)" "how many different memories the replicas have"
+}
+
+# After the Secret has changed, a new replica reads it anew, and those after it are forked from that one.
+case_secret_changed() {
+  local rs
+  rs=$(k get rs -l app=files -o 'jsonpath={.items[0].metadata.name}')
+  k create secret generic password --from-literal=password=two --dry-run=client -o yaml | k apply -f - >/dev/null 2>&1
+  sleep 3
+  to files 4
+  same "3 one 1 two" "$(passwords)" "what the replicas read"
+  eventually 10 has_event "ReplicaSet/$rs" ForkPaused
+  to files 6
+  same "3 one 3 two" "$(passwords)" "what the replicas read"
+  same 2 "$(numbers files)" "how many different memories the replicas have"
+}
+
 command -v kubectl-vxlet >/dev/null || { echo "kubectl-vxlet is not on the PATH: make build, and put bin/ there" >&2; exit 2; }
-suite scale_by_fork scale_down_and_up scale_from_nothing annotation_off unsafe rollout fork_pod
+suite scale_by_fork scale_down_and_up scale_from_nothing annotation_off unsafe rollout fork_pod captured_before_ready service_added secret_changed
