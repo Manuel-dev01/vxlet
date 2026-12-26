@@ -1,0 +1,11 @@
+flush chain ip vxlet svc-default-web-76337f45
+add rule ip vxlet svc-default-web-76337f45 numgen random mod 2 == 0 goto ep-tcp-10-64-0-21-8080
+add rule ip vxlet svc-default-web-76337f45 goto ep-tcp-10-64-0-22-8080
+delete element ip vxlet entries { tcp . 62848 }
+delete element ip vxlet entries { udp . 62848 }
+delete element ip vxlet entries { udp . 62850 }
+delete chain ip vxlet entry-tcp-62848
+delete chain ip vxlet entry-udp-62848
+delete chain ip vxlet nat-prerouting
+delete chain ip vxlet nat-postrouting
+delete map ip vxlet entries

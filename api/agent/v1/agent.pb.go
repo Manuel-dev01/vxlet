@@ -138,7 +138,9 @@ type PodStatus struct {
 	// The containers of the configuration that are not the main one, in its order.
 	Containers []*Container `protobuf:"bytes,11,rep,name=containers,proto3" json:"containers,omitempty"`
 	// Another one after each start and each end of any container's run, the main one's too. For AwaitRun.
-	RunsDigest    string `protobuf:"bytes,12,opt,name=runs_digest,json=runsDigest,proto3" json:"runs_digest,omitempty"`
+	RunsDigest string `protobuf:"bytes,12,opt,name=runs_digest,json=runsDigest,proto3" json:"runs_digest,omitempty"`
+	// The agent sends on what comes in at the entry ports of its Service table.
+	Entries       bool `protobuf:"varint,13,opt,name=entries,proto3" json:"entries,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -255,6 +257,13 @@ func (x *PodStatus) GetRunsDigest() string {
 		return x.RunsDigest
 	}
 	return ""
+}
+
+func (x *PodStatus) GetEntries() bool {
+	if x != nil {
+		return x.Entries
+	}
+	return false
 }
 
 // Container is what is known of a container that is not the main one.
@@ -937,7 +946,11 @@ type ServicePort struct {
 	Port     uint32                 `protobuf:"varint,3,opt,name=port,proto3" json:"port,omitempty"`
 	// The ready endpoints, or those serving while they terminate when none is ready. With none the
 	// agent rejects connections to the port.
-	Endpoints     []*Endpoint `protobuf:"bytes,4,rep,name=endpoints,proto3" json:"endpoints,omitempty"`
+	Endpoints []*Endpoint `protobuf:"bytes,4,rep,name=endpoints,proto3" json:"endpoints,omitempty"`
+	// The port of this machine at which connections from outside the cluster come in for the Service's port: a public
+	// port of virtax leads there. The agent sends them on to the same endpoints. 0 for a port without that. An agent of
+	// before does not know it, and has PodStatus.entries false.
+	EntryPort     uint32 `protobuf:"varint,5,opt,name=entry_port,json=entryPort,proto3" json:"entry_port,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -998,6 +1011,13 @@ func (x *ServicePort) GetEndpoints() []*Endpoint {
 		return x.Endpoints
 	}
 	return nil
+}
+
+func (x *ServicePort) GetEntryPort() uint32 {
+	if x != nil {
+		return x.EntryPort
+	}
+	return 0
 }
 
 type Endpoint struct {
@@ -2215,7 +2235,7 @@ var File_agent_v1_agent_proto protoreflect.FileDescriptor
 const file_agent_v1_agent_proto_rawDesc = "" +
 	"\n" +
 	"\x14agent/v1/agent.proto\x12\x0evxlet.agent.v1\"\x0f\n" +
-	"\rStatusRequest\"\xa7\x03\n" +
+	"\rStatusRequest\"\xc1\x03\n" +
 	"\tPodStatus\x12\x1e\n" +
 	"\n" +
 	"generation\x18\x01 \x01(\x04R\n" +
@@ -2234,7 +2254,8 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"containers\x18\v \x03(\v2\x19.vxlet.agent.v1.ContainerR\n" +
 	"containers\x12\x1f\n" +
 	"\vruns_digest\x18\f \x01(\tR\n" +
-	"runsDigest\"\x92\x01\n" +
+	"runsDigest\x12\x18\n" +
+	"\aentries\x18\r \x01(\bR\aentries\"\x92\x01\n" +
 	"\tContainer\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1a\n" +
 	"\brestarts\x18\x02 \x01(\rR\brestarts\x12'\n" +
@@ -2281,12 +2302,14 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\n" +
 	"cluster_ip\x18\x03 \x01(\tR\tclusterIp\x121\n" +
 	"\x05ports\x18\x04 \x03(\v2\x1b.vxlet.agent.v1.ServicePortR\x05ports\x12)\n" +
-	"\x10affinity_seconds\x18\x05 \x01(\rR\x0faffinitySeconds\"\xa3\x01\n" +
+	"\x10affinity_seconds\x18\x05 \x01(\rR\x0faffinitySeconds\"\xc2\x01\n" +
 	"\vServicePort\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x124\n" +
 	"\bprotocol\x18\x02 \x01(\x0e2\x18.vxlet.agent.v1.ProtocolR\bprotocol\x12\x12\n" +
 	"\x04port\x18\x03 \x01(\rR\x04port\x126\n" +
-	"\tendpoints\x18\x04 \x03(\v2\x18.vxlet.agent.v1.EndpointR\tendpoints\"8\n" +
+	"\tendpoints\x18\x04 \x03(\v2\x18.vxlet.agent.v1.EndpointR\tendpoints\x12\x1d\n" +
+	"\n" +
+	"entry_port\x18\x05 \x01(\rR\tentryPort\"8\n" +
 	"\bEndpoint\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\tR\aaddress\x12\x12\n" +
 	"\x04port\x18\x02 \x01(\rR\x04port\"R\n" +

@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/Manuel-dev01/vxlet/agent/nft"
 )
 
 // openCarefully has an open neither follow a link nor wait for the other end of a pipe.
@@ -94,6 +96,19 @@ func (Linux) TrackFlows() error {
 	}
 	want := min(mostFlows, uint64(info.Totalram)*uint64(info.Unit)/4096)
 	return errors.Join(raise("/proc/sys/net/netfilter/nf_conntrack_max", want), raise("/proc/sys/net/netfilter/nf_conntrack_buckets", want/4))
+}
+
+// PassOn has the kernel forward, which virtax's machines do not do by themselves. A client from outside is not to be
+// told of a shorter way to an endpoint, since there is none.
+func (l Linux) PassOn(ctx context.Context) error {
+	const under = "/proc/sys/net/ipv4/"
+	devices, err := filepath.Glob(under + "conf/*/send_redirects") // "all" and "default" are among them
+	for _, name := range devices {
+		if write := os.WriteFile(name, []byte("0"), 0o644); !errors.Is(write, fs.ErrNotExist) { // the device can go meanwhile
+			err = errors.Join(err, write)
+		}
+	}
+	return errors.Join(err, os.WriteFile(under+"ip_forward", []byte("1"), 0o644), l.NFT(ctx, nft.TryEntries()))
 }
 
 // raise sets a number of the kernel's, unless it is as high already. One that is not there is let be.

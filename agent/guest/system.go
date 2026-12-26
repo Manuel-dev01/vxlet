@@ -23,6 +23,9 @@ type System interface {
 	OpenLowPorts() error
 	// TrackFlows makes room in conntrack for as many connections as a node of Kubernetes has.
 	TrackFlows() error
+	// PassOn lets the machine send on packets that are for others, as for connections from outside to a Service. It is
+	// an error too when the kernel does not take the rules for that.
+	PassOn(ctx context.Context) error
 	// NFT applies a script in one transaction.
 	NFT(ctx context.Context, script string) error
 	// DestroySockets ends every TCP and UDP socket whose own address is addr, and says how many. It goes on

@@ -66,6 +66,8 @@ message PodStatus {
   repeated Container containers = 11;
   // Another one after each start and each end of any container's run, the main one's too. For AwaitRun.
   string runs_digest = 12;
+  // The agent sends on what comes in at the entry ports of its Service table.
+  bool entries = 13;
 }
 
 // Container is what is known of a container that is not the main one.
@@ -167,6 +169,10 @@ message ServicePort {
   // The ready endpoints, or those serving while they terminate when none is ready. With none the
   // agent rejects connections to the port.
   repeated Endpoint endpoints = 4;
+  // The port of this machine at which connections from outside the cluster come in for the Service's port: a public
+  // port of virtax leads there. The agent sends them on to the same endpoints. 0 for a port without that. An agent of
+  // before does not know it, and has PodStatus.entries false.
+  uint32 entry_port = 5;
 }
 
 message Endpoint {

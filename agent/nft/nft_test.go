@@ -70,6 +70,8 @@ func TestRenderGolden(t *testing.T) {
 		{"sticky", sticky(60, "10.64.0.21:8080", "10.64.0.22:8080")},
 		{"sticky-2", sticky(60, "10.64.0.22:8080")},
 		{"sticky-1s", sticky(1, "10.64.0.21:8080", "10.64.0.22:8080")},
+		{"outside-1", outside("10.64.0.10:8080", "10.64.0.21:8080", "10.64.0.22:8080")},
+		{"outside-2", outside2()},
 		{"no-endpoints", table(service("default", "nobody", "10.43.9.9", port("http", tcp, 80)))},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -120,6 +122,10 @@ func TestUpdateGolden(t *testing.T) {
 		{"sticky.to.sticky-2", sticky(60, "10.64.0.21:8080", "10.64.0.22:8080"), sticky(60, "10.64.0.22:8080")},
 		{"sticky-2.to.sticky", sticky(60, "10.64.0.22:8080"), sticky(60, "10.64.0.21:8080", "10.64.0.22:8080")},
 		{"sticky.to.sticky-1s", sticky(60, "10.64.0.21:8080", "10.64.0.22:8080"), sticky(1, "10.64.0.21:8080", "10.64.0.22:8080")},
+		{"swap-1.to.outside-1", one, outside("10.64.0.10:8080", "10.64.0.21:8080", "10.64.0.22:8080")},
+		{"outside-1.to.outside-2", outside("10.64.0.10:8080", "10.64.0.21:8080", "10.64.0.22:8080"), outside2()},
+		{"outside-2.to.outside-1", outside2(), outside("10.64.0.10:8080", "10.64.0.21:8080", "10.64.0.22:8080")},
+		{"outside-1.to.swap-1", outside("10.64.0.10:8080", "10.64.0.21:8080", "10.64.0.22:8080"), one},
 		{"sticky-1s.to.swap-1", sticky(1, "10.64.0.21:8080", "10.64.0.22:8080"), one},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -240,6 +246,9 @@ func TestRenderRefuses(t *testing.T) {
 		{"text in an endpoint", table(service("d", "s", "10.43.0.2", &agentv1.ServicePort{
 			Protocol: tcp, Port: 80, Endpoints: []*agentv1.Endpoint{{Address: "10.64.0.5; flush ruleset", Port: 80}},
 		})), cidr},
+		{"entry too large", table(service("d", "s", "10.43.0.2", entry(65536, port("", tcp, 80)))), cidr},
+		{"one entry for two services", table(
+			service("d", "s", "10.43.0.2", entry(62848, port("", tcp, 80))), service("d", "r", "10.43.0.3", entry(62848, port("", tcp, 80)))), cidr},
 		{"no service range", table(), netip.Prefix{}},
 		{"IPv6 service range", table(), netip.MustParsePrefix("fd00::/108")},
 	} {
@@ -272,8 +281,15 @@ func TestStaleUDP(t *testing.T) {
 			port("dns", udp, 53, endpoints...), port("dns-tcp", tcp, 53, endpoints...)))
 	}
 	flow := func(endpoint string) StaleFlow {
-		return StaleFlow{netip.MustParseAddrPort("10.43.0.10:53"), netip.MustParseAddrPort(endpoint)}
+		return StaleFlow{Service: netip.MustParseAddrPort("10.43.0.10:53"), Endpoint: netip.MustParseAddrPort(endpoint)}
 	}
+	open := func(endpoints ...string) *agentv1.ServiceTable {
+		t := dns(endpoints...)
+		entry(62821, t.Services[0].Ports[0])
+		entry(62821, t.Services[0].Ports[1])
+		return t
+	}
+	from := StaleFlow{Entry: 62821, Endpoint: netip.MustParseAddrPort("10.64.0.9:53")}
 	for _, c := range []struct {
 		name     string
 		old, new *agentv1.ServiceTable
@@ -284,6 +300,8 @@ func TestStaleUDP(t *testing.T) {
 		{"endpoint replaced", dns("10.64.0.9:53"), dns("10.64.0.8:53"), []StaleFlow{flow("10.64.0.9:53")}},
 		{"service gone", dns("10.64.0.9:53", "10.64.0.8:53"), table(), []StaleFlow{flow("10.64.0.8:53"), flow("10.64.0.9:53")}},
 		{"first table", table(), dns("10.64.0.9:53"), nil},
+		{"endpoint replaced, with an entry", open("10.64.0.9:53"), open("10.64.0.8:53"), []StaleFlow{flow("10.64.0.9:53"), from}},
+		{"entry gone", open("10.64.0.9:53"), dns("10.64.0.9:53"), []StaleFlow{from}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got, err := StaleUDP(c.old, c.new, cidr)
@@ -300,6 +318,31 @@ func TestStaleUDP(t *testing.T) {
 			}
 		})
 	}
+}
+
+// entry gives a port an entry for connections from outside.
+func entry(number uint32, p *agentv1.ServicePort) *agentv1.ServicePort {
+	p.EntryPort = number
+	return p
+}
+
+// outside is swap with entries. A TCP and a UDP port have the same number, as a nodePort can.
+func outside(web ...string) *agentv1.ServiceTable {
+	t := swap(web...)
+	entry(62848, t.Services[0].Ports[0])
+	entry(62848, t.Services[1].Ports[0])
+	entry(62850, t.Services[3].Ports[0])
+	entry(62850, t.Services[3].Ports[1])
+	return t
+}
+
+// outside2 has one endpoint less for web, and some for nobody.
+func outside2() *agentv1.ServiceTable {
+	t := outside("10.64.0.21:8080", "10.64.0.22:8080")
+	t.Services[3].Ports = []*agentv1.ServicePort{
+		entry(62850, port("", tcp, 80, "10.64.0.21:8080")), entry(62850, port("u", udp, 80, "10.64.0.21:5353")),
+	}
+	return t
 }
 
 // sticky is swap with an affinity.

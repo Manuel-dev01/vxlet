@@ -4,6 +4,10 @@
 // ClusterIP to one of the Service's endpoints before the packet leaves the pod. The endpoint sees
 // the pod's own address, so no masquerade is needed, and a pod that reaches itself through its
 // own Service goes over lo.
+//
+// Connections from outside the cluster come to one pod of the cluster, at a port of its machine that is the
+// Service's entry. The prerouting hook sends them on to the same endpoints. An endpoint in another machine sees the
+// address of this one, or its answers would leave by themselves and not come back through here.
 package nft
 
 import (
@@ -15,11 +19,19 @@ import (
 	"slices"
 	"strings"
 
+	"google.golang.org/protobuf/proto"
+
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
 )
 
 // Table is the name of the nftables table, of family ip. The agent owns the whole of it.
 const Table = "vxlet"
+
+// device is where connections from outside come in. Those that containers inside the pod open are none of these.
+const device = "eth0"
+
+// passedOn is the bit of a packet's mark that says that it came in at an entry. It is the one that kube-proxy uses.
+const passedOn = "0x4000"
 
 // maxName keeps chain names well under the kernel's limit, and readable in nft's output.
 const maxName = 63
@@ -41,6 +53,8 @@ type servicePort struct {
 	endpoints []endpoint
 	// affinity is for how many seconds a client keeps its endpoint; 0 for a port without that.
 	affinity uint32
+	// entry is the port of the machine where connections from outside come in; 0 for a port without one.
+	entry uint16
 }
 
 // memory is a set of the kernel's with the clients that were last sent to one endpoint of one port.
@@ -119,6 +133,7 @@ func (w *writer) change(before, after []servicePort) {
 	newEndpoints, hasEndpoint := endpointsOf(after)
 	oldMemories, hadMemory := memoriesOf(before)
 	newMemories, hasMemory := memoriesOf(after)
+	oldEntries, newEntries := entriesOf(before), entriesOf(after)
 
 	for _, m := range newMemories {
 		if !hadMemory[m] {
@@ -157,6 +172,7 @@ func (w *writer) change(before, after []servicePort) {
 			w.line("add element ip %s service-ips { %s : goto %s }", Table, port.key(), port.chain)
 		}
 	}
+	w.changeEntries(before, after, oldEntries, newEntries)
 	for _, port := range before {
 		if _, stays := newChains[port.chain]; len(port.endpoints) > 0 && !stays {
 			w.line("delete chain ip %s %s", Table, port.chain)
@@ -172,6 +188,116 @@ func (w *writer) change(before, after []servicePort) {
 			w.line("delete set ip %s %s", Table, m.name)
 		}
 	}
+}
+
+// changeEntries is change for what comes in from outside. The chains of the Services' ports that are new are there
+// already, and those that are to go still are.
+func (w *writer) changeEntries(before, after []servicePort, old, now map[string]servicePort) {
+	if len(old) == 0 && len(now) > 0 {
+		w.takeEntries(Table)
+	}
+	for _, port := range after {
+		if port.entry == 0 || len(port.endpoints) == 0 {
+			continue
+		}
+		was, there := old[port.entryKey()]
+		switch there = there && len(was.endpoints) > 0; {
+		case !there:
+			w.line("add chain ip %s %s", Table, port.entryChain())
+		case was.chain == port.chain:
+			continue
+		default:
+			w.line("flush chain ip %s %s", Table, port.entryChain())
+		}
+		w.line("add rule ip %s %s meta mark set meta mark | %s", Table, port.entryChain(), passedOn)
+		w.line("add rule ip %s %s goto %s", Table, port.entryChain(), port.chain)
+	}
+	for _, port := range before {
+		if to := port.entryVerdict(); to != "" && now[port.entryKey()].entryVerdict() != to {
+			w.line("delete element ip %s entries { %s }", Table, port.entryKey())
+		}
+	}
+	for _, port := range after {
+		if to := port.entryVerdict(); to != "" && old[port.entryKey()].entryVerdict() != to {
+			w.line("add element ip %s entries { %s : %s }", Table, port.entryKey(), to)
+		}
+	}
+	for _, port := range before {
+		if port.entry != 0 && len(port.endpoints) > 0 && len(now[port.entryKey()].endpoints) == 0 {
+			w.line("delete chain ip %s %s", Table, port.entryChain())
+		}
+	}
+	if len(old) > 0 && len(now) == 0 {
+		w.line("delete chain ip %s nat-prerouting", Table)
+		w.line("delete chain ip %s nat-postrouting", Table)
+		w.line("delete map ip %s entries", Table)
+	}
+}
+
+// takeEntries writes the rules that all entries have in common. They are there only while there is an entry, so that
+// a machine whose kernel does not take them has its Services all the same.
+func (w *writer) takeEntries(table string) {
+	w.line("add map ip %s entries { type inet_proto . inet_service : verdict; }", table)
+	w.line("add chain ip %s nat-prerouting { type nat hook prerouting priority -100; policy accept; }", table)
+	w.line("add rule ip %s nat-prerouting iifname %q meta l4proto . th dport vmap @entries", table, device)
+	// The address that the client called is this machine's own, whatever it is by now in a fork. An endpoint in this
+	// machine gets the packet without coming by here, and sees the client.
+	w.line("add chain ip %s nat-postrouting { type nat hook postrouting priority 100; policy accept; }", table)
+	w.line("add rule ip %s nat-postrouting meta mark & %s == %s snat to ct original ip daddr", table, passedOn, passedOn)
+}
+
+// TryEntries is a script that fails if the kernel does not take the rules of an entry. It leaves nothing behind.
+func TryEntries() string {
+	const trial = Table + "-trial"
+	var w writer
+	w.line("add table ip %s", trial)
+	w.takeEntries(trial)
+	w.line("add chain ip %s entry", trial)
+	w.line("add rule ip %s entry meta mark set meta mark | %s", trial, passedOn)
+	w.line("delete table ip %s", trial)
+	return w.String()
+}
+
+// WithoutEntries is a table for a machine that cannot be an entry.
+func WithoutEntries(table *agentv1.ServiceTable) *agentv1.ServiceTable {
+	table = proto.CloneOf(table)
+	for _, service := range table.GetServices() {
+		for _, port := range service.GetPorts() {
+			port.EntryPort = 0
+		}
+	}
+	return table
+}
+
+// entriesOf are the ports that have an entry, by its key.
+func entriesOf(ports []servicePort) map[string]servicePort {
+	byEntry := map[string]servicePort{}
+	for _, port := range ports {
+		if port.entry != 0 {
+			byEntry[port.entryKey()] = port
+		}
+	}
+	return byEntry
+}
+
+// entryKey is the port's key in the entries map.
+func (p servicePort) entryKey() string { return fmt.Sprintf("%s . %d", p.protocol, p.entry) }
+
+func (p servicePort) entryChain() string { return fmt.Sprintf("entry-%s-%d", p.protocol, p.entry) }
+
+// entryVerdict is what becomes of a connection from outside, and empty for nothing. Without endpoints the kernel
+// refuses one over TCP, since nothing listens there. A flow of UDP would be remembered as one to this machine, and
+// stay so for as long as its client sends, also once there are endpoints. So its packets are dropped before that.
+func (p servicePort) entryVerdict() string {
+	switch {
+	case p.entry == 0:
+		return ""
+	case len(p.endpoints) > 0:
+		return "goto " + p.entryChain()
+	case p.protocol == "udp":
+		return "drop"
+	}
+	return ""
 }
 
 // choose writes the rules that send a connection to one of a port's endpoints, each as likely as
@@ -290,6 +416,15 @@ func collect(table *agentv1.ServiceTable, serviceCIDR netip.Prefix) ([]servicePo
 				return nil, fmt.Errorf("%w: services %q and %q both have %s", ErrRefused, other, who, key)
 			}
 			taken[key] = who
+			if from := port.GetEntryPort(); from != 0 {
+				if entry.entry, err = parsePort(from); err != nil {
+					return nil, fmt.Errorf("%w: service %q port %q: entry: %w", ErrRefused, who, port.GetName(), err)
+				}
+				if other, there := taken[entry.entryKey()]; there {
+					return nil, fmt.Errorf("%w: services %q and %q both have the entry %s", ErrRefused, other, who, entry.entryKey())
+				}
+				taken[entry.entryKey()] = who
+			}
 			for _, to := range port.GetEndpoints() {
 				address, err := parseIPv4(to.GetAddress())
 				if err != nil {
@@ -378,8 +513,10 @@ func endpointChain(to endpoint) string {
 
 // StaleFlow is a UDP flow that conntrack would go on sending to an endpoint that is gone.
 type StaleFlow struct {
-	// Service is the ClusterIP and port the flow was opened to.
+	// Service is the ClusterIP and port the flow was opened to. It is not valid for a flow from outside, which came to
+	// the port Entry of this machine.
 	Service netip.AddrPort
+	Entry   uint16
 	// Endpoint is where it was sent, and must no longer be.
 	Endpoint netip.AddrPort
 }
@@ -397,20 +534,24 @@ func StaleUDP(old, new *agentv1.ServiceTable, serviceCIDR netip.Prefix) ([]Stale
 		return nil, err
 	}
 	kept := map[StaleFlow]bool{}
-	for _, port := range after {
+	for _, flow := range flowsUDP(after) {
+		kept[flow] = true
+	}
+	return slices.DeleteFunc(flowsUDP(before), func(flow StaleFlow) bool { return kept[flow] }), nil
+}
+
+// flowsUDP are the UDP flows that a table can lead to.
+func flowsUDP(ports []servicePort) (all []StaleFlow) {
+	for _, port := range ports {
+		if port.protocol != "udp" {
+			continue
+		}
 		for _, to := range port.endpoints {
-			if to.protocol == "udp" {
-				kept[StaleFlow{port.at, to.at}] = true
+			all = append(all, StaleFlow{Service: port.at, Endpoint: to.at})
+			if port.entry != 0 {
+				all = append(all, StaleFlow{Entry: port.entry, Endpoint: to.at})
 			}
 		}
 	}
-	var stale []StaleFlow
-	for _, port := range before {
-		for _, to := range port.endpoints {
-			if flow := (StaleFlow{port.at, to.at}); to.protocol == "udp" && !kept[flow] {
-				stale = append(stale, flow)
-			}
-		}
-	}
-	return stale, nil
+	return all
 }
