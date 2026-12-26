@@ -113,6 +113,8 @@ The p90 and p99 of the first requests by fork are 15.42 and 16.36 s from 1 to 10
 
 With the time of the first request added, one fork is about 7 times as fast as one cold start, and nine are about 4 times as fast as nine.
 
+**On two servers** of this kind, joined as [two workers](../deploy/two-workers/README.md), one run by hand from 1 to 50 by fork took 12.72 s. vxlet had put the ready-point on both, and virtax spread the replicas over them. It is one run, and so not in the table.
+
 ### Why the first request is slow
 
 It is the same for ten replicas and for fifty, because the bench sends the first requests to **eight replicas at a time**. The wait is for memory that a machine touches for the first time, and on this server such first touches go one after another, for all machines together. We tested that by hand on the same server, with the model server's machines:
