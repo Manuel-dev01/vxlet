@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/netip"
 	"os"
@@ -828,6 +829,98 @@ func TestForkBeforeItsHook(t *testing.T) {
 			}
 			if !slices.Contains(p.kernel.did, "destroy 10.64.0.10") {
 				t.Errorf("the source's address was forgotten: %v, did %q", answer, p.kernel.did)
+			}
+		})
+	}
+}
+
+// virtax 0.1.21 has the hook come first, and 0.1.22 the configuration with the new machine's id. Either way the
+// source's identity is given up once, and nothing is told as if it were wrong.
+func TestForkIsToldInEitherOrder(t *testing.T) {
+	const old, now = "10.64.0.10", "10.64.0.33"
+	hook := func(p *pod) { p.hook(initpb.Hook_HOOK_AFTER_START_FROM_POINT) }
+	configured := func(p *pod) { p.configure(configOf("source", sourceUID, "a", 1)) }
+	moved := func(p *pod) { p.kernel.address = now }
+	restarted := func(p *pod) { p.restart() }
+	for _, c := range []struct {
+		name    string
+		address string // at first
+		steps   []func(*pod)
+	}{
+		{"0.1.21: the hook alone", now, []func(*pod){hook}},
+		{"0.1.21: the hook, then the configuration", now, []func(*pod){hook, configured}},
+		{"0.1.22: the configuration, then the hook", now, []func(*pod){configured, hook}},
+		{"0.1.22: the address changes in between", old, []func(*pod){configured, moved, hook}},
+		{"0.1.22: the agent ends in between", now, []func(*pod){configured, restarted, configured, hook}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := fork(t)
+			var log strings.Builder
+			p.Server.log = slog.New(slog.NewTextHandler(&log, nil))
+			p.kernel.address = c.address
+			var id string
+			for i, step := range c.steps {
+				step(p)
+				p.Server.log = slog.New(slog.NewTextHandler(&log, nil))
+				if p.status().Reidentified {
+					t.Fatalf("it has the source's identity after step %d", i+1)
+				}
+				if got := p.file("/etc/machine-id"); i == 0 {
+					id = got
+				} else if got != id {
+					t.Errorf("step %d gave it another machine-id", i+1)
+				}
+			}
+			did := slices.DeleteFunc(slices.Clone(p.kernel.did), func(what string) bool { return what == "services" }) // of the new agent
+			if want := []string{"destroy " + old, "forget"}; !slices.Equal(did, want) {
+				t.Errorf("did %q, want %q", did, want)
+			}
+			if strings.Contains(log.String(), "WARN") {
+				t.Errorf("the log has warnings:\n%s", &log)
+			}
+			p.configure(configOf("fork", forkUID, "b", 2))
+			if _, err := p.Reidentify(t.Context(), identityOf("fork", forkUID, "b", 2)); err != nil {
+				t.Fatal(err)
+			}
+
+			// Nor is a fork of the fork taken for the machine that was told already.
+			p.hook(initpb.Hook_HOOK_BEFORE_CAPTURE)
+			p.machine, p.kernel.address = "mch_3", "10.64.0.34"
+			if strings.HasPrefix(c.name, "0.1.22") {
+				p.configure(configOf("fork", forkUID, "b", 2))
+			}
+			hook(p)
+			if p.status().Reidentified || !slices.Contains(p.kernel.did, "destroy "+now) {
+				t.Errorf("a fork of the fork has its identity: did %q", p.kernel.did)
+			}
+		})
+	}
+}
+
+// The hook that comes after the configuration can come late. It must not cut off the on-fork command of the same
+// machine, but does so in one that was captured meanwhile.
+func TestHookDuringOnFork(t *testing.T) {
+	for _, c := range []struct {
+		name, machine string
+		want          codes.Code
+	}{{"of the same machine", "mch_2", codes.OK}, {"of a machine that was captured from it", "mch_3", codes.Aborted}} {
+		t.Run(c.name, func(t *testing.T) {
+			p := fork(t)
+			p.configure(configOf("source", sourceUID, "a", 1))
+			p.configure(configOf("fork", forkUID, "b", 2))
+			to := identityOf("fork", forkUID, "b", 2)
+			to.OnFork = "slow"
+			p.kernel.shell = func() (string, int, error) {
+				if p.machine = c.machine; c.machine != "mch_2" {
+					p.configure(configOf("fork", forkUID, "b", 2))
+				}
+				p.hook(initpb.Hook_HOOK_AFTER_START_FROM_POINT)
+				return "", 0, nil
+			}
+			_, err := p.Reidentify(t.Context(), to)
+			wantCode(t, err, c.want)
+			if got := p.status().Reidentified; got != (c.want == codes.OK) {
+				t.Errorf("it has an identity: %v", got)
 			}
 		})
 	}
