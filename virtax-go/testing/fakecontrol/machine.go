@@ -433,6 +433,9 @@ func (s machineServer) Wake(_ context.Context, r *machinepb.WakeRequest) (*clust
 
 // Stop is taken in any phase, and calls back a start that is under way. The command ends at once,
 // whatever the grace: the fake only says it back, as gently, which is a guess at what that field is.
+//
+// A machine on a dead worker can be stopped and then removed at once, as was seen with virtax 0.1.22, though nobody knows
+// whether it runs. That it is told to be stopped in between is a guess. The worker keeps its disks until it is back.
 func (s machineServer) Stop(_ context.Context, r *machinepb.StopRequest) (*clusterpb.Wanted, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -444,6 +447,14 @@ func (s machineServer) Stop(_ context.Context, r *machinepb.StopRequest) (*clust
 	s.callOff(m, "the machine is wanted stopped") // the fake's own words
 	if !r.GetForce() {
 		m.Gently = r.Grace
+	}
+	if w := s.worker(m.GetOn()); w != nil && w.dead && m.Phase != modelpb.Phase_PHASE_STOPPED {
+		for _, device := range m.Shape.GetDevices() {
+			if disk := device.GetBlock().GetDisk(); disk != "" {
+				s.held[disk] = w.name
+			}
+		}
+		s.stop(m)
 	}
 	answer := &clusterpb.Wanted{Machine: m.Id, Wanted: m.Wanted, Gently: m.Gently}
 	s.kick(m)

@@ -808,15 +808,39 @@ func TestLoseWorker(t *testing.T) {
 	refused(t, err, "unreachable")
 	must(c.api.Machine.Stop(c.ctx, &machinepb.StopRequest{Machine: id}))(t)
 	c.Idle()
-	if m := c.is(id, running); m.Wanted != stopped {
-		t.Errorf("it is wanted in %v, want stopped", m.Wanted)
-	}
+	boot := c.is(id, stopped).GetShape().GetDevices()[0].GetBlock().GetDisk()
+	must(c.api.Machine.Remove(c.ctx, &machinepb.RemoveRequest{Machine: id}))(t)
+	_, err = c.api.Disk.Remove(c.ctx, &diskpb.RemoveRequest{Disk: boot})
+	refused(t, err, "disk-not-let-go")
 	if on := c.run().GetOn(); on != "b" {
 		t.Errorf("a new machine went to %q, want the worker that is left", on)
 	}
 	c.RestoreWorker("a")
+	must(c.api.Disk.Remove(c.ctx, &diskpb.RemoveRequest{Disk: boot}))(t)
+}
+
+func TestRebootWorker(t *testing.T) {
+	c := start(t, Workers("a"))
+	id := c.run().Id
+	c.LoseWorker("a")
+	c.RebootWorker("a")
 	c.Idle()
-	c.is(id, stopped)
+	if m := c.is(id, running); m.GetOn() != "a" {
+		t.Errorf("it is on %q, want it where it was", m.GetOn())
+	}
+	if _, err := c.api.Exec(c.ctx, id, []string{"true"}, client.ExecOptions{}); err != nil {
+		t.Errorf("the machine that was started again does not answer: %v", err)
+	}
+	stops := 0
+	events := must(c.api.Cluster.Events(c.ctx, &clusterapi.EventsRequest{After: proto.Uint64(0), Follow: proto.Bool(false), Machine: &id}))(t)
+	for event, err := events.Recv(); err == nil; event, err = events.Recv() {
+		if event.GetMachinePhase().GetTo() == stopped && event.GetMachinePhase().GetFrom() == running {
+			stops++
+		}
+	}
+	if stops != 1 {
+		t.Errorf("it stopped %d times, want once", stops)
+	}
 }
 
 func TestExec(t *testing.T) {

@@ -29,6 +29,8 @@ const (
 	// firstLook and moveLook bound the wait between two looks at a machine that is on its way. A small one is there
 	// in a tenth of a second, and then nobody says any more how long it was held still.
 	firstLook, moveLook = 10 * time.Millisecond, 200 * time.Millisecond
+	// stuckLook is the wait between two looks at a machine that has not arrived in time, which can stay so for long.
+	stuckLook = time.Second
 	// listenTime is how long to listen to how a move goes before the machine is looked at again.
 	listenTime = 30 * time.Second
 	// arriveTime is how long after the switch the new worker may take to say that it runs the machine, before
@@ -92,7 +94,9 @@ func (w *worker) moving(pod *corev1.Pod, machine *clusterpb.Placed) {
 	}
 	if runsNow := phase == modelpb.Phase_PHASE_RUNNING || phase == modelpb.Phase_PHASE_PAUSED; !runsNow && machine.Arriving == nil ||
 		machine.GetWanted() == modelpb.Phase_PHASE_STOPPED {
-		w.on = "" // it can start again anywhere
+		if _, dead := w.p.deadSince(w.on); !dead || phase != modelpb.Phase_PHASE_STOPPED {
+			w.on = "" // it can start again anywhere
+		}
 		return
 	}
 	was := w.on
@@ -120,7 +124,13 @@ func (w *worker) moving(pod *corev1.Pod, machine *clusterpb.Placed) {
 // nowhere says for how long yet a machine that runs on no worker is taken to be on its way, and its pod to be as it
 // was. virtax can switch a machine over through a point, when the new worker was not ready in time. Then the machine is
 // told to be stopped until it runs there, and a pod that is told so loses its Service for some requests.
+//
+// A machine whose worker is dead runs nowhere that is known. Its pod is told not to be ready, and is left alone until
+// there is news of the worker.
 func (w *worker) nowhere(machine *clusterpb.Placed) time.Duration {
+	if w.severed(machine) {
+		return idle
+	}
 	runs := func(phase modelpb.Phase) bool {
 		return phase == modelpb.Phase_PHASE_RUNNING || phase == modelpb.Phase_PHASE_PAUSED
 	}
@@ -224,7 +234,7 @@ func (w *worker) follow(ctx context.Context, machine *clusterpb.Placed) (end Mov
 		end.From, end.To = arriving.GetFrom(), machine.GetOn()
 	}
 	var switched time.Time
-	for warned, wait := false, firstLook; ; wait = min(2*wait, moveLook) {
+	for warned, wait, most := false, firstLook, moveLook; ; wait = min(2*wait, most) {
 		if end.HeldStill == nil {
 			if last := w.progress(ctx, id); last.HeldStill != nil && last.GetTo() == end.To {
 				held := time.Duration(last.GetHeldStill()) * time.Millisecond
@@ -248,9 +258,10 @@ func (w *worker) follow(ctx context.Context, machine *clusterpb.Placed) (end Mov
 				switched = time.Now()
 			}
 			if time.Since(switched) > w.p.arriveTime && !warned {
-				warned = true
+				warned, most = true, stuckLook
 				w.event(corev1.EventTypeWarning, state.ReasonMoveStuck, "The machine %s is between two workers: %s does not say that it runs there. "+
-					"If it does not come to it, bring it back with: vx machine back %s", id, now.GetOn(), id)
+					"If it does not come to it, bring it back with: vx machine back %s. virtax refuses that while %s does not answer. "+
+					"Make sure then that %s does not run the machine, as by switching that server off, and add --silent", id, now.GetOn(), id, now.GetOn(), now.GetOn())
 			}
 		case now.Moving != nil:
 			end.settle(now.GetMoving())

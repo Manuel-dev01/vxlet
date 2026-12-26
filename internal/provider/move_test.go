@@ -270,7 +270,11 @@ func TestMoveThatDoesNotArrive(t *testing.T) {
 	r.cluster.HoldMoves(fakecontrol.MoveArrives)
 	r.cluster.Override("Machine.Moving", func(context.Context, proto.Message) (proto.Message, error) { return nil, fakecontrol.NoLeader() })
 	r.asks("web", "worker-2")
-	r.said("between two workers")
+	// virtax refuses to bring it back while the new worker does not answer, unless somebody has looked at that.
+	if all := r.said("between two workers"); !strings.Contains(all[0], "vx machine back") || !strings.Contains(all[0], "Make sure then that worker-2 does not run the machine") ||
+		!strings.Contains(all[0], "--silent") {
+		t.Errorf("it said %q", all)
+	}
 	r.cluster.HoldMoves(fakecontrol.MoveGoes)
 	if all := r.said("worker-1 → worker-2"); len(all) != 1 {
 		t.Errorf("it said %q", all)

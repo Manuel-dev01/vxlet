@@ -1,6 +1,6 @@
 // Ported from virtax v0.1.18, sdk/typescript/src/internal/failures.ts.
 // Copyright the virtax authors, licensed under the Apache License, Version 2.0; see
-// ../proto/LICENSE-Apache-2.0.txt. Changed: rewritten in Go.
+// ../proto/LICENSE-Apache-2.0.txt. Changed: rewritten in Go, with one reason of v0.1.22 added.
 
 package client
 
@@ -35,6 +35,7 @@ var byReason = map[string]string{
 	"a frozen disk can be copied, and no machine can have it as a block":                                         "disk-frozen",
 	"a point still has the disk":                                                                                 "disk-held-by-point",
 	"another worker has not let the disk go yet":                                                                 "disk-not-let-go",
+	"a worker has not let the disk go yet":                                                                       "disk-not-let-go", // seen with v0.1.22
 	"the disk could not be made, and never becomes ready":                                                        "never-ready",
 	"a machine has the disk as a block":                                                                          "disk-in-use",
 	"something is at this path already":                                                                          "exists",

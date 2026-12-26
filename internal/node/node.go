@@ -43,6 +43,12 @@ const (
 	ReasonUnreachable = "VirtaxUnreachable"
 )
 
+// The reasons of its DiskPressure condition.
+const (
+	ReasonPoolFull    = "PoolFull"
+	ReasonPoolHasRoom = "PoolHasRoom"
+)
+
 // Defaults for the fields of Config that are left at zero.
 const (
 	DefaultRefresh = 15 * time.Second
@@ -105,7 +111,7 @@ func NodeSpec(cfg Config) corev1.Node {
 			},
 		},
 	}
-	node.Status.Capacity, node.Status.Allocatable = capacity(cfg, nil, nil)
+	node.Status.Capacity, node.Status.Allocatable = capacity(cfg, nil, nil, nil)
 	now := metav1.Now()
 	for _, kind := range []corev1.NodeConditionType{
 		corev1.NodeReady, corev1.NodeMemoryPressure, corev1.NodeDiskPressure, corev1.NodePIDPressure,
@@ -131,17 +137,30 @@ func NodeSpec(cfg Config) corev1.Node {
 // worker counts once for every pod the node may hold: no sum of pods that fit a worker reaches that, the
 // scheduler never stops at memory, and virtax alone decides.
 //
-// Only workers that take machines count: not one that is dead, drained or excluded.
-func capacity(cfg Config, members []*clusterpb.Member, machines []*clusterpb.Placed) (all, free corev1.ResourceList) {
+// Only workers that take machines count: not one that is dead, drained or excluded. What such a worker has given to
+// pods counts still, and no more than that. The scheduler goes on taking those pods off the node's room, also while
+// they are on their way out, and without this a pod that is made in their place would find no room on the workers
+// that are left.
+//
+// The pool is one for all workers, whatever their architecture, so the nodes of two architectures both have all of it.
+func capacity(cfg Config, members []*clusterpb.Member, machines []*clusterpb.Placed, pool *clusterapi.PoolAnswer) (all, free corev1.ResourceList) {
 	others := givenToOthers(cfg, machines)
+	ours := state.ForCluster(cfg.Cluster, state.RolePod)
 	var cpus, pods int64
 	var most, left float64
 	for _, member := range members {
 		worker := member.GetNode().GetWorker()
-		if worker == nil || member.GetHealth() != clusterpb.Health_HEALTH_ALIVE ||
-			member.GetMembership() != clusterpb.Membership_MEMBERSHIP_SERVING ||
-			member.GetPlacement() != clusterpb.Placement_PLACEMENT_INCLUDED ||
-			member.GetHas().GetArchitecture() != cfg.Architecture { // one that has not said is x86-64, the zero value
+		if worker == nil || member.GetHas().GetArchitecture() != cfg.Architecture {
+			continue
+		}
+		if !Takes(member, Name(cfg.Architecture)) {
+			for _, machine := range machines {
+				if machine.GetOn() == worker.GetName() && has(machine, ours) {
+					cpus += int64(machine.GetShape().GetCpus())
+					most += float64(machine.GetShape().GetMemory())
+					left += float64(machine.GetShape().GetMemory())
+				}
+			}
 			continue
 		}
 		pods = maxPods // with no worker it stays 0, or a pod that asks for nothing would be sent here
@@ -159,14 +178,48 @@ func capacity(cfg Config, members []*clusterpb.Member, machines []*clusterpb.Pla
 		most += memory * times
 		left += memory*times - float64(others[worker.GetName()])
 	}
-	list := func(memory float64) corev1.ResourceList {
-		return corev1.ResourceList{
+	size, _ := room(pool)
+	list := func(memory float64, storage uint64) corev1.ResourceList {
+		of := corev1.ResourceList{
 			corev1.ResourceCPU:    *resource.NewQuantity(cpus, resource.DecimalSI),
 			corev1.ResourceMemory: *resource.NewQuantity(int64(min(max(memory, 0), math.MaxInt64/2)), resource.BinarySI),
 			corev1.ResourcePods:   *resource.NewQuantity(pods, resource.DecimalSI),
 		}
+		if size > 0 { // or else nobody has said, and nothing is claimed
+			of[corev1.ResourceEphemeralStorage] = *resource.NewQuantity(int64(min(storage, math.MaxInt64/2)), resource.BinarySI)
+		}
+		return of
 	}
-	return list(most), list(left)
+	// As with a kubelet's own disk, what is in use is not taken off: the scheduler takes off what the pods ask for, and
+	// what they wrote would count twice. That the pool fills up is for the node's DiskPressure to say.
+	return list(most, size), list(left, size-min(size, pool.GetReserve()))
+}
+
+// room is the size of the storage pool and how much of it holds nothing.
+func room(pool *clusterapi.PoolAnswer) (size, free uint64) {
+	for _, volume := range pool.GetVolumes() {
+		size += volume.GetSize()
+		free += volume.GetSize() - min(volume.GetSize(), volume.GetUsed())
+	}
+	return size, free
+}
+
+// Takes says whether virtax puts new machines on a member of the cluster, and whether these can be pods of the node:
+// it is a worker of the node's architecture, and is not dead, drained or excluded.
+func Takes(member *clusterpb.Member, node string) bool {
+	return member.GetNode().GetWorker() != nil && member.GetHealth() == clusterpb.Health_HEALTH_ALIVE &&
+		member.GetMembership() == clusterpb.Membership_MEMBERSHIP_SERVING &&
+		member.GetPlacement() == clusterpb.Placement_PLACEMENT_INCLUDED &&
+		Name(member.GetHas().GetArchitecture()) == node // one that has not said is x86-64, the zero value
+}
+
+func has(machine *clusterpb.Placed, labels state.Labels) bool {
+	for key, value := range labels {
+		if machine.GetLabels()[key] != value {
+			return false
+		}
+	}
+	return true
 }
 
 // givenToOthers is the memory that each worker has given to machines the scheduler knows nothing of: the k3s
@@ -176,11 +229,7 @@ func givenToOthers(cfg Config, machines []*clusterpb.Placed) map[string]uint64 {
 	given := map[string]uint64{}
 	ours := state.ForCluster(cfg.Cluster, state.RolePod)
 	for _, m := range machines {
-		pod := true
-		for key, value := range ours {
-			pod = pod && m.GetLabels()[key] == value
-		}
-		if pod {
+		if has(m, ours) {
 			continue
 		}
 		for _, worker := range []*string{m.On, m.Moving} {
@@ -227,22 +276,27 @@ func (p *Provider) NotifyNodeStatus(ctx context.Context, notify func(*corev1.Nod
 	go func() {
 		node := NodeSpec(p.cfg)
 		answered := time.Now()
+		var pool *clusterapi.PoolAnswer // as it was said last
 		for {
 			before := node.DeepCopy()
 			members, machines, err := p.ask(ctx)
+			if now := p.askPool(ctx); now != nil {
+				pool = now
+			}
 			switch {
 			case ctx.Err() != nil:
 				return
 			case err == nil:
 				answered = time.Now()
-				node.Status.Capacity, node.Status.Allocatable = capacity(p.cfg, members, machines)
-				ready(&node, corev1.ConditionTrue, ReasonReady, "virtax answers")
+				node.Status.Capacity, node.Status.Allocatable = capacity(p.cfg, members, machines, pool)
+				set(&node, corev1.NodeReady, corev1.ConditionTrue, ReasonReady, "virtax answers")
+				pressure(&node, pool)
 			default:
 				p.log.Warn("virtax does not answer", "since", answered, "error", err)
 				if time.Since(answered) >= p.cfg.GiveUp {
 					// The capacity stays as last known: the pods are still there. The message has no error
 					// in it, as one that changed each time would be an update each time.
-					ready(&node, corev1.ConditionFalse, ReasonUnreachable,
+					set(&node, corev1.NodeReady, corev1.ConditionFalse, ReasonUnreachable,
 						"the virtax API has not answered since "+answered.UTC().Format(time.RFC3339))
 				}
 			}
@@ -269,10 +323,45 @@ func (p *Provider) ask(ctx context.Context) ([]*clusterpb.Member, []*clusterpb.P
 	return nodes.GetMembers(), machines.GetMachines(), err
 }
 
-func ready(node *corev1.Node, status corev1.ConditionStatus, reason, message string) {
+// askPool asks for the storage pool. A node whose virtax does not say is as good as another, so that is no failure.
+func (p *Provider) askPool(ctx context.Context) *clusterapi.PoolAnswer {
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	pool, err := p.cfg.Virtax.Cluster.Pool(ctx, &clusterapi.PoolRequest{})
+	if err != nil {
+		p.log.Debug("virtax does not say how large its pool is", "error", err)
+		return nil
+	}
+	return pool
+}
+
+// pressure sets the node's DiskPressure. virtax keeps a reserve of the pool for new disks, points and memory, and has
+// writes to the disks that are there wait once no more than that is free. A pod that starts then could not write, and
+// with the condition Kubernetes sends no more. It ends only when a tenth of the reserve is free beyond it, so that it
+// does not come and go with every segment that is written.
+func pressure(node *corev1.Node, pool *clusterapi.PoolAnswer) {
+	size, free := room(pool)
+	if size == 0 {
+		return
+	}
+	enough := pool.GetReserve()
+	for _, c := range node.Status.Conditions {
+		if c.Type == corev1.NodeDiskPressure && c.Status == corev1.ConditionTrue {
+			enough += enough / 10
+		}
+	}
+	if free <= enough {
+		set(node, corev1.NodeDiskPressure, corev1.ConditionTrue, ReasonPoolFull,
+			"the virtax storage pool has no more room free than its reserve, and writes to disks wait")
+		return
+	}
+	set(node, corev1.NodeDiskPressure, corev1.ConditionFalse, ReasonPoolHasRoom, "the virtax storage pool has room")
+}
+
+func set(node *corev1.Node, kind corev1.NodeConditionType, status corev1.ConditionStatus, reason, message string) {
 	for i := range node.Status.Conditions {
 		c := &node.Status.Conditions[i]
-		if c.Type != corev1.NodeReady {
+		if c.Type != kind {
 			continue
 		}
 		if c.Status != status {

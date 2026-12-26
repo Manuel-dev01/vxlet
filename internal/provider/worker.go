@@ -760,7 +760,7 @@ func (w *worker) ask(ctx context.Context, pod *corev1.Pod, image *modelpb.Disk, 
 		}
 	}
 	w.times.Creating = time.Now()
-	machine, err := w.p.Virtax.Machine.Create(ctx, request)
+	machine, err := w.p.spread(ctx, pod, request)
 	w.times.Created = time.Now()
 	if err != nil {
 		return nil, fmt.Errorf("the machine: %w", forkFailed{err})
@@ -1203,6 +1203,9 @@ func (w *worker) reidentify(ctx context.Context, agent agentv1.AgentClient, pod 
 // clear stops the pod's machine, removes it, and then all else that was the pod's.
 func (w *worker) clear(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed, grace time.Duration) (time.Duration, error) {
 	if machine != nil {
+		if wait, err := w.mayRun(ctx, machine); wait || err != nil {
+			return idle, err
+		}
 		stopped := modelpb.Phase_PHASE_STOPPED
 		if machine.GetPhase() != stopped || machine.GetWanted() != stopped {
 			// While it ends it may still serve, and its readiness says so.
