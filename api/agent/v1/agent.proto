@@ -66,6 +66,10 @@ message PodStatus {
   repeated Container containers = 11;
   // Another one after each start and each end of any container's run, the main one's too. For AwaitRun.
   string runs_digest = 12;
+  // The main command can be ended with Kill and start again in the machine as it would in a new one: whoever runs it
+  // ends what the run before left and empties what was that run's alone. False from an agent, or for a command, of
+  // before that was so.
+  bool restarts_in_place = 13;
 }
 
 // Container is what is known of a container that is not the main one.
@@ -87,7 +91,11 @@ message ContainerRequest {
   string name = 2;
 }
 
-message ContainerAnswer {}
+message ContainerAnswer {
+  // After a Kill of the main command: why the run is not over for good, such as a process that does not end. The machine
+  // is to be started anew then. The command waits for that for a while before it starts again.
+  string left = 1;
+}
 
 message KillRequest {
   string token = 1;
@@ -96,6 +104,9 @@ message KillRequest {
   uint32 grace_ms = 3;
   // The run that is to end, by its start. When another one goes on by now nothing is done. 0 is for any.
   int64 started_unix_ms = 4;
+  // The container is started again also when it ends well and would not be by its policy (OnFailure), as the kubelet does
+  // it after a probe that failed. One that is never started again is not by this either.
+  bool again = 5;
 }
 
 message EndRequest {

@@ -30,6 +30,9 @@ const (
 	partingHold = time.Second
 	// lookForEnd is how often a shim that waits looks whether the pod ends.
 	lookForEnd = 250 * time.Millisecond
+	// leftWait is how long the command waits for what is left of its run before, in which the controller can start the
+	// machine anew instead. It starts then all the same.
+	leftWait = 30 * time.Second
 	// maxMessage is the most of a last word that is kept.
 	maxMessage = 4 << 10
 )
@@ -43,6 +46,9 @@ var root = ""
 // Init stops the machine when the shim ends, and what was known of the command goes with it. So the shim does
 // not end while the command is not to be started again: hold is "ended" for a pod that is never restarted, and
 // "succeeded" for one that is only restarted on a failure. The controller stops the machine.
+//
+// The command starts again in the same machine, as the kubelet starts a container again: with none of its processes left,
+// and with /tmp and /run as before its first run. See guest.Fresh.
 //
 // messages is the file that the command can leave a last word in, for the pod's status. dir is where it runs. A managed
 // command is one that init does not give its user to: the shim runs as root, and gives the command what Config.Main says.
@@ -77,6 +83,9 @@ func shim(args []string) int {
 	}
 	runs := guest.ReadRuns(root, boot)
 	if by := rest(runs.Wait(time.Now()), boot, signals); by != 0 {
+		return 128 + by
+	}
+	if by := freshen(&runs, boot, signals); by != 0 {
 		return 128 + by
 	}
 	if guest.Ending(root, boot) {
@@ -130,12 +139,40 @@ func shim(args []string) int {
 		code, by = how(command.ProcessState)
 		message = lastWord(messages)
 	}
-	runs.End(time.Now(), code, by, message)
-	runs.Held = hold == "ended" || hold == "succeeded" && code == 0 || guest.Ending(root, boot)
+	at := time.Now()
+	if runs.InPlace {
+		if err := guest.EndLeft(root, boot); err != nil {
+			runs.Left = err.Error()
+		}
+	}
+	runs.End(at, code, by, message)
+	again := hold != "ended" && guest.Again(root, boot, "", runs.Last[len(runs.Last)-1])
+	runs.Held = hold == "ended" || hold == "succeeded" && code == 0 && !again || guest.Ending(root, boot)
 	if !keep(&runs) || !runs.Held {
+		if code == 0 && again {
+			return 1 // init starts it again only after a failure
+		}
 		return int(code) // nobody would know what it is held for
 	}
 	return holdOn(signals, int(code), told)
+}
+
+// freshen makes the machine as it was before the command's first run, and notes whether that is so. The command starts
+// all the same when it is not, since it would have before; the controller goes by the note when it is to start the
+// container again. It gives the number of the signal that ended a wait, if one did.
+func freshen(runs *guest.Runs, boot string, signals <-chan os.Signal) (by int) {
+	was := runs.InPlace
+	for late := time.Now().Add(leftWait); ; {
+		err := guest.Fresh(root, boot, *runs)
+		runs.InPlace = err == nil
+		if err == nil || !was || runs.Total == 0 || time.Now().After(late) || guest.Ending(root, boot) {
+			runs.Left = ""
+			return 0
+		}
+		if by := rest(time.Second, boot, signals); by != 0 {
+			return by
+		}
+	}
 }
 
 // holdOn holds the machine until it is stopped, and for a moment only when it is being stopped already.

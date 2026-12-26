@@ -385,6 +385,11 @@ func again(config agentv1.ConfigContainer, last Run) bool {
 	return true
 }
 
+// isAgain says whether a container is started again for the controller's sake: see Kill.
+func (s *Server) isAgain(config agentv1.ConfigContainer, last Run) bool {
+	return config.Restart != agentv1.RestartNever && config.Kind != agentv1.KindInit && Again(s.root, s.system.BootID(), config.Name, last)
+}
+
 // tend starts a container, and starts it again, until it is not to be any more or the pod ends. It says whether the
 // last run ended well. A run that an agent before this one started goes on.
 func (s *Server) tend(one *container) bool {
@@ -426,7 +431,7 @@ func (s *Server) tend(one *container) bool {
 		if len(runs.Last) > 0 {
 			last = runs.Last[len(runs.Last)-1]
 		}
-		if !runs.Held && (s.crew.ended() || last.Started != 0 && !again(config, last)) {
+		if !runs.Held && (s.crew.ended() || last.Started != 0 && !again(config, last) && !s.isAgain(config, last)) {
 			runs.Held = true
 			s.keepContainer(&runs, name)
 			s.log.Info("a container has ended", "container", name, "exit", last.Code, "runs", runs.Total)
@@ -754,14 +759,29 @@ func (s *Server) Kill(ctx context.Context, request *agentv1.KillRequest) (*agent
 		signal = config.StopSignal
 	}
 	deadline := time.Now().Add(time.Duration(request.GetGraceMs()) * time.Millisecond)
+	run, goes := s.goes(name)
+	only := request.GetStartedUnixMs()
+	if only == 0 {
+		only = run.Started
+	}
+	if request.GetAgain() && goes && run.Started == only {
+		// Before the signal: it can end at once.
+		if err := s.keepAgain(name, run); err != nil {
+			return nil, status.Errorf(codes.Internal, "that it is started again could not be kept: %v", err)
+		}
+	}
 	done := make(chan struct{})
 	s.crew.work.Go(func() { // also when the caller goes away
 		defer close(done)
-		s.stopRun(name, signal, request.GetStartedUnixMs(), func() time.Time { return deadline })
+		s.stopRun(name, signal, only, func() time.Time { return deadline })
 	})
 	select {
 	case <-done:
-		return &agentv1.ContainerAnswer{}, nil
+		answer := &agentv1.ContainerAnswer{}
+		if name == "" {
+			answer.Left = s.mainLeft(only)
+		}
+		return answer, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
