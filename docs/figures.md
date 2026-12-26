@@ -75,7 +75,8 @@ A disk copy, a cold boot, a capture, and a start from the point, for a small mac
 - **Run:** 26 December 2026, [samples and tables](../bench/results/boxd-1226-v0121), and [those of the scale-outs by fork](../bench/results/boxd-1226-points), from two machines of the same kind.
 - **Hardware:** a [boxd](https://boxd.sh) machine with 16 virtual CPUs and 32 GB, itself a virtual machine, so each pod runs two levels deep. virtax 0.1.21 needs 2.27 s here for a cold boot that takes 0.69 s on [its makers' server](https://docs.virtax.dev/internals/performance), and 0.14 s instead of 0.09 s for a start from a point.
 - **Software:** vxlet v0.1.3, virtax 0.1.21, k3s v1.37.4.
-- **Application:** the [model server](../demo/model-server) with a limit of 2 CPUs and 1400 MiB. Its image was on the server already.
+- **Application:** the [model server](../demo/model-server) with a limit of 2 CPUs and 1400 MiB. Its image was on the server already. Before the capture it calls Python's `gc.freeze()` (`vxlet.dev/warmup`), so that it writes to fewer shared pages.
+- **Memory that virtax may give out:** 8 times the server's (`overcommit = 8`), since it counts a fork with its whole limit. The default is 2.
 
 | Scale-out | Runs | All ready, median | Slowest | Memory for each new replica | After 20 requests |
 |---|---|---|---|---|---|
@@ -98,7 +99,7 @@ Each of the 16 runs by fork has a first replica and a ready-point of its own ([p
 | 1 to 10 | 1.69 to 2.18 s | 2.48 to 4.28 s |
 | 1 to 50 | 11.18 to 13.34 s | 19.10 to 23.99 s |
 
-A point stays fast or slow each time that it is used. **We do not know why.** With slow ones the server's processors were busy for about twice as long, for about a sixth more page faults. By hand we ruled out the number of runs before, the cold replicas before, the files that the first replica had cached, and how much of the point lies in large pages. The likely cause is where the point's memory lies on the host around this virtual server, which we cannot see. Our first five runs of each size [came from one point](../bench/results/boxd-1226-v0121), a fast one: 0.50 s, 1.78 s and 11.87 s. They are not used here.
+A point stays fast or slow each time that it is used. **We do not know why.** With slow ones the server's processors were busy for about twice as long, for about a sixth more page faults. By hand we ruled out the number of runs before, the cold replicas before, the files that the first replica had cached, and how much of the point lies in large pages. The first requests do not differ: they take the same time with slow and fast points, to within 3 %. That speaks against our first guess, that the memory of slow points lies in a worse place on the host around this virtual server. Whether the moment of the capture decides it has not been tested. Our first five runs of each size [came from one point](../bench/results/boxd-1226-v0121), a fast one: 0.50 s, 1.78 s and 11.87 s. They are not used here.
 
 | First request | Replicas | Median | Slowest | Later requests, median |
 |---|---|---|---|---|

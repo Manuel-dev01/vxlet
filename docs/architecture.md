@@ -147,13 +147,13 @@ sequenceDiagram
 
 **The ready-point** is a virtax point of the first replica: its memory and its disk at a moment when it was Ready. There is one for each ReplicaSet and pod template. An optional `vxlet.dev/warmup` command runs before the capture. The point is pinned, so workers keep it at hand. Every fork starts from it, never from another fork.
 
-Replicas that are created before there is a point wait for it, up to a limit: twice the measured cold start of the first replica, 2 minutes at the most, and 60 seconds when nothing was measured. After that they start from the image.
+Replicas that are created before there is a point wait for it, up to a limit: twice the measured cold start of the first replica, 4 minutes at the most, and 60 seconds when nothing was measured. After that they start from the image.
 
 **Its inputs are checked.** A fork would keep the variables that the first replica started with. So the point carries a hash of the image's digest, the plain variables, the versions of the ConfigMaps and Secrets that the variables come from, and the agent's version ([inputs.go](../internal/forkscale/inputs.go)). When one of them changes, new pods do not use the old point.
 
 **A fork becomes a pod of its own** before it gets any traffic:
 
-1. Before the capture the agent installs a guard rule: no packet may leave from an address that the machine does not have. A fork wakes with that rule in force. So it cannot send in the name of the first replica, and closing its inherited sockets cannot reset the first replica's connections.
+1. Before the capture the agent installs a guard rule: no packet may leave from an address that the machine does not have. virtax drops such packets at the machine's network device as well; the rule only stops them one step earlier, inside the guest.
 2. Right after the start the agent gives up the old identity, puts a random machine-id in place, and closes sockets bound to the old address.
 3. vxlet gives the machine its own environment and services, with a new token and a higher generation number, and calls `Reidentify`. The agent writes the hostname, hosts file, machine-id and DNS settings of the new pod, and runs the pod's `vxlet.dev/on-fork` command if there is one.
 4. Until then the pod's status names no machine, so nothing is sent to it. Then it gets the Service table and its probes, like any pod.
@@ -185,7 +185,7 @@ A fork that has no identity after 30 seconds is destroyed without running its ho
 
 An event tells the end: `Moved`, `MoveFailed`, or `MoveStuck` with what to do. How long the machine stood still, as virtax reports it, goes to the status ConfigMap. Moves that somebody else starts, such as a drain of a worker in virtax, are followed and reported in the same way.
 
-Once in about 150 moves, the new worker was not ready in time and virtax switched the machine over through a point. Then the machine runs nowhere for some tenths of a second. vxlet leaves the pod's status as it is for up to ten seconds, so that the pod does not lose its Service over it.
+Once in our first 300 moves, the new worker was not ready in time and virtax switched the machine over through a point. Then the machine runs nowhere for some tenths of a second. vxlet leaves the pod's status as it is for up to ten seconds, so that the pod does not lose its Service over it.
 
 What was measured on two workers is in [bench/README.md](../bench/README.md#load). A session of `kubectl exec` or `logs -f` with the pod that moves ends at the switch and has to be opened again. Connections to the pod itself stay open.
 

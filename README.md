@@ -20,7 +20,7 @@ vxlet is a [virtual-kubelet](https://github.com/virtual-kubelet/virtual-kubelet)
 On top of that, vxlet uses virtax's copy-on-write memory and points for what a normal node does not do:
 
 - **Scale-out by fork.** With `vxlet.dev/scale: "fork"` on a Deployment, new replicas start from a point of the ReplicaSet's first Ready replica. They are warm at once and share its memory until they write to it. On a server with 16 processors nine more replicas of a model server were ready in 2.33 s instead of 68.74 s, and each took 33 MiB instead of 1,433. Its first request is slow: [the figures](#figures).
-- **Live pod migration.** `kubectl vxlet move pod/x --to <worker>` moves a running pod to another worker. It keeps its memory, its IP and its open connections. In 100 moves under 200 requests a second, none of 143,522 requests failed, and the pod stood still for 40 ms (median; 57 ms at most). [How it was measured](bench/README.md#load).
+- **Live pod migration.** `kubectl vxlet move pod/x --to <worker>` moves a running pod to another worker. It keeps its memory, its IP and its open connections. In 100 moves of an nginx with 256 MiB under 200 requests a second, none of 143,522 requests failed, and the pod stood still for 40 ms (median; 57 ms at most). In 5 of the moves one request took about a second. [How it was measured](bench/README.md#load).
 - **Pod fork.** `kubectl vxlet fork pod/x` makes a copy of a running pod with the same memory, for debugging. No Service selects it.
 - **Fast volume snapshots.** CSI snapshots and clones are copy-on-write disk copies. A snapshot could be used after 0.86 s (median of 5; 2.88 s at most).
 - **Scale to zero that keeps memory.** With `vxlet.dev/idle-after: "10m"` on a pod template, a Deployment that nobody uses hibernates and gives its memory back. The next connection to its Service wakes it as it was, without a cold start. [How it works](docs/scale-to-zero.md). The first answer after sleep took 0.81 s (median of 10; 0.91 s at most).
@@ -31,12 +31,12 @@ On top of that, vxlet uses virtax's copy-on-write memory and points for what a n
 Pods in virtual machines, live migration and starting from saved memory all exist elsewhere, some of it for ordinary pods: see [prior art](#prior-art). What we did not find described anywhere is replicas of a plain Deployment that share the memory of a running one, and a pod that changes servers and stays the same pod with the same IP. vxlet does both, and needs no custom resource for it.
 
 - **A Deployment scales out by fork.** New replicas start from a memory point of a Ready replica and share its memory until they write to it. [Design](docs/architecture.md#scale-out-by-fork), [end-to-end test](test/e2e/forkscale.sh), [figures](docs/figures.md#measured-vxlet-on-one-small-server).
-- **A fork becomes a pod of its own before it gets traffic.** The agent gives it its own IP, hostname and machine-id, and closes sockets still bound to the old address. A firewall rule set before the capture keeps it from sending in the first replica's name. [Tests of the agent](agent/guest/server_test.go), and [on a real kernel](agent/guest/kernel_linux_test.go).
-- **A running pod changes servers.** It stays the same pod object, with its name, IP and open connections. [Design](docs/architecture.md#moves), [test](test/e2e/move.sh), [two runs of 100 moves under load](bench/README.md#load).
+- **A fork becomes a pod of its own before it gets traffic.** The agent gives it its own IP, hostname and machine-id, and closes sockets still bound to the old address. It gets a generation number higher than its source's, so late orders meant for the source do nothing, and the pod's status names no machine until all of that is done. [Tests of the agent](agent/guest/server_test.go), and [on a real kernel](agent/guest/kernel_linux_test.go).
+- **A running pod changes servers.** It stays the same pod object, with its name, IP and open connections. [Design](docs/architecture.md#moves), [test](test/e2e/move.sh), [three runs of 100 moves under load](bench/README.md#load).
 - **A Deployment sleeps with its memory.** The next connection to its Service wakes it where it was. [Design](docs/scale-to-zero.md), [test](test/e2e/idle.sh).
 - **Services work inside each pod's machine.** The agent does ClusterIPs with nftables, so there is no kube-proxy on a node. [Design](docs/architecture.md#networking), [test](test/e2e/net.sh).
 - **Volumes are copy-on-write virtax disks,** through a [CSI driver](deploy/csi/README.md), so a snapshot or a clone copies no data. [Test](test/e2e/storage.sh).
-- **[virtax-go](virtax-go/README.md) is a Go SDK for virtax,** with typed errors, safe retries, waits and a fake cluster for tests. It works without vxlet, and has an [example that forks a machine](virtax-go/examples/fork/main.go). We found no other Go SDK for virtax.
+- **[virtax-go](virtax-go/README.md) is a Go SDK for virtax,** with typed errors, safe retries, waits and a fake cluster for tests. It works without vxlet, and has an [example that forks a machine](virtax-go/examples/fork/main.go).
 
 ## Built during the hackathon
 Everything in this repository was written during the virtax Holiday Hackathon (22 December 2026 to 2 January 2027). No earlier code was reused.
@@ -132,6 +132,8 @@ deploy/vxlet-down.sh                           # lists all that vxlet and k3s ma
 ## Figures
 Measured on 26 December 2026 with vxlet v0.1.3 and virtax 0.1.21 on a rented server with 16 virtual CPUs and 32 GB, itself a virtual machine. A physical server has not been measured. The application is a [model server](demo/model-server) that loads a text-embedding model when it starts, with a limit of 1400 MiB. [docs/figures.md](docs/figures.md) has the method, all tables, the same on a server with 4 CPUs, and what they do not show. The samples are in [bench/results](bench/results/boxd-1226-v0121), [those of the forks](bench/results/boxd-1226-points) apart.
 
+Two settings matter for the memory. The model server calls Python's `gc.freeze()` before the capture, through `vxlet.dev/warmup`, so that it writes to fewer shared pages; without it we have not measured. And virtax may give out 8 times the server's memory (`overcommit = 8`), because it counts a fork with its whole limit; with its default of 2, fifty such replicas do not fit here.
+
 A cold figure is the median of 5 runs. A fork's is the median over 16 *ready-points*, the captures that forks start from, with one run each. They differ: with half of them, forty-nine more replicas took 11 to 13 s, and with the other half 19 to 24 s.
 
 | Medians | Cold start | Fork |
@@ -145,7 +147,7 @@ A cold figure is the median of 5 runs. A fork's is the median over 16 *ready-poi
 | First request to each of nine, eight at a time | 0.22 s | 13.99 s |
 | An autoscaler asks for more: until they are Ready (3 runs, one ready-point) | 64.3 s (slowest 74.9) | **0.7 s** (slowest 0.9) |
 
-**A fork is Ready before it is fast.** It loads memory when it first touches it, so its first request is slow; later ones are as fast as after a cold start. Until the first answer, one fork was about 7 times as fast as a cold start here, and 43 times until Ready. Much of that wait comes from virtual machines inside a virtual machine: [how that was tested](docs/figures.md#why-the-first-request-is-slow).
+**A fork is Ready before it is fast.** It loads memory when it first touches it, so its first request is slow; later ones are as fast as after a cold start. Until the first answer, one fork was about 7 times as fast as a cold start here, and nine about 4 times; until Ready it was 43 and 30 times. Much of that wait comes from virtual machines inside a virtual machine: [how that was tested](docs/figures.md#why-the-first-request-is-slow).
 
 ## Tests
 On 25 December 2026, all of them on commit `c891782` but those for live moves. The other suites on a real cluster ran on one small server, itself a virtual machine (4 processors, 8 GB), with virtax 0.1.21 and k3s v1.37.4. [docs/testing.md](docs/testing.md) says what each proves, what it does not, and how to run it.
@@ -153,7 +155,7 @@ On 25 December 2026, all of them on commit `c891782` but those for live moves. T
 | Suite | Against | Passed | Failed | Notes |
 |---|---|---|---|---|
 | Unit | a fake virtax | all | 0 | `go test` in both Go modules |
-| Crashes: vxlet and the agent killed at fixed and at random points | a real API server, a fake virtax | all | 0 | |
+| Crashes: vxlet and the agent killed at fixed and at random points | a real API server, but a **fake virtax** | all | 0 | |
 | End to end, 9 scripts | a real cluster | all | 0 | One case skipped: it needs a private registry |
 | End to end, live moves | a real cluster of two servers with 16 processors | all | 0 | On 26 December, on commit `06a0b19`, with 100 moves under load after it |
 | Part of Kubernetes' conformance tests, 160 chosen | a real cluster | 159 | 1 | The one that fails needs a file of the host. This is not a certification |
