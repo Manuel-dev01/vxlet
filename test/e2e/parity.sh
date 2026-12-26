@@ -27,6 +27,10 @@ YAML
   before=$(k logs talker --tail=1)
   after=$( (timeout 5 kubectl -n "$NS" logs -f talker --tail=1 || true) | tail -n 1)
   [ "$before" != "$after" ] || fail "logs -f gives nothing new in 5 s"
+  same "" "$(k logs talker --tail=0)" "the log of --tail=0"
+  after=$(timeout 5 kubectl -n "$NS" logs -f talker --tail=0 || true)
+  has -E '^line-' <<<"$after" || fail "logs -f --tail=0 gives nothing new in 5 s"
+  ! has -x first <<<"$after" || fail "logs -f --tail=0 gives the old lines"
 }
 
 case_exec() {

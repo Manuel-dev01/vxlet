@@ -36,6 +36,7 @@ YAML
   same writer "$(k exec two -c writer -- sh -c 'echo $WHO')" "the variable of the second container"
   same "" "$(k exec two -c web -- sh -c 'echo $WHO')" "the same variable in the first container"
   same "ready to write" "$(k logs two -c writer)" "the log of the second container"
+  same "" "$(k logs two -c writer --tail=0)" "the log of the second container with --tail=0"
   ! k exec two -c writer -- ls /etc/nginx >/dev/null 2>&1 || fail "the second container sees the files of the first one's image"
   local code=0
   k exec two -c writer -- sh -c 'exit 7' 2>/dev/null || code=$?

@@ -59,6 +59,7 @@ func (p *Provider) running(ctx context.Context, namespace, name, container strin
 func (p *Provider) GetContainerLogs(
 	ctx context.Context, namespace, podName, containerName string, opts api.ContainerLogOpts,
 ) (_ io.ReadCloser, err error) {
+	opts = inside.WithTail(ctx, opts)
 	end := p.use(namespace, podName) // sleep.go
 	defer func() {
 		if err != nil {

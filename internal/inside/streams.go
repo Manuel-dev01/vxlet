@@ -70,7 +70,7 @@ func NewStreams(c *client.Client) *Streams {
 // Logs gives what the container's command wrote. A machine that is not there shows in the first Read.
 // The caller has to close the reader, or end ctx; Close also ends a Read that waits.
 //
-// A Tail of 0 means every line, because opts has the same 0 for `--tail=0` and for no --tail at all.
+// A Tail of 0 means every line, and NoLine means none but those that follow.
 func (s *Streams) Logs(ctx context.Context, machine string, opts api.ContainerLogOpts) (io.ReadCloser, error) {
 	if opts.Previous && s.container == "" {
 		return nil, errPrevious
@@ -90,15 +90,15 @@ func (s *Streams) Logs(ctx context.Context, machine string, opts api.ContainerLo
 	return newLogReader(stream, cancel, opts), nil
 }
 
-// lines are those of the log, or its last ones when tail is more than 0. The log of a container that the agent runs is
+// lines are those of the log, or its last ones when tail is not 0: see NoLine. The log of a container that the agent runs is
 // that of one run, by how many runs it is before the newest. For the main container it has all of them.
 func (s *Streams) lines(ctx context.Context, machine string, follow bool, tail, back int) (lines, error) {
 	if s.container != "" {
 		return s.besideLines(ctx, machine, follow, tail, back)
 	}
 	request := &insidepb.LogsRequest{Machine: machine, Follow: &follow}
-	if tail > 0 {
-		last := uint32(tail)
+	if tail != 0 {
+		last := uint32(max(tail, 0))
 		request.Tail = &last
 	}
 	return s.client.Inside.Logs(ctx, request)

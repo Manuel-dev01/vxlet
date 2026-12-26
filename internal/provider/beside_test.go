@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +20,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
+	"github.com/Manuel-dev01/vxlet/internal/inside"
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 	"github.com/Manuel-dev01/vxlet/virtax-go/testing/fakecontrol"
@@ -389,6 +392,9 @@ func TestKubectlWithOneOfSeveral(t *testing.T) {
 			return fakecontrol.Ran{Output: []byte("in the main one: " + strings.Join(command.Args, " "))}, nil
 		}
 		if command.Args[1] == agentv1.CommandLogs {
+			if slices.Contains(command.Args, "--tail=0") {
+				return fakecontrol.Ran{}, nil
+			}
 			lines := "2026-12-24T01:02:03.000000004Z stdout P one \n2026-12-24T01:02:03.000000005Z stdout F line\n2026-12-24T01:02:04Z stderr F two\n"
 			return fakecontrol.Ran{Output: []byte(lines)}, nil
 		}
@@ -424,6 +430,11 @@ func TestKubectlWithOneOfSeveral(t *testing.T) {
 	}
 	if got := reads(api.ContainerLogOpts{Timestamps: true, SinceTime: time.Date(2026, 12, 24, 1, 2, 4, 0, time.UTC)}); got != "2026-12-24T01:02:04.000000000Z two\n" {
 		t.Errorf("the end of the log is %q", got)
+	}
+	served, none := inside.KeepTail(api.PodHandler(api.PodHandlerConfig{GetContainerLogs: r.GetContainerLogs}, false)), httptest.NewRecorder()
+	served.ServeHTTP(none, httptest.NewRequest(http.MethodGet, "/containerLogs/default/web/log?tailLines=0", nil))
+	if none.Code != http.StatusOK || none.Body.Len() != 0 {
+		t.Errorf("--tail=0 gives %d and %q", none.Code, none.Body)
 	}
 	if _, err := r.GetContainerLogs(t.Context(), "default", "web", "other", api.ContainerLogOpts{}); err == nil {
 		t.Error("a container that is not there has a log")
