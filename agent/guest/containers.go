@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -217,15 +216,10 @@ func (s *Server) runsOf(name string) Runs {
 
 // shareNames gives the containers the pod's names. They have the files themselves mounted, so these are written over
 // and never replaced.
-func (s *Server) shareNames() error {
+func (s *Server) shareNames(names map[string][]byte) error {
 	var failed []error
 	for _, name := range sharedNames {
-		text, err := os.ReadFile(s.path("/etc/" + name))
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			failed = append(failed, err)
-			continue
-		}
-		path := s.path(namesDir + "/" + name)
+		text, path := names[name], s.path(namesDir+"/"+name)
 		if was, err := os.ReadFile(path); err == nil && string(was) == string(text) {
 			continue
 		}

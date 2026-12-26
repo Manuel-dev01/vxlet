@@ -382,6 +382,38 @@ func TestOwnHostname(t *testing.T) {
 	}
 }
 
+// The agent leaves a file alone that the pod's first container has a volume at.
+func TestOwnFiles(t *testing.T) {
+	mount := func(paths ...string) func(*corev1.Pod, *corev1.Container) {
+		return func(p *corev1.Pod, c *corev1.Container) {
+			p.Spec.Volumes = append(p.Spec.Volumes, corev1.Volume{Name: "own", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "own"}}}})
+			for _, at := range paths {
+				c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: "own", MountPath: at, SubPath: "file"})
+			}
+		}
+	}
+	for _, c := range []struct{ at, want []string }{
+		{nil, nil},
+		{[]string{"/etc/hosts.allow", "/srv/hosts"}, nil},
+		{[]string{"/etc/hosts", "/etc//resolv.conf"}, []string{"/etc/hosts", "/etc/resolv.conf"}},
+		{[]string{"/etc/hostname"}, []string{"/etc/hostname"}},
+	} {
+		in := input(mount(c.at...))
+		in.Objects.ConfigMaps["own"] = &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "own", UID: "own"}, Data: map[string]string{"file": "x"}}
+		plan := mustPlan(t, in)
+		if !slices.Equal(plan.Agent.OwnFiles, c.want) {
+			t.Errorf("%v: its own files are %v", c.at, plan.Agent.OwnFiles)
+		}
+		// Init replaces them when a fork gets its name, which it could not with a mount there.
+		for _, at := range c.want {
+			if !slices.ContainsFunc(inside(plan).GetEnvironment().GetFiles(), func(file *modelpb.SecretFile) bool { return file.GetPath() == at }) {
+				t.Errorf("init does not write %s", at)
+			}
+		}
+	}
+}
+
 // A pod's address is not known when its machine is asked for. The agent puts it there.
 func TestPodIPLater(t *testing.T) {
 	plan := mustPlan(t, input(func(_ *corev1.Pod, c *corev1.Container) {

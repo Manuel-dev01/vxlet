@@ -591,6 +591,45 @@ func TestContainersHaveThePodsNames(t *testing.T) {
 	}
 }
 
+// A file that the main container has a volume at is its own, also in a fork. The other containers have the pod's.
+func TestOwnFilesOfTheMainContainer(t *testing.T) {
+	p := newPod(t)
+	files := []string{"/etc/hosts", "/etc/hostname", "/etc/resolv.conf"}
+	for _, name := range files {
+		if err := put(filepath.Join(p.root, name), []byte("mine\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	config := containersConfig(agentv1.ConfigContainer{Name: "web", Kind: app})
+	config.OwnFiles = files
+	p.configure(config)
+	p.hook(initpb.Hook_HOOK_AFTER_WAKE)
+	check := func(hostname string) {
+		t.Helper()
+		for _, name := range files {
+			if got := p.file(name); got != "mine\n" {
+				t.Errorf("%s was written over: %q", name, got)
+			}
+		}
+		if p.kernel.hostname != hostname || p.file(namesDir+"/hostname") != hostname+"\n" ||
+			!strings.Contains(p.file(namesDir+"/hosts"), "\t"+hostname+"\n") || !strings.Contains(p.file(namesDir+"/resolv.conf"), "10.43.0.10") {
+			t.Errorf("the other containers do not have the names of %s", hostname)
+		}
+	}
+	check("source")
+	p.hook(initpb.Hook_HOOK_AFTER_START_FROM_POINT)
+	p.kernel.address = "10.64.0.78"
+	config.Pod = agentv1.ConfigPod{Namespace: "default", Name: "copy", UID: forkUID, Hostname: "copy"}
+	config.Generation = 2
+	p.configure(config)
+	if _, err := p.Reidentify(t.Context(), &agentv1.Identity{
+		Token: config.Token, Generation: 2, Namespace: "default", Name: "copy", Uid: forkUID, Hostname: "copy", Address: "10.64.0.78",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check("copy")
+}
+
 func TestStatsOfContainers(t *testing.T) {
 	p := newPod(t)
 	p.configure(containersConfig(agentv1.ConfigContainer{Name: "web", Kind: app}))

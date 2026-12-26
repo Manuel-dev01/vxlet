@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 
@@ -415,6 +416,12 @@ func (b *builder) agentConfig(volumes *mounts) {
 	if s := b.pod.Spec.SecurityContext; s != nil && s.FSGroup != nil {
 		config.FSGroup = s.FSGroup
 		config.FSGroupOnRootMismatch = s.FSGroupChangePolicy != nil && *s.FSGroupChangePolicy == corev1.FSGroupChangeOnRootMismatch
+	}
+	for _, mount := range b.container.VolumeMounts {
+		switch at := path.Clean(mount.MountPath); at {
+		case "/etc/hosts", "/etc/hostname", "/etc/resolv.conf":
+			config.OwnFiles = append(config.OwnFiles, at)
+		}
 	}
 	if len(config.Containers) > 0 && config.Main == nil {
 		config.StopSignal = b.stopSignal()

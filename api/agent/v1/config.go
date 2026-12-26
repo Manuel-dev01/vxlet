@@ -25,6 +25,9 @@ type Config struct {
 	DNS     ConfigDNS     `json:"dns"`
 	// HostAliases are the pod's extra lines for /etc/hosts.
 	HostAliases []ConfigHostAlias `json:"hostAliases,omitempty"`
+	// OwnFiles are those of /etc/hosts, /etc/hostname and /etc/resolv.conf at which the main container has a volume of
+	// the pod. The agent leaves them alone, as a container runtime does.
+	OwnFiles []string `json:"ownFiles,omitempty"`
 	// EmptyDirs are the directories the agent makes before the main command starts.
 	EmptyDirs []ConfigEmptyDir `json:"emptyDirs,omitempty"`
 	// Binds are the places where volumes in VolumesDir are mounted. They are made after the volumes.

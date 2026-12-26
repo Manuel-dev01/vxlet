@@ -109,6 +109,7 @@ What becomes of the fields of a Service is in [architecture.md](architecture.md#
 | `volumeMounts[].readOnly` | Applied | |
 | `volumeMounts[].subPath`, `subPathExpr` | Applied | A path that leaves the volume, or that a Secret or ConfigMap does not have, gives `CreateContainerConfigError`. |
 | a mount at `/`, `/run` or `/var/run` | Refused in part | An `emptyDir` or a claim can be there only whole, once and to write, because virtax's init and the agent keep files of their own at `/run`. A size limit of an `emptyDir` at `/run` has no effect. |
+| a mount of the first container at `/etc/hosts`, `/etc/hostname` or `/etc/resolv.conf` | Applied | The file is the pod's, and vxlet does not write it. The other containers have the pod's usual one. |
 | `mountPropagation` | Warning | Not applied. |
 | `recursiveReadOnly` | No notice | |
 

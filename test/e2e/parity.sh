@@ -131,6 +131,28 @@ YAML
   eventually 90 sh -c '[ "$(kubectl -n "$NS" exec files -- cat /live/value)" = two ]'
 }
 
+# The files that the agent writes itself are the pod's when it has a volume there.
+case_own_names() {
+  k create configmap names --from-literal=hosts='10.9.8.7 elsewhere' --from-literal=resolv='nameserver 9.9.9.9' >/dev/null
+  k apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: names}
+spec:
+  terminationGracePeriodSeconds: 1
+  volumes: [{name: names, configMap: {name: names}}]
+  containers:
+  - name: main
+    image: $BUSYBOX
+    command: [sleep, infinity]
+    volumeMounts: [{name: names, mountPath: /etc/hosts, subPath: hosts}, {name: names, mountPath: /etc/resolv.conf, subPath: resolv}]
+YAML
+  ready names
+  same '10.9.8.7 elsewhere' "$(k exec names -- cat /etc/hosts)" "its own /etc/hosts"
+  same 'nameserver 9.9.9.9' "$(k exec names -- cat /etc/resolv.conf)" "its own /etc/resolv.conf"
+  same names "$(k exec names -- cat /etc/hostname)" "the /etc/hostname that it leaves to vxlet"
+}
+
 # What files there are follows the objects: one that is optional comes later and goes, and keys come and go. Two
 # containers see it, and neither is started again.
 case_files_come_and_go() {
@@ -414,5 +436,5 @@ case_private_image() {
 }
 
 EACH_ALONE=1 # no case needs the pods of another
-suite logs exec exec_tty copy port_forward variables files files_come_and_go workdir scratch_volumes missing_secret restart_never restart_on_failure restart_always previous_log \
+suite logs exec exec_tty copy port_forward variables files own_names files_come_and_go workdir scratch_volumes missing_secret restart_never restart_on_failure restart_always previous_log \
   grace liveness resources resize job statefulset refusal_told private_image

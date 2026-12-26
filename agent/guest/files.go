@@ -155,28 +155,30 @@ func (s *Server) writeMachineID(id string) error {
 	return err
 }
 
-// writeNames gives the machine the names of its pod.
+// writeNames gives the machine the names of its pod. A file that the pod has a volume at is the pod's. The further
+// containers have the names that they would have without it.
 func (s *Server) writeNames(config *agentv1.Config, address string) error {
 	var failed []error
+	names := map[string][]byte{"hosts": hosts(config.Pod, config.Cluster.Domain, address, config.HostAliases)}
 	if config.Pod.Hostname != "" {
-		failed = append(failed,
-			s.system.SetHostname(config.Pod.Hostname),
-			put(s.path("/etc/hostname"), []byte(config.Pod.Hostname+"\n"), 0o644))
+		failed = append(failed, s.system.SetHostname(config.Pod.Hostname))
+		names["hostname"] = []byte(config.Pod.Hostname + "\n")
 	}
-	failed = append(failed,
-		put(s.path("/etc/hosts"), hosts(config.Pod, config.Cluster.Domain, address, config.HostAliases), 0o644),
-		s.writeMachineID(machineID(config.Pod.UID)))
+	failed = append(failed, s.writeMachineID(machineID(config.Pod.UID)))
 
 	resolv := s.path("/etc/resolv.conf")
 	was, err := os.ReadFile(resolv)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		failed = append(failed, err)
 	}
-	if now := resolvConf(config.DNS, was); !bytes.Equal(now, was) {
-		failed = append(failed, put(resolv, now, 0o644))
+	names["resolv.conf"] = resolvConf(config.DNS, was)
+	for name, text := range names {
+		if at := "/etc/" + name; !slices.Contains(config.OwnFiles, at) && (name != "resolv.conf" || !bytes.Equal(text, was)) {
+			failed = append(failed, put(s.path(at), text, 0o644))
+		}
 	}
 	if len(config.Containers) > 0 {
-		failed = append(failed, s.shareNames())
+		failed = append(failed, s.shareNames(names))
 	}
 	return errors.Join(failed...)
 }
