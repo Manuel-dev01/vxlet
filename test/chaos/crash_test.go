@@ -20,6 +20,7 @@ import (
 
 	"github.com/Manuel-dev01/vxlet/internal/chaos"
 	driver "github.com/Manuel-dev01/vxlet/internal/csi"
+	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	diskpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/disk"
 	pointpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/point"
@@ -154,7 +155,16 @@ func otherKeys(w *world) {
 func hasOtherFiles(w *world) {
 	w.Helper()
 	w.until("the pod has the files of the new keys only", func() bool {
-		files := w.fake.Files(w.machineOf("web").GetId())
+		machine := w.machineOf("web")
+		config, _ := mapping.AgentConfig(machine)
+		files := map[string]string{} // by the path at which the container has them mounted
+		for path, text := range w.fake.Files(machine.GetId()) {
+			for _, bind := range config.Binds {
+				if rest, is := strings.CutPrefix(path, bind.From+"/"); is {
+					files[bind.Path+"/"+rest] = text
+				}
+			}
+		}
 		_, old := files["/settings/old"]
 		return !old && files["/settings/stays"] == "2" && files["/settings/new"] == "3"
 	})
