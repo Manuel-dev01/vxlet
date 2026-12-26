@@ -100,6 +100,25 @@ func TestSpread(t *testing.T) {
 	}
 }
 
+// The machines of real pods are made so too, once a pod's worker makes them with spread.
+func TestPodsAreSpread(t *testing.T) {
+	if !has(t, "w.p.spread(") {
+		t.Skip("worker.go does not call spread yet")
+	}
+	r := newRig(t, fakecontrol.Workers("worker-1", "worker-2"))
+	if _, err := r.spreads(sibling("large", 0), 32*gib, nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 4 {
+		pod := sibling("web", i)
+		r.create(pod)
+		r.ready(pod)
+	}
+	if got := r.where("web", 4); got["worker-1"] != 2 || got["worker-2"] != 2 {
+		t.Errorf("the replicas are on %v", got)
+	}
+}
+
 // It is a preference: what does not fit there goes elsewhere, and what fits nowhere is told so by virtax.
 func TestSpreadIsAPreference(t *testing.T) {
 	r := newRig(t, fakecontrol.Workers("worker-1", "worker-2", "worker-3"))

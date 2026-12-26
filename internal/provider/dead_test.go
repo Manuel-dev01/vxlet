@@ -363,13 +363,16 @@ func volumeOnDeadWorker(t *testing.T, when string) {
 }
 
 // hooked says whether a pod's worker asks mayRun before it stops or removes a machine.
-func hooked(t *testing.T) bool {
+func hooked(t *testing.T) bool { return has(t, "w.mayRun(") }
+
+// has says whether worker.go has the words.
+func has(t *testing.T, words string) bool {
 	t.Helper()
 	source, err := os.ReadFile("worker.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return strings.Contains(string(source), "w.mayRun(")
+	return strings.Contains(string(source), words)
 }
 
 // A pod that is deleted is not ready either, and says why it stays.
