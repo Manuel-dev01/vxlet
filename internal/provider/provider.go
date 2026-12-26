@@ -100,9 +100,10 @@ type Provider struct {
 	// The constants, and shorter in tests.
 	formTime, arriveTime, pullTime time.Duration
 
-	workers sync.WaitGroup // those that run
-	largest largest
-	keeping chan struct{} // has one for each log that is being kept
+	workers   sync.WaitGroup // those that run
+	largest   largest
+	spreading spreading
+	keeping   chan struct{} // has one for each log that is being kept
 
 	mu       sync.Mutex
 	pods     map[types.UID]*worker
@@ -129,6 +130,7 @@ func New(ctx context.Context, config Config) *Provider {
 		keeping: make(chan struct{}, maxKeeping),
 		pods:    map[types.UID]*worker{}, names: map[types.NamespacedName]types.UID{}, machines: map[string]*worker{}, draining: map[string]context.CancelFunc{},
 		workersChanged: make(chan struct{}, 1), dead: map[string]time.Time{}, stuck: map[types.UID]time.Time{},
+		spreading: spreading{on: map[types.UID]string{}, pending: map[types.UID]string{}},
 	}
 }
 

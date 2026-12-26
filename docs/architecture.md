@@ -211,6 +211,8 @@ virtax calls a worker dead that has said nothing for 30 seconds (`dead_after`). 
 
 After a restart, the controller asks virtax's history of events when the worker died. When virtax does not have that event any more, the time counts from the restart.
 
+**Spread.** So that one dead worker does not take all replicas, a new pod goes to the worker that has the fewest pods of the same owner ([spread.go](../internal/provider/spread.go)). Forks do too. It is a preference: a worker that does not take the machine is passed over, and at last virtax chooses.
+
 ## Storage
 
 The CSI driver `vxlet.dev` makes a virtax disk for each PersistentVolumeClaim ([internal/csi](../internal/csi/controller.go), [deploy/csi](../deploy/csi/README.md)):
