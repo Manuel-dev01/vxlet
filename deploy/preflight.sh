@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Checks that this server can take virtax and vxlet, and prints a table for
-# PROGRESS.md. It installs and changes nothing.
+# Checks that this server can take virtax and vxlet, and prints a table. It
+# installs and changes nothing.
 #
 #   deploy/preflight.sh
 #
@@ -129,26 +129,17 @@ if [ $as_root = yes ]; then
   else ok Firewall "nothing in the way" "ufw off, FORWARD accepts"; fi
 fi
 
-# The tools of a developer.
+# The tools that the install uses.
 wanted=$(awk '$1 == "go" {print $2; exit}' "$here/../go.mod")
 if go=$(cd / && go env GOVERSION 2>/dev/null) && at_least "${go#go}" "$wanted"; then ok Go "${go#go}" "$wanted or later"
 else bad Go "${go:-none}" "$wanted or later"; fi
 
 absent=()
-for tool in git gh jq curl openssl python3 podman kubectl; do
+for tool in git jq curl openssl python3 podman kubectl; do
   command -v "$tool" >/dev/null || absent+=("$tool")
 done
-if [ ${#absent[@]} -eq 0 ]; then ok Tools "all there" "git gh jq curl openssl python3 podman kubectl"
-else bad Tools "without ${absent[*]}" "git gh jq curl openssl python3 podman kubectl"; fi
-
-if handle=$(gh api user -q .login 2>/dev/null) && [ -n "$handle" ]; then ok "GitHub login" "$handle" "gh is signed in"
-else bad "GitHub login" none "gh is signed in: gh auth login"; fi
-
-name=$(git config --get user.name 2>/dev/null) || name=""
-email=$(git config --get user.email 2>/dev/null) || email=""
-# The table may be pasted where others read it, so the address is not in it.
-if [ -n "$name" ] && [ -n "$email" ]; then ok "Git identity" set "user.name and user.email"
-else bad "Git identity" "not complete" "git config --global user.name and user.email"; fi
+if [ ${#absent[@]} -eq 0 ]; then ok Tools "all there" "git jq curl openssl python3 podman kubectl"
+else bad Tools "without ${absent[*]}" "git jq curl openssl python3 podman kubectl"; fi
 
 printf '| Check | Found | Needed | Result |\n|---|---|---|---|\n'
 printf '%s\n' "${rows[@]}"
