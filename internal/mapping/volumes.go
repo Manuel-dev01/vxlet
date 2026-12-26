@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
@@ -470,6 +471,6 @@ func (b *builder) tokenFile(volume string, source *corev1.ServiceAccountTokenPro
 	}
 	clean := path.Clean(source.Path)
 	entry := entryName("token."+volume, clean)
-	b.plan.Tokens = append(b.plan.Tokens, Token{Entry: entry, Audience: source.Audience, ExpirationSeconds: seconds})
+	b.plan.Tokens = append(b.plan.Tokens, Token{Entry: entry, Audience: source.Audience, ExpirationSeconds: seconds, Expires: new(time.Time)})
 	return []content{{clean, b.podEntry(entry, nil), mode}}
 }

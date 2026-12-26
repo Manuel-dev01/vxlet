@@ -19,6 +19,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
@@ -142,6 +143,9 @@ type Token struct {
 	Entry             string
 	Audience          string
 	ExpirationSeconds int64
+	// Expires is for the caller to note when the token that it was given ends, which can be sooner or later than it
+	// asked for. All copies of a Token share it.
+	Expires *time.Time `json:"-"`
 }
 
 // Skipped tells of something that is left out, such as a variable. Event is the reason of the event about it.

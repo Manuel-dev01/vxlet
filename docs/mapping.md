@@ -98,7 +98,7 @@ What becomes of the fields of a Service is in [architecture.md](architecture.md#
 | `emptyDir` | Applied | A directory on the pod's root disk, or a file system in memory with `medium: Memory`. |
 | `emptyDir.sizeLimit` | Applied with `medium: Memory` | On disk: warning, not applied. |
 | `secret`, `configMap`, `downwardAPI`, `projected` | Applied | With `items` and modes. When the object changes, or the pod's labels or annotations do, the files follow, also when a key or an optional object comes or goes. When an object that is not optional is deleted, the pod keeps its files, as with the kubelet. Missing ones that are not optional: `CreateContainerConfigError`. |
-| `serviceAccountToken` in `projected` | Applied | Asked of the API server for this pod, and renewed when a fifth of its life is left. |
+| `serviceAccountToken` in `projected` | Applied | Asked of the API server for this pod, and renewed when a fifth of the life that the API server gave it is left, and once a day at the least. |
 | other sources in `projected` | Refused | `UnsupportedPodSpec` |
 | `status.podIP` as a file of `downwardAPI` | Refused | It works as a variable. |
 | `persistentVolumeClaim` | Applied | For volumes of vxlet's own driver, `vxlet.dev`: the disk is part of the machine. The pod waits until the claim is bound. Volumes of other drivers, raw block volumes, and one claim behind two volumes of a pod are refused. |
