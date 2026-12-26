@@ -39,6 +39,7 @@ import (
 	"github.com/Manuel-dev01/vxlet/internal/forkscale"
 	"github.com/Manuel-dev01/vxlet/internal/idle"
 	"github.com/Manuel-dev01/vxlet/internal/images"
+	"github.com/Manuel-dev01/vxlet/internal/inside"
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/internal/metrics"
 	"github.com/Manuel-dev01/vxlet/internal/netsvc"
@@ -376,7 +377,7 @@ func (c podsOf) UpdateStatus(ctx context.Context, pod *corev1.Pod, _ metav1.Upda
 
 // kubelet serves what kubectl and the API server ask of a kubelet.
 func kubelet(p *provider.Provider, usage *stats.Source, pods corev1listers.PodLister) http.Handler {
-	return api.PodHandler(api.PodHandlerConfig{
+	return inside.KeepTail(api.PodHandler(api.PodHandlerConfig{
 		RunInContainer: p.RunInContainer, AttachToContainer: p.AttachToContainer, PortForward: p.PortForward,
 		GetContainerLogs: p.GetContainerLogs,
 		// /runningpods is for those of which something runs, as in the kubelet.
@@ -390,7 +391,7 @@ func kubelet(p *provider.Provider, usage *stats.Source, pods corev1listers.PodLi
 		GetStatsSummary:       usage.GetStatsSummary, GetMetricsResource: usage.GetMetricsResource,
 		// virtual-kubelet v1.14.1 takes one for the other in a port-forward, so they are the same.
 		StreamIdleTimeout: streamTime, StreamCreationTimeout: streamTime,
-	}, true) // with /runningpods
+	}, true)) // with /runningpods
 }
 
 // running is the pods that have something to say of what they use.

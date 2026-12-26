@@ -74,6 +74,8 @@ type Server struct {
 
 	services services
 
+	resolver resolver // names.go
+
 	crew crew // the containers besides the main one
 	// life ends with Close. In a machine the agent ends with its process.
 	life  context.Context

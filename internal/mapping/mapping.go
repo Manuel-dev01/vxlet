@@ -16,8 +16,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"strings"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
@@ -117,6 +119,8 @@ type Input struct {
 	// fork, and empty for any other. The machine is labelled with it, since a point of the machine is
 	// good for as long as new pods have the same.
 	InputsHash string
+	// Loose is for the Files of a machine that a vxlet of before has made: see Loose.
+	Loose bool
 	// Largest is the largest worker.
 	Largest Worker
 }
@@ -141,6 +145,9 @@ type Token struct {
 	Entry             string
 	Audience          string
 	ExpirationSeconds int64
+	// Expires is for the caller to note when the token that it was given ends, which can be sooner or later than it
+	// asked for. All copies of a Token share it.
+	Expires *time.Time `json:"-"`
 }
 
 // Skipped tells of something that is left out, such as a variable. Event is the reason of the event about it.
@@ -193,6 +200,9 @@ func New(in Input) (*Plan, error) {
 	env, err := b.environment()
 	if err != nil {
 		return nil, err
+	}
+	if own := env["HOSTNAME"]; own != nil {
+		env[agentv1.OwnHostname] = proto.CloneOf(own)
 	}
 	run, err := b.run()
 	if err != nil {
@@ -399,7 +409,7 @@ func (b *builder) agentConfig(volumes *mounts) {
 		},
 		DNS:       DNS(b.pod, b.in.Cluster),
 		EmptyDirs: volumes.dirs,
-		Binds:     volumes.binds,
+		Binds:     volumes.bound,
 		OnFork:    b.pod.Annotations[AnnotationOnFork],
 
 		Containers: was.Containers,
@@ -412,6 +422,12 @@ func (b *builder) agentConfig(volumes *mounts) {
 	if s := b.pod.Spec.SecurityContext; s != nil && s.FSGroup != nil {
 		config.FSGroup = s.FSGroup
 		config.FSGroupOnRootMismatch = s.FSGroupChangePolicy != nil && *s.FSGroupChangePolicy == corev1.FSGroupChangeOnRootMismatch
+	}
+	for _, mount := range b.container.VolumeMounts {
+		switch at := path.Clean(mount.MountPath); at {
+		case "/etc/hosts", "/etc/hostname", "/etc/resolv.conf":
+			config.OwnFiles = append(config.OwnFiles, at)
+		}
 	}
 	if len(config.Containers) > 0 && config.Main == nil {
 		config.StopSignal = b.stopSignal()

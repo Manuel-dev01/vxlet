@@ -126,9 +126,7 @@ func KeptLog(path string, opts api.ContainerLogOpts) (io.ReadCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	if opts.Tail > 0 {
-		lines = lines[max(0, len(lines)-opts.Tail):]
-	}
+	lines = ofTail(lines, opts.Tail)
 	return newLogReader((*kept)(&lines), func() {}, opts), nil
 }
 

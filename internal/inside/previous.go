@@ -61,5 +61,6 @@ func logOf(from lines, run Span, opts api.ContainerLogOpts) (io.ReadCloser, erro
 			found[0], found = nil, found[1:]
 		}
 	}
+	found = ofTail(found, opts.Tail)
 	return newLogReader((*kept)(&found), func() {}, opts), nil
 }

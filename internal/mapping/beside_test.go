@@ -10,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
+	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 )
 
@@ -52,7 +53,7 @@ func several(change func(pod *corev1.Pod)) Input {
 
 func TestSeveralContainers(t *testing.T) {
 	plan := mustPlan(t, several(nil))
-	const all = agentv1.VolumesDir + "/app/all"
+	const all = agentv1.FilesDir + "/beside/app"
 	want := []agentv1.ConfigContainer{
 		{Name: "migrate", Kind: agentv1.KindInit, Command: []string{"migrate", "hunter2", agentv1.PodIPHere}, Workdir: "/w", User: "nobody",
 			Env: map[string]string{"IP": agentv1.PodIPHere, "LIMIT": "67108864"}, SecretEnv: map[string]string{"PASSWORD": agentv1.ContainersDir + "/migrate/env/v.PASSWORD"},
@@ -79,7 +80,7 @@ func TestSeveralContainers(t *testing.T) {
 	if len(plan.Agent.Containers) != len(want) || plan.Agent.Version != agentv1.ConfigVersionContainers || plan.Agent.Main != nil {
 		t.Errorf("%d containers, version %d, main %v", len(plan.Agent.Containers), plan.Agent.Version, plan.Agent.Main)
 	}
-	if want := []agentv1.ConfigBind{{Path: "/in", From: agentv1.VolumesDir + "/work"}}; !reflect.DeepEqual(plan.Agent.Binds, want) {
+	if want := []agentv1.ConfigBind{{Path: "/in", From: agentv1.VolumesDir + "/work"}, {Path: "/etc/app", From: filesOf("/etc/app"), ReadOnly: true}}; !reflect.DeepEqual(plan.Agent.Binds, want) {
 		t.Errorf("the main container's binds are %+v", plan.Agent.Binds)
 	}
 	disks, files := map[string]string{}, map[string]bool{}
@@ -94,8 +95,57 @@ func TestSeveralContainers(t *testing.T) {
 	for _, f := range inside(plan).GetEnvironment().GetFiles() {
 		files[f.GetPath()+" "+octal(f.GetMode())] = true
 	}
-	if want := map[string]bool{"/etc/app/mode 644": true, all + "/mode 644": true, agentv1.ContainersDir + "/migrate/env/v.PASSWORD 400": true}; !reflect.DeepEqual(files, want) {
+	if want := map[string]bool{filesOf("/etc/app") + "/mode 644": true, all + "/mode 644": true, agentv1.ContainersDir + "/migrate/env/v.PASSWORD 400": true}; !reflect.DeepEqual(files, want) {
 		t.Errorf("files %v", files)
+	}
+}
+
+// The files of a machine that runs are where they were put when it was made, by this vxlet or by one of before.
+func TestFilesOfAMachine(t *testing.T) {
+	paths := func(files []*modelpb.SecretFile) (all []string) {
+		for _, file := range files {
+			if OfVolume(file) {
+				all = append(all, file.GetPath())
+			}
+		}
+		return all
+	}
+	in := several(func(p *corev1.Pod) {
+		main := &p.Spec.Containers[0]
+		main.VolumeMounts = append(main.VolumeMounts, corev1.VolumeMount{Name: "app", MountPath: "/in/app"}, corev1.VolumeMount{Name: "app", MountPath: "/one", SubPath: "mode"})
+	})
+	machineOf := func(plan *Plan) *clusterpb.Placed { return &clusterpb.Placed{Inside: inside(plan)} }
+	plan := mustPlan(t, in)
+	if Loose(machineOf(plan)) {
+		t.Error("a new machine passes for one of before")
+	}
+	files, _, err := Files(in)
+	if want := paths(inside(plan).GetEnvironment().GetFiles()); err != nil || !slices.Equal(paths(files), want) {
+		t.Errorf("files %q, %v, want %q", paths(files), err, want)
+	}
+
+	in.Loose = true
+	if !Loose(machineOf(mustPlan(t, in))) {
+		t.Error("a machine of before passes for a new one")
+	}
+	files, _, err = Files(in)
+	const at = agentv1.VolumesDir + "/app/"
+	if want := []string{"/etc/app/mode", at + "1/mode", "/one", at + "all/mode"}; err != nil || !slices.Equal(paths(files), want) {
+		t.Errorf("files of before %q, %v, want %q", paths(files), err, want)
+	}
+}
+
+// A fork has what its source has mounted, and the volume of the token has another name in each pod.
+func TestAForkHasItsFilesWhereItsSourceHas(t *testing.T) {
+	binds := func(volume string) []agentv1.ConfigBind {
+		return mustPlan(t, input(func(p *corev1.Pod, c *corev1.Container) {
+			p.Spec.Volumes = []corev1.Volume{{Name: volume, VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
+				Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Path: "token"}}}}}}}
+			c.VolumeMounts = []corev1.VolumeMount{{Name: volume, MountPath: "/var/run/secrets/kubernetes.io/serviceaccount", ReadOnly: true}}
+		})).Agent.Binds
+	}
+	if source, fork := binds("kube-api-access-aaaaa"), binds("kube-api-access-bbbbb"); len(source) != 1 || !reflect.DeepEqual(source, fork) {
+		t.Errorf("the source has %+v, and the fork %+v", source, fork)
 	}
 }
 

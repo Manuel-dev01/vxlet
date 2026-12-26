@@ -155,28 +155,29 @@ func (s *Server) writeMachineID(id string) error {
 	return err
 }
 
-// writeNames gives the machine the names of its pod.
+// writeNames gives the machine the names of its pod. A file that the pod has a volume at is the pod's. The further
+// containers have the names that they would have without it.
 func (s *Server) writeNames(config *agentv1.Config, address string) error {
 	var failed []error
+	names := map[string][]byte{
+		"hosts":    hosts(config.Pod, config.Cluster.Domain, address, config.HostAliases),
+		"hostname": []byte(config.Pod.Hostname + "\n"),
+	}
 	if config.Pod.Hostname != "" {
-		failed = append(failed,
-			s.system.SetHostname(config.Pod.Hostname),
-			put(s.path("/etc/hostname"), []byte(config.Pod.Hostname+"\n"), 0o644))
+		failed = append(failed, s.system.SetHostname(config.Pod.Hostname))
 	}
-	failed = append(failed,
-		put(s.path("/etc/hosts"), hosts(config.Pod, config.Cluster.Domain, address, config.HostAliases), 0o644),
-		s.writeMachineID(machineID(config.Pod.UID)))
+	failed = append(failed, s.writeMachineID(machineID(config.Pod.UID)))
 
-	resolv := s.path("/etc/resolv.conf")
-	was, err := os.ReadFile(resolv)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		failed = append(failed, err)
+	for name, text := range names {
+		if at := "/etc/" + name; (name != "hostname" || config.Pod.Hostname != "") && !slices.Contains(config.OwnFiles, at) {
+			failed = append(failed, put(s.path(at), text, 0o644))
+		}
 	}
-	if now := resolvConf(config.DNS, was); !bytes.Equal(now, was) {
-		failed = append(failed, put(resolv, now, 0o644))
-	}
+	text, _, err := s.keepResolver(config) // names.go
+	names["resolv.conf"] = []byte(text)
+	failed = append(failed, err)
 	if len(config.Containers) > 0 {
-		failed = append(failed, s.shareNames())
+		failed = append(failed, s.shareNames(names))
 	}
 	return errors.Join(failed...)
 }
@@ -200,10 +201,10 @@ func (s *Server) mountVolumes(config *agentv1.Config) error {
 		}
 	}
 	for _, bind := range config.Binds {
-		seen = append(seen, step{bind.Path, func() error { return s.bind(bind) }})
+		seen = append(seen, step{bind.Path, func() error { return s.bind(bind, config.Binds) }})
 	}
 	// A volume inside another one goes on top of it.
-	slices.SortStableFunc(seen, func(a, b step) int { return strings.Compare(a.at, b.at) })
+	slices.SortStableFunc(seen, func(a, b step) int { return strings.Compare(s.real(a.at), s.real(b.at)) })
 	for _, one := range append(hidden, seen...) {
 		if err := one.make(); err != nil {
 			return fmt.Errorf("the volume at %s: %w", one.at, err)
@@ -212,8 +213,33 @@ func (s *Server) mountVolumes(config *agentv1.Config) error {
 	return nil
 }
 
-// bind mounts a volume that is in VolumesDir, or a part of it, at its place.
-func (s *Server) bind(bind agentv1.ConfigBind) error {
+// real is a path without the link that /var/run is in most images.
+func (s *Server) real(path string) string {
+	rest, is := strings.CutPrefix(path, "/var/run/")
+	if !is {
+		return path
+	}
+	if to, err := os.Readlink(s.path("/var/run")); err != nil || filepath.Join("/var", to) != filepath.FromSlash("/run") && to != "/run" {
+		return path
+	}
+	return "/run/" + rest
+}
+
+// behind is where to make what is to be mounted at a path. In a volume of files, which can only be read at its place,
+// that is the volume itself, as the kubelet does it.
+func (s *Server) behind(path string, binds []agentv1.ConfigBind) string {
+	at, in := path, ""
+	for _, bind := range binds {
+		rest, is := strings.CutPrefix(s.real(path), s.real(bind.Path)+"/")
+		if is && strings.HasPrefix(bind.From, agentv1.FilesDir+"/") && len(bind.Path) > len(in) {
+			at, in = bind.From+"/"+rest, bind.Path
+		}
+	}
+	return s.path(at)
+}
+
+// bind mounts a volume that is in VolumesDir or FilesDir, or a part of it, at its place.
+func (s *Server) bind(bind agentv1.ConfigBind, all []agentv1.ConfigBind) error {
 	at := s.path(bind.Path)
 	over, err := s.initMounted(bind.Path)
 	if err != nil || s.system.Mounted(at) && !over {
@@ -237,11 +263,11 @@ func (s *Server) bind(bind agentv1.ConfigBind) error {
 	if err != nil {
 		return err
 	}
-	if what.IsDir() {
-		err = os.MkdirAll(at, 0o755)
-	} else if err = os.MkdirAll(filepath.Dir(at), 0o755); err == nil {
+	if place := s.behind(bind.Path, all); what.IsDir() {
+		err = os.MkdirAll(place, 0o755)
+	} else if err = os.MkdirAll(filepath.Dir(place), 0o755); err == nil {
 		var file *os.File
-		if file, err = os.OpenFile(at, os.O_CREATE|os.O_RDONLY, 0o644); err == nil {
+		if file, err = os.OpenFile(place, os.O_CREATE|os.O_RDONLY, 0o644); err == nil {
 			err = file.Close()
 		}
 	}

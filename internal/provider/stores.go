@@ -170,14 +170,21 @@ func (p *Provider) token(ctx context.Context, pod *corev1.Pod, token mapping.Tok
 	if err != nil {
 		return nil, fmt.Errorf("the token of the service account %s: %w", account, err)
 	}
+	*token.Expires = answer.Status.ExpirationTimestamp.Time
 	return []byte(answer.Status.Token), nil
 }
 
-// renewal is when tokens made now are made anew: when a fifth of their life is left, as the kubelet does.
+// renewal is when tokens made now are made anew: when a fifth of their life is left, as the kubelet does. Their life is
+// what the API server gave them, which has limits of its own. When it does not say, or its clock is so far off that
+// they would have ended already, it is what was asked for.
 func renewal(tokens []mapping.Token, now time.Time) time.Time {
 	next := now.Add(24 * time.Hour)
 	for _, token := range tokens {
-		if at := now.Add(time.Duration(token.ExpirationSeconds) * time.Second * 4 / 5); at.Before(next) {
+		life := time.Duration(token.ExpirationSeconds) * time.Second
+		if token.Expires.After(now) {
+			life = token.Expires.Sub(now)
+		}
+		if at := now.Add(life * 4 / 5); at.Before(next) {
 			next = at
 		}
 	}

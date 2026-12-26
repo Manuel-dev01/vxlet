@@ -96,7 +96,7 @@ func shim(args []string) int {
 	}
 	runs.Held = false
 	runs.Begin(time.Now())
-	err := putAddress(args)
+	err := errors.Join(putHostname(), putAddress(args))
 	var command *exec.Cmd
 	if err == nil && managed {
 		command, err = startManaged(args, dir)
@@ -156,6 +156,19 @@ func holdOn(signals <-chan os.Signal, code int, told bool) int {
 			}
 		}
 	}
+}
+
+// putHostname gives the command the pod's hostname in HOSTNAME, as a container runtime does, or the pod's own value
+// of it. Init has put the machine's name there. It is asked for at each start, since a fork has another one by then.
+func putHostname() error {
+	hostname, own := os.LookupEnv(agentv1.OwnHostname)
+	if !own {
+		var err error
+		if hostname, err = os.Hostname(); err != nil {
+			return err
+		}
+	}
+	return errors.Join(os.Unsetenv(agentv1.OwnHostname), os.Setenv("HOSTNAME", hostname))
 }
 
 // podAddress is the machine's address. It is a variable for the tests.

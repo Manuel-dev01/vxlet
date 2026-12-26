@@ -45,6 +45,7 @@ func TestLogsOfARun(t *testing.T) {
 		{"the first", second(-9, 0), api.ContainerLogOpts{}, "zero"},
 		{"one that wrote nothing", second(10, 11), api.ContainerLogOpts{}, ""},
 		{"its tail", second(1, 3), api.ContainerLogOpts{Tail: 2}, "two three"},
+		{"none of it", second(1, 3), api.ContainerLogOpts{Tail: NoLine}, ""},
 		{"a tail longer than it is", second(1, 3), api.ContainerLogOpts{Tail: 9}, "one two three"},
 		{"since", second(1, 3), api.ContainerLogOpts{SinceTime: at.Add(2 * time.Second)}, "two three"},
 		{"tail before since", second(1, 3), api.ContainerLogOpts{Tail: 1, SinceTime: at.Add(2 * time.Second)}, "three"},

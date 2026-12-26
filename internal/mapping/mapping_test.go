@@ -367,6 +367,53 @@ func TestPodIPWhenChosen(t *testing.T) {
 	}
 }
 
+// Virtax's init puts the machine's name in HOSTNAME, so what a pod has there itself goes to the agent beside it.
+func TestOwnHostname(t *testing.T) {
+	plan := mustPlan(t, input(func(_ *corev1.Pod, c *corev1.Container) {
+		c.Env = []corev1.EnvVar{{Name: "HOSTNAME", Value: "mine"}}
+	}))
+	if env := inside(plan).GetEnvironment().GetEnv(); env["HOSTNAME"].GetValue() != "mine" || env[agentv1.OwnHostname].GetValue() != "mine" {
+		t.Errorf("the variables are %v", env)
+	}
+	// Every pod's would differ, and no pod could start from the memory of another.
+	env := inside(mustPlan(t, input(nil))).GetEnvironment().GetEnv()
+	if env["HOSTNAME"] != nil || env[agentv1.OwnHostname] != nil {
+		t.Errorf("a pod without a HOSTNAME has %v", env)
+	}
+}
+
+// The agent leaves a file alone that the pod's first container has a volume at.
+func TestOwnFiles(t *testing.T) {
+	mount := func(paths ...string) func(*corev1.Pod, *corev1.Container) {
+		return func(p *corev1.Pod, c *corev1.Container) {
+			p.Spec.Volumes = append(p.Spec.Volumes, corev1.Volume{Name: "own", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "own"}}}})
+			for _, at := range paths {
+				c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: "own", MountPath: at, SubPath: "file"})
+			}
+		}
+	}
+	for _, c := range []struct{ at, want []string }{
+		{nil, nil},
+		{[]string{"/etc/hosts.allow", "/srv/hosts"}, nil},
+		{[]string{"/etc/hosts", "/etc//resolv.conf"}, []string{"/etc/hosts", "/etc/resolv.conf"}},
+		{[]string{"/etc/hostname"}, []string{"/etc/hostname"}},
+	} {
+		in := input(mount(c.at...))
+		in.Objects.ConfigMaps["own"] = &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "own", UID: "own"}, Data: map[string]string{"file": "x"}}
+		plan := mustPlan(t, in)
+		if !slices.Equal(plan.Agent.OwnFiles, c.want) {
+			t.Errorf("%v: its own files are %v", c.at, plan.Agent.OwnFiles)
+		}
+		// Init replaces them when a fork gets its name, which it could not with a mount there.
+		for _, at := range c.want {
+			if !slices.ContainsFunc(inside(plan).GetEnvironment().GetFiles(), func(file *modelpb.SecretFile) bool { return file.GetPath() == at }) {
+				t.Errorf("init does not write %s", at)
+			}
+		}
+	}
+}
+
 // A pod's address is not known when its machine is asked for. The agent puts it there.
 func TestPodIPLater(t *testing.T) {
 	plan := mustPlan(t, input(func(_ *corev1.Pod, c *corev1.Container) {
@@ -499,11 +546,17 @@ func TestVolumesThatAreBound(t *testing.T) {
 		{"a disk to read", claim, []corev1.VolumeMount{{Name: "v", MountPath: "/d", ReadOnly: true}},
 			nil, []agentv1.ConfigBind{{Path: "/d", From: at + "/v", Disk: true, ReadOnly: true}}, at + "/v", ""},
 		{"files inside another volume", claim, []corev1.VolumeMount{{Name: "app", MountPath: "/d/conf"}, {Name: "v", MountPath: "/d"}},
-			nil, []agentv1.ConfigBind{{Path: "/d/conf", From: at + "/app/0", ReadOnly: true}}, "/d", at + "/app/0/mode"},
+			nil, []agentv1.ConfigBind{{Path: "/d/conf", From: filesOf("/d/conf"), ReadOnly: true}}, "/d", filesOf("/d/conf") + "/mode"},
 		{"one file inside another volume", claim, []corev1.VolumeMount{{Name: "v", MountPath: "/d"}, {Name: "app", MountPath: "/d/mode.txt", SubPath: "mode"}},
-			nil, []agentv1.ConfigBind{{Path: "/d/mode.txt", From: at + "/app/0", SubPath: "file", ReadOnly: true}}, "/d", at + "/app/0/file"},
+			nil, []agentv1.ConfigBind{{Path: "/d/mode.txt", From: filesOf("/d/mode.txt"), SubPath: "file", ReadOnly: true}}, "/d", filesOf("/d/mode.txt") + "/file"},
 		{"files beside another volume", claim, []corev1.VolumeMount{{Name: "app", MountPath: "/data"}, {Name: "v", MountPath: "/d"}},
-			nil, nil, "/d", "/data/mode"},
+			nil, []agentv1.ConfigBind{{Path: "/data", From: filesOf("/data"), ReadOnly: true}}, "/d", filesOf("/data") + "/mode"},
+		{"a disk inside files", claim, []corev1.VolumeMount{{Name: "app", MountPath: "/etc/app"}, {Name: "v", MountPath: "/etc/app/d"}},
+			nil, []agentv1.ConfigBind{{Path: "/etc/app", From: filesOf("/etc/app"), ReadOnly: true}, {Path: "/etc/app/d", From: at + "/v", Disk: true}}, at + "/v", filesOf("/etc/app") + "/mode"},
+		{"an emptyDir inside files, by another name", empty, []corev1.VolumeMount{{Name: "app", MountPath: "/run/app"}, {Name: "v", MountPath: "/var/run/app/d"}},
+			[]agentv1.ConfigEmptyDir{whole}, []agentv1.ConfigBind{{Path: "/run/app", From: filesOf("/run/app"), ReadOnly: true}, {Path: "/var/run/app/d", From: at + "/v"}}, "", filesOf("/run/app") + "/mode"},
+		{"files over what the machine needs", empty, []corev1.VolumeMount{{Name: "app", MountPath: "/etc"}}, nil, nil, "", "/etc/mode"},
+		{"one file over the image's", empty, []corev1.VolumeMount{{Name: "app", MountPath: "/etc/app/mode", SubPath: "mode"}}, nil, nil, "", "/etc/app/mode"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			plan := mustPlan(t, input(func(p *corev1.Pod, k *corev1.Container) {
@@ -559,10 +612,10 @@ func TestVolumes(t *testing.T) {
 		disks  map[string]string // path to disk
 		dirs   []string
 	}{
-		{"secret", db, mount("/etc/db/"), map[string]string{"/etc/db/PASSWORD": secretStore + "/PASSWORD:400", "/etc/db/USER": secretStore + "/USER:400"}, nil, nil},
+		{"secret", db, mount("/etc/db/"), map[string]string{filesOf("/etc/db") + "/PASSWORD": secretStore + "/PASSWORD:400", filesOf("/etc/db") + "/USER": secretStore + "/USER:400"}, nil, nil},
 		{"config map, binary data too", app(), mount("/etc/app"), map[string]string{
-			"/etc/app/MODE": configStore + "/MODE:644", "/etc/app/app.yaml": configStore + "/app.yaml:644", "/etc/app/blob": configStore + "/blob:644"}, nil, nil},
-		{"items and their modes", app(corev1.KeyToPath{Key: "MODE", Path: "a/b/mode", Mode: ptr(int32(0o600))}), mount("/c"), map[string]string{"/c/a/b/mode": configStore + "/MODE:600"}, nil, nil},
+			filesOf("/etc/app") + "/MODE": configStore + "/MODE:644", filesOf("/etc/app") + "/app.yaml": configStore + "/app.yaml:644", filesOf("/etc/app") + "/blob": configStore + "/blob:644"}, nil, nil},
+		{"items and their modes", app(corev1.KeyToPath{Key: "MODE", Path: "a/b/mode", Mode: ptr(int32(0o600))}), mount("/c"), map[string]string{filesOf("/c") + "/a/b/mode": configStore + "/MODE:600"}, nil, nil},
 		{"subPath of one file", app(), sub("/etc/app.yaml", "app.yaml"), map[string]string{"/etc/app.yaml": configStore + "/app.yaml:644"}, nil, nil},
 		{"subPath of a directory", app(corev1.KeyToPath{Key: "MODE", Path: "a/b/mode"}, corev1.KeyToPath{Key: "blob", Path: "ax"}), sub("/c", "a"), map[string]string{"/c/b/mode": configStore + "/MODE:644"}, nil, nil},
 		{"mounted twice", db, []corev1.VolumeMount{{Name: "v", MountPath: "/a", SubPath: "USER"}, {Name: "v", MountPath: "/b", SubPath: "USER"}}, map[string]string{"/a": secretStore + "/USER:400", "/b": secretStore + "/USER:400"}, nil, nil},

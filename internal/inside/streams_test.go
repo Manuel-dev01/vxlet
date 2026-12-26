@@ -64,6 +64,7 @@ func TestLogs(t *testing.T) {
 	}{
 		{"all", api.ContainerLogOpts{}, "one\ntwo\nold\n\nfive\n"},
 		{"tail", api.ContainerLogOpts{Tail: 2}, "\nfive\n"},
+		{"no line", api.ContainerLogOpts{Tail: NoLine}, ""},
 		{"since keeps its own moment", api.ContainerLogOpts{SinceTime: at.Add(2 * time.Second)}, "two\n\nfive\n"},
 		// The last three lines, less the old one. With since first it would be "two" as well.
 		{"tail before since", api.ContainerLogOpts{Tail: 3, SinceTime: at}, "\nfive\n"},

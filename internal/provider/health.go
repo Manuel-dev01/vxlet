@@ -106,17 +106,19 @@ func (w *worker) eventOf(path, kind, reason, format string, args ...any) {
 // execOptions have a command run as the machine's own.
 func execOptions(machine *clusterpb.Placed) inside.ExecOptions {
 	run := machine.GetInside().GetRun()
-	options := inside.ExecOptions{User: run.GetUser(), Cwd: mapping.Workdir(run)}
-	// The agent tells only the pod's own command its address.
-	for name, value := range machine.GetInside().GetEnvironment().GetEnv() {
+	options := inside.ExecOptions{User: run.GetUser(), Cwd: mapping.Workdir(run), Env: map[string]string{}}
+	// The agent tells only the pod's own command its address and its hostname.
+	variables := machine.GetInside().GetEnvironment().GetEnv()
+	for name, value := range variables {
 		if text := value.GetValue(); strings.Contains(text, agentv1.PodIPHere) {
-			if options.Env == nil {
-				options.Env = map[string]string{}
-			}
 			options.Env[name] = strings.ReplaceAll(text, agentv1.PodIPHere, addressOf(machine))
 		}
 	}
-	if config, ok := mapping.AgentConfig(machine); ok && config.Main != nil {
+	config, ok := mapping.AgentConfig(machine)
+	if _, own := variables["HOSTNAME"]; ok && !own && config.Pod.Hostname != "" {
+		options.Env["HOSTNAME"] = config.Pod.Hostname
+	}
+	if ok && config.Main != nil {
 		// The machine's own user is root here, and only the agent knows how to be the container.
 		through := inside.In(config.Main.Name)
 		through.Env = options.Env

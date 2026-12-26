@@ -14,11 +14,12 @@ spec:
   containers:
   - name: main
     image: $BUSYBOX
-    command: [sh, -c, 'echo first; echo to-stderr >&2; i=0; while :; do i=\$((i+1)); echo line-\$i; sleep 1; done']
+    command: [sh, -c, 'echo first; echo host-\$HOSTNAME; echo to-stderr >&2; i=0; while :; do i=\$((i+1)); echo line-\$i; sleep 1; done']
 YAML
   ready talker
   eventually 20 sh -c 'kubectl -n "$NS" logs talker | grep -q line-3'
   k logs talker | has -x first || fail "the first line is not there"
+  k logs talker | has -x host-talker || fail "the command has another HOSTNAME: $(k logs talker | grep host-)"
   k logs talker | has -x to-stderr || fail "stderr is not there"
   same 1 "$(k logs talker --tail=1 | wc -l | tr -d ' ')" "the number of lines of --tail=1"
   k logs talker --timestamps --tail=1 | has -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]+ line-' || fail "no timestamp: $(k logs talker --timestamps --tail=1)"
@@ -27,6 +28,10 @@ YAML
   before=$(k logs talker --tail=1)
   after=$( (timeout 5 kubectl -n "$NS" logs -f talker --tail=1 || true) | tail -n 1)
   [ "$before" != "$after" ] || fail "logs -f gives nothing new in 5 s"
+  same "" "$(k logs talker --tail=0)" "the log of --tail=0"
+  after=$(timeout 5 kubectl -n "$NS" logs -f talker --tail=0 || true)
+  has -E '^line-' <<<"$after" || fail "logs -f --tail=0 gives nothing new in 5 s"
+  ! has -x first <<<"$after" || fail "logs -f --tail=0 gives the old lines"
 }
 
 case_exec() {
@@ -34,6 +39,7 @@ case_exec() {
   ready shell
   same "a b" "$(k exec shell -- echo a b)" "the output"
   local code=0
+  same shell "$(k exec shell -- printenv HOSTNAME)" "the variable HOSTNAME"
   k exec shell -- sh -c 'exit 7' 2>/dev/null || code=$?
   same 7 $code "the exit code"
   same 65536 "$(head -c 65536 /dev/zero | k exec -i shell -- wc -c | tr -d ' ')" "the size of what came in"
@@ -123,6 +129,94 @@ YAML
   k exec files -- sh -c 'echo x >/empty/x && cat /empty/x' >/dev/null || fail "the emptyDir cannot be written"
   k patch configmap live -p '{"data":{"value":"two"}}' >/dev/null
   eventually 90 sh -c '[ "$(kubectl -n "$NS" exec files -- cat /live/value)" = two ]'
+}
+
+# A volume of files is a mount, in memory and only to be read, and not files among those of the image. Another volume
+# can be inside of it.
+case_files_mounted() {
+  k create configmap site --from-literal=ours.conf='server { listen 8080; }' >/dev/null
+  k create secret generic key2 --from-literal=id=hunter2 >/dev/null
+  k apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: mounted}
+spec:
+  terminationGracePeriodSeconds: 1
+  containers:
+  - name: main
+    image: $NGINX
+    volumeMounts:
+    - {name: site, mountPath: /etc/nginx/conf.d}
+    - {name: key, mountPath: /etc/nginx/conf.d/keys/tls}
+    - {name: key, mountPath: /run/secrets}
+    - {name: work, mountPath: /etc/nginx/conf.d/work}
+  volumes: [{name: site, configMap: {name: site}}, {name: key, secret: {secretName: key2}}, {name: work, emptyDir: {}}]
+YAML
+  ready mounted
+  same "keys ours.conf work" "$(k exec mounted -- ls /etc/nginx/conf.d | xargs)" "what is in the directory"
+  local dir
+  for dir in /etc/nginx/conf.d /etc/nginx/conf.d/keys/tls /run/secrets /var/run/secrets/kubernetes.io/serviceaccount; do
+    ! k exec mounted -- touch "$dir/x" 2>/dev/null || fail "$dir can be written"
+    same tmpfs "$(k exec mounted -- stat -f -c %T "$dir")" "the file system of $dir"
+  done
+  same hunter2 "$(k exec mounted -- cat /etc/nginx/conf.d/keys/tls/id)" "the Secret inside the ConfigMap"
+  k exec mounted -- test -s /var/run/secrets/kubernetes.io/serviceaccount/token || fail "there is no token"
+  k exec mounted -- touch /etc/nginx/conf.d/work/x || fail "the emptyDir inside the ConfigMap cannot be written"
+  k patch configmap site -p '{"data":{"ours.conf":null,"new.conf":"# new"}}' >/dev/null
+  eventually 90 sh -c '[ "$(kubectl -n "$NS" exec mounted -- ls /etc/nginx/conf.d | xargs)" = "keys new.conf work" ]'
+}
+
+# A copy that kubectl vxlet fork makes has the files of its own pod, where its source has mounted those of its own.
+case_files_of_a_fork() {
+  command -v kubectl-vxlet >/dev/null || skip "kubectl-vxlet is not on the PATH"
+  k create configmap both --from-literal=v=one >/dev/null
+  k apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: origin}
+spec:
+  terminationGracePeriodSeconds: 1
+  containers:
+  - name: main
+    image: $BUSYBOX
+    command: [sleep, infinity]
+    volumeMounts: [{name: about, mountPath: /about}, {name: both, mountPath: /both}]
+  volumes: [{name: about, downwardAPI: {items: [{path: name, fieldRef: {fieldPath: metadata.name}}]}}, {name: both, configMap: {name: both}}]
+YAML
+  ready origin
+  kubectl vxlet fork -n "$NS" pod/origin --name copied --wait >/dev/null
+  same origin "$(k exec origin -- cat /about/name)" "the name in the source's file"
+  same copied "$(k exec copied -- cat /about/name)" "the name in the copy's file"
+  same one "$(k exec copied -- cat /both/v)" "the ConfigMap in the copy"
+  same copied "$(k exec copied -- printenv HOSTNAME)" "HOSTNAME of an exec in the copy"
+  local token=/var/run/secrets/kubernetes.io/serviceaccount/token
+  k exec copied -- test -s $token || fail "the copy has no token"
+  [ "$(k exec origin -- cat $token | sha256sum)" != "$(k exec copied -- cat $token | sha256sum)" ] || fail "the copy has its source's token"
+  ! k exec copied -- touch /both/x 2>/dev/null || fail "the volume of the copy can be written"
+  k patch configmap both -p '{"data":{"v":"two"}}' >/dev/null
+  eventually 90 sh -c '[ "$(kubectl -n "$NS" exec copied -- cat /both/v)" = two ]'
+}
+
+# The files that the agent writes itself are the pod's when it has a volume there.
+case_own_names() {
+  k create configmap names --from-literal=hosts='10.9.8.7 elsewhere' --from-literal=resolv='nameserver 9.9.9.9' >/dev/null
+  k apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: names}
+spec:
+  terminationGracePeriodSeconds: 1
+  volumes: [{name: names, configMap: {name: names}}]
+  containers:
+  - name: main
+    image: $BUSYBOX
+    command: [sleep, infinity]
+    volumeMounts: [{name: names, mountPath: /etc/hosts, subPath: hosts}, {name: names, mountPath: /etc/resolv.conf, subPath: resolv}]
+YAML
+  ready names
+  same '10.9.8.7 elsewhere' "$(k exec names -- cat /etc/hosts)" "its own /etc/hosts"
+  same 'nameserver 9.9.9.9' "$(k exec names -- cat /etc/resolv.conf)" "its own /etc/resolv.conf"
+  same names "$(k exec names -- cat /etc/hostname)" "the /etc/hostname that it leaves to vxlet"
 }
 
 # What files there are follows the objects: one that is optional comes later and goes, and keys come and go. Two
@@ -408,5 +502,5 @@ case_private_image() {
 }
 
 EACH_ALONE=1 # no case needs the pods of another
-suite logs exec exec_tty copy port_forward variables files files_come_and_go workdir scratch_volumes missing_secret restart_never restart_on_failure restart_always previous_log \
+suite logs exec exec_tty copy port_forward variables files files_mounted files_of_a_fork own_names files_come_and_go workdir scratch_volumes missing_secret restart_never restart_on_failure restart_always previous_log \
   grace liveness resources resize job statefulset refusal_told private_image

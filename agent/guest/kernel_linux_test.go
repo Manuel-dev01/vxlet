@@ -472,6 +472,46 @@ func TestKernelReadOnlyInThePodsNamespace(t *testing.T) {
 	}
 }
 
+// A volume of files hides what the image has at its place and can only be read there. Init replaces a file by a rename,
+// which shows, and another volume can be inside.
+func TestKernelFilesOfAVolume(t *testing.T) {
+	system, _ := rig(t)
+	from, inner := agentv1.FilesDir+"/main/test", agentv1.FilesDir+"/main/inner"
+	const at = "/etc/of the image"
+	if err := errors.Join(os.MkdirAll(from, 0o755), os.MkdirAll(inner, 0o755), os.MkdirAll(at, 0o755),
+		os.WriteFile(at+"/default.conf", nil, 0o644), os.WriteFile(from+"/ours", []byte("one"), 0o400), os.WriteFile(inner+"/file", []byte("in"), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(agentv1.FilesDir)
+	s := New(Options{System: system})
+	defer s.Close()
+	config := &agentv1.Config{Binds: []agentv1.ConfigBind{{Path: at + "/x/y", From: inner, ReadOnly: true}, {Path: at, From: from, ReadOnly: true}}}
+	defer unix.Unmount(at, unix.MNT_DETACH)
+	for range 2 {
+		if err := s.mountVolumes(config); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(at + "/default.conf"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the image's file is still there: %v", err)
+	}
+	if err := os.WriteFile(at+"/new", nil, 0o644); !errors.Is(err, unix.EROFS) {
+		t.Errorf("wrote where it can only be read: %v", err)
+	}
+	if err := errors.Join(os.WriteFile(from+"/.ours", []byte("two"), 0o400), os.Rename(from+"/.ours", from+"/ours")); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"/ours": "two", "/x/y/file": "in"} {
+		if text, err := os.ReadFile(at + name); err != nil || string(text) != want {
+			t.Errorf("%s has %q, %v", name, text, err)
+		}
+	}
+	var on unix.Statfs_t
+	if err := unix.Statfs(at, &on); err != nil || on.Type != unix.TMPFS_MAGIC {
+		t.Errorf("it is not in memory: %v", err)
+	}
+}
+
 func TestKernelShell(t *testing.T) {
 	system, _ := rig(t)
 	if out, exit, err := system.Shell(t.Context(), "echo $A; exit 4", []string{"A=b"}); string(out) != "b\n" || exit != 4 || err != nil {

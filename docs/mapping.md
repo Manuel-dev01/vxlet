@@ -43,6 +43,7 @@ The fields that only the Kubernetes scheduler or a controller reads (`nodeSelect
 | other sources in `valueFrom` | Refused | `UnsupportedPodSpec` |
 | `envFrom` | Applied | `env` wins over `envFrom`, and that over Service variables. |
 | `enableServiceLinks` | Applied | |
+| `HOSTNAME`, which every container gets | Applied | The pod's hostname, unless the pod sets the variable itself. `kubectl exec` has it too. A process that came out of the memory of another pod keeps the variable of that one, as it keeps all its variables: it has to ask the system (`hostname`, `gethostname()`), which says the fork's own name. `kubectl exec` and a command that is started again in a fork have the fork's. |
 
 ## Size
 
@@ -83,6 +84,7 @@ A machine has one size, so requests and limits become one number: the container'
 | `setHostnameAsFQDN` | Warning | Not applied. |
 | `hostAliases` | Applied | Lines in `/etc/hosts`. |
 | `dnsPolicy`, `dnsConfig` | Applied | `ClusterFirst` and `ClusterFirstWithHostNet` give the cluster's DNS, `None` only `dnsConfig`. `Default` gives the machine's own resolver settings, since there is no node whose settings it could have. |
+| the host name and `/etc/resolv.conf` after a live move | Applied | Virtax gives a machine that arrives its own host name and name server. The agent puts back the pod's within a fraction of a second. The host name is always the pod's. What the pod itself wrote into `/etc/resolv.conf` stays, as on another node. |
 | `hostNetwork` | Refused | `UnsupportedPodSpec` |
 | `hostPID`, `hostIPC` | Refused | `UnsupportedPodSpec` |
 | `shareProcessNamespace` | Warning | Not applied as such: all processes of a pod's machine are in one process namespace. |
@@ -95,8 +97,8 @@ What becomes of the fields of a Service is in [architecture.md](architecture.md#
 |---|---|---|
 | `emptyDir` | Applied | A directory on the pod's root disk, or a file system in memory with `medium: Memory`. |
 | `emptyDir.sizeLimit` | Applied with `medium: Memory` | On disk: warning, not applied. |
-| `secret`, `configMap`, `downwardAPI`, `projected` | Applied | With `items` and modes. When the object changes, or the pod's labels or annotations do, the files follow, also when a key or an optional object comes or goes. When an object that is not optional is deleted, the pod keeps its files, as with the kubelet. Missing ones that are not optional: `CreateContainerConfigError`. |
-| `serviceAccountToken` in `projected` | Applied | Asked of the API server for this pod, and renewed when a fifth of its life is left. |
+| `secret`, `configMap`, `downwardAPI`, `projected` | Applied | With `items` and modes. When the object changes, or the pod's labels or annotations do, the files follow, also when a key or an optional object comes or goes. The volume is a mount in memory that can only be read, and hides what the image has there. Each file is replaced as a whole, but not all files of a volume at one moment, as the `..data` link of the kubelet does it. When an object that is not optional is deleted, the pod keeps its files, as with the kubelet. Missing ones that are not optional: `CreateContainerConfigError`. |
+| `serviceAccountToken` in `projected` | Applied | Asked of the API server for this pod, and renewed when a fifth of the life that the API server gave it is left, and once a day at the least. |
 | other sources in `projected` | Refused | `UnsupportedPodSpec` |
 | `status.podIP` as a file of `downwardAPI` | Refused | It works as a variable. |
 | `persistentVolumeClaim` | Applied | For volumes of vxlet's own driver, `vxlet.dev`: the disk is part of the machine. The pod waits until the claim is bound. Volumes of other drivers, raw block volumes, and one claim behind two volumes of a pod are refused. |
@@ -107,7 +109,10 @@ What becomes of the fields of a Service is in [architecture.md](architecture.md#
 | `volumeMounts` | Applied | One volume may be at several places. |
 | `volumeMounts[].readOnly` | Applied | |
 | `volumeMounts[].subPath`, `subPathExpr` | Applied | A path that leaves the volume, or that a Secret or ConfigMap does not have, gives `CreateContainerConfigError`. |
+| a `subPath` of a Secret, ConfigMap or the like in the first container | Applied | The file is written over the image's on the root disk. Unlike on another node it can be written, and follows changes of the object. |
+| a Secret, ConfigMap or the like at `/etc`, `/var`, `/run` or another directory that vxlet needs itself | Applied in part | In the first container its files are put among those that are there. |
 | a mount at `/`, `/run` or `/var/run` | Refused in part | An `emptyDir` or a claim can be there only whole, once and to write, because virtax's init and the agent keep files of their own at `/run`. A size limit of an `emptyDir` at `/run` has no effect. |
+| a mount of the first container at `/etc/hosts`, `/etc/hostname` or `/etc/resolv.conf` | Applied | The file is the pod's, and vxlet does not write it. The other containers have the pod's usual one. |
 | `mountPropagation` | Warning | Not applied. |
 | `recursiveReadOnly` | No notice | |
 

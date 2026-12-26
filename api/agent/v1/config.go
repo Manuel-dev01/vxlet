@@ -15,6 +15,10 @@ const (
 // Binds.
 const VolumesDir = "/var/lib/vxlet/volumes"
 
+// FilesDir has the files of Secrets, ConfigMaps and the like, which are at their places by Binds as well. It is in memory,
+// so that no secret gets on a disk.
+const FilesDir = "/run/vxlet/volumes"
+
 // Config is the JSON the controller puts in a machine's UsesService.config. Init hands it to the
 // agent when the agent starts, and again whenever it changes.
 type Config struct {
@@ -25,9 +29,12 @@ type Config struct {
 	DNS     ConfigDNS     `json:"dns"`
 	// HostAliases are the pod's extra lines for /etc/hosts.
 	HostAliases []ConfigHostAlias `json:"hostAliases,omitempty"`
+	// OwnFiles are those of /etc/hosts, /etc/hostname and /etc/resolv.conf at which the main container has a volume of
+	// the pod. The agent leaves them alone, as a container runtime does.
+	OwnFiles []string `json:"ownFiles,omitempty"`
 	// EmptyDirs are the directories the agent makes before the main command starts.
 	EmptyDirs []ConfigEmptyDir `json:"emptyDirs,omitempty"`
-	// Binds are the places where volumes in VolumesDir are mounted. They are made after the volumes.
+	// Binds are the places where volumes in VolumesDir and FilesDir are mounted. They are made after the volumes.
 	Binds []ConfigBind `json:"binds,omitempty"`
 	// FSGroup is the group that emptyDirs and disks are given to, as the kubelet does it for fsGroup. With
 	// FSGroupOnRootMismatch, a volume whose top directory is right already is left as it is.
@@ -59,6 +66,10 @@ type Config struct {
 // PodIPHere stands for the pod's address in the variables and arguments of its command. The machine is asked for
 // before it has an address, so the agent puts the address there when it starts the command.
 const PodIPHere = "{vxlet.dev/pod-ip}"
+
+// OwnHostname is a variable of the machine with the value of the pod's own variable HOSTNAME, where it has one. Virtax's
+// init gives the main command the machine's name in HOSTNAME, whatever the pod says, and the agent's shim puts that right.
+const OwnHostname = "VXLET_HOSTNAME"
 
 // ConfigPod is who the pod is.
 type ConfigPod struct {
