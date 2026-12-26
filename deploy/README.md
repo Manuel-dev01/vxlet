@@ -81,6 +81,8 @@ kubectl apply -f deploy/metrics-server.yaml   # kubectl top works some 30 s late
 
 vxlet makes one virtax disk of each image. It removes such a disk when no pod and no ready-point has needed the image for an hour. `--unused-images 24h` keeps them longer, and `0` keeps them for ever. After a restart of vxlet the hour begins anew.
 
+Docker Hub allows only so many downloads an hour from one address without an account. Rented servers can share an outgoing address with others, who may have used them up: the installation then stops with `TOOMANYREQUESTS`. Wait an hour, or take a server with another address.
+
 For PersistentVolumeClaims and snapshots, go on with [csi/README.md](csi/README.md).
 
 To have a Deployment scale by fork, put the annotation `vxlet.dev/scale: fork` on its pod template (`spec.template.metadata.annotations`). The first replica starts from the image, and the others from its memory. `kubectl describe pod` says which pod a replica was forked from, and the ReplicaSet's events say why when its pods cannot be forked.

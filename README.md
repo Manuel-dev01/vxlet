@@ -2,9 +2,9 @@
 
 Kubernetes where every pod is a virtax machine, and scaling out is a fork.
 
-![Two recordings of kubectl scale. A cold start takes 31.94 seconds for one more replica of a model server. By fork, nine more replicas are ready after 7.13 seconds, each with a name and an address of its own.](docs/images/scale-by-fork.gif)
+![Two recordings of kubectl scale. With cold starts, nine more replicas of a model server are ready after 68.88 seconds. By fork, nine more are ready after 1.74 seconds, each with a name and an address of its own.](docs/images/scale-by-fork.gif)
 
-*One run each, [recorded](demo/scale) one after the other on the same small server, in real time but for the labelled wait. The [medians](#figures) are below.*
+*One run each, [recorded](demo/scale) one after the other on the same server with 16 processors, in real time but for the labelled wait. The [medians](#figures) are below.*
 
 <!--
 Writing rules for this file:
@@ -19,7 +19,7 @@ vxlet is a [virtual-kubelet](https://github.com/virtual-kubelet/virtual-kubelet)
 
 On top of that, vxlet uses virtax's copy-on-write memory and points for what a normal node does not do:
 
-- **Scale-out by fork.** With `vxlet.dev/scale: "fork"` on a Deployment, new replicas start from a point of the ReplicaSet's first Ready replica. They are warm at once and share its memory until they write to it. On a small server a second replica of a model server was ready in 1.23 s instead of 34.01 s, and took 24 MiB instead of 1,391. Its first request is slow: [the figures](#figures).
+- **Scale-out by fork.** With `vxlet.dev/scale: "fork"` on a Deployment, new replicas start from a point of the ReplicaSet's first Ready replica. They are warm at once and share its memory until they write to it. On a server with 16 processors nine more replicas of a model server were ready in 2.33 s instead of 68.74 s, and each took 33 MiB instead of 1,433. Its first request is slow: [the figures](#figures).
 - **Live pod migration.** `kubectl vxlet move pod/x --to <worker>` moves a running pod to another worker. It keeps its memory, its IP and its open connections. In 100 moves under 200 requests a second, none of 197,874 requests failed, and the pod stood still for 64 ms (median; 334 ms at most). [How it was measured](bench/README.md#load).
 - **Pod fork.** `kubectl vxlet fork pod/x` makes a copy of a running pod with the same memory, for debugging. No Service selects it.
 - **Fast volume snapshots.** CSI snapshots and clones are copy-on-write disk copies. A snapshot could be used after 0.86 s (median of 5; 2.88 s at most).
