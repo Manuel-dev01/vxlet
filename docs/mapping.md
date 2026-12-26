@@ -139,7 +139,7 @@ A pod's boundary is the virtual machine. The security context is about the insid
 |---|---|---|
 | `vxlet.dev/scale: fork` | the pod template | New replicas start from the memory of the first ready one. See [architecture.md](architecture.md#scale-out-by-fork). |
 | `vxlet.dev/idle-after: 10m` | the pod template of a Deployment | Pods that nobody used for that long sleep, and a connection to their Service wakes them. See [scale-to-zero.md](scale-to-zero.md). |
-| `vxlet.dev/warmup` | the pod template | A shell command that runs in the first replica before its memory is captured. It has 120 s. |
+| `vxlet.dev/warmup` | the pod template | A shell command that runs in the first replica before its memory is captured. It has 120 s. The pod is not Ready yet while it runs, for up to 30 s, so have it call the application at `127.0.0.1` and not through its Service. |
 | `vxlet.dev/on-fork` | the pod template | A command that runs in each fork once it has its own identity. It has 10 s, and the fork has failed if it does. It can run twice, so it has to stand that. |
 | `vxlet.dev/fork-of` | a pod | Start as a copy of the running pod named here. `kubectl vxlet fork` sets it. |
 | `vxlet.dev/move-to` | a pod | Move to this worker. `kubectl vxlet move` sets it, and vxlet removes it when the move has ended. |

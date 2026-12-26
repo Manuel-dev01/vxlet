@@ -131,10 +131,12 @@ sequenceDiagram
     participant X as virtax API
     participant S as agent of the first replica
     participant F as agent of a fork
-    Note over V,S: the first replica is Ready
+    Note over V,S: the probes of the first replica pass
     V->>S: PrepareFork: guard rule, sync the disk
-    V->>X: Machine.Capture, then Point.Pin
+    V->>X: Machine.Capture
     Note over V,X: the ready-point is ready
+    Note over V,S: the first replica is Ready
+    V->>X: Point.Pin
     V->>X: Disk.Copy of the point's boot disk
     V->>X: Machine.Create from the point
     X->>F: runs on with the first replica's memory
@@ -145,16 +147,26 @@ sequenceDiagram
     V->>F: ApplyServices, Probe
 ```
 
-**The ready-point** is a virtax point of the first replica: its memory and its disk at a moment when it was Ready. There is one for each ReplicaSet and pod template. An optional `vxlet.dev/warmup` command runs before the capture. The point is pinned, so workers keep it at hand. Every fork starts from it, never from another fork.
+**The ready-point** is a virtax point of the first replica: its memory and its disk at a moment when its probes passed. There is one for each ReplicaSet and pod template. An optional `vxlet.dev/warmup` command runs before the capture. The point is pinned, so workers keep it at hand. Every fork starts from it, never from another fork.
 
-Replicas that are created before there is a point wait for it, up to a limit: twice the measured cold start of the first replica, 4 minutes at the most, and 60 seconds when nothing was measured. After that they start from the image.
+**It is captured before the first replica is Ready.** A request that the replica is in the middle of would go on in every fork. So once its probes pass, vxlet captures it, and says that it is Ready when the point is. No Service sends it anything until then. Three limits of that:
 
-**Its inputs are checked.** A fork would keep the variables that the first replica started with. So the point carries a hash of the image's digest, the plain variables, the versions of the ConfigMaps and Secrets that the variables come from, and the agent's version ([inputs.go](../internal/forkscale/inputs.go)). When one of them changes, new pods do not use the old point.
+- The pod waits for 30 seconds at the most, the warmup included. That is as long as a machine that is to stop waits for its point, and at most half of what the other replicas wait. A capture that is refused does not keep it. After the 30 seconds it is Ready and the capture goes on. Its memory has most likely been taken by then, unless the warmup takes that long.
+- Traffic that does not go by readiness reaches it all the same: a client that has the pod's address, or a Service with `publishNotReadyAddresses`.
+- When a point is lost, as after three failed forks, the next one is made of a replica that serves already. Making that one unready would take it away from its clients. **Its capture can fall into the middle of a request**, and each fork then goes on with that request: it can write to a database a second time. Forks have none of the source's connections, so no client gets an answer twice.
+
+Replicas that are created before there is a point wait for it, up to a limit: twice the measured cold start of the first replica, 4 minutes at the most, and 60 seconds when nothing was measured. After that they start from the image. A new ReplicaSet goes by the last measure of its Deployment, which can only make the wait longer than 60 seconds, since the new version may be slower. The measure is also a label of the point, `vxlet.dev/cold-start`, so a controller that starts anew knows it as long as one of the Deployment's points is there.
+
+**Its inputs are checked.** A fork keeps what the first replica started with: its variables, and what it read from files at its start. So the point carries a hash of the image's digest, the plain variables, the versions of the ConfigMaps and Secrets that the pod uses as variables or as files, and the agent's version ([inputs.go](../internal/forkscale/inputs.go)). When one of them changes, new pods do not use the old point:
+
+- The next new pod starts from its image, is captured, and is the source of those after it. The replicas that run are not captured again, since they have the old inputs. The event `ForkPaused` on the ReplicaSet says what changed. A controller that has started anew and has not seen what the inputs were before says only that something did.
+- The versions are those of the whole object, so a new label on a Secret counts as a change too.
+- With Kubernetes' default `enableServiceLinks`, a pod has variables of every Service in its namespace. A Service that was only added since does not count: the replicas that run do not have its variables either, and neither has a fork. One that was changed or removed does count. To tell them apart, the hash comes with the time at which the newest of the Services was made.
 
 **A fork becomes a pod of its own** before it gets any traffic:
 
 1. Before the capture the agent installs a guard rule: no packet may leave from an address that the machine does not have. virtax drops such packets at the machine's network device as well; the rule only stops them one step earlier, inside the guest.
-2. Right after the start the agent gives up the old identity, puts a random machine-id in place, and closes sockets bound to the old address.
+2. Right after the start the agent gives up the old identity, puts a random machine-id in place, and closes sockets bound to the old address. virtax tells it of the fork in two ways, by a hook and by the new machine's id in its configuration. Which comes first depends on virtax's version. The first one counts.
 3. vxlet gives the machine its own environment and services, with a new token and a higher generation number, and calls `Reidentify`. The agent writes the hostname, hosts file, machine-id and DNS settings of the new pod, and runs the pod's `vxlet.dev/on-fork` command if there is one.
 4. Until then the pod's status names no machine, so nothing is sent to it. Then it gets the Service table and its probes, like any pod.
 
@@ -173,7 +185,7 @@ A fork that has no identity after 30 seconds is destroyed without running its ho
 - The kernel's `boot_id`.
 - Memory pages that neither has written to since. That is where the saving comes from. It is also a side channel between replicas of the same Deployment, as with any system that shares memory between machines.
 
-**Points are removed** ([sweep.go](../internal/forkscale/sweep.go)) 10 minutes after their ReplicaSet was scaled to nothing, which is what a rollout does to the old one, 5 minutes after the ReplicaSet was deleted, and 30 seconds after a point's inputs are out of date.
+**Points are removed** ([sweep.go](../internal/forkscale/sweep.go)) 10 minutes after their ReplicaSet was scaled to nothing, which is what a rollout does to the old one, 5 minutes after the ReplicaSet was deleted, and 30 seconds after a point's inputs are out of date. The 5 minutes are counted by the controller that runs, so after its restart they begin anew. vxlet looks once a minute, which can come on top of each of these times.
 
 ### Copies of one pod
 
