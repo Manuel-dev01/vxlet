@@ -193,6 +193,24 @@ Once in our first 300 moves, the new worker was not ready in time and virtax swi
 
 What was measured on two workers is in [bench/README.md](../bench/README.md#load). A session of `kubectl exec` or `logs -f` with the pod that moves ends at the switch and has to be opened again. Connections to the pod itself stay open.
 
+## When a worker dies
+
+virtax calls a worker dead that has said nothing for 30 seconds (`dead_after`). Kubernetes does not see it, as all workers are one node, so vxlet does what Kubernetes does for a node ([dead.go](../internal/provider/dead.go)). This is tested against a fake virtax; [deadworker.sh](../test/e2e/deadworker.sh) is the test for two servers.
+
+**What virtax says, and what it does not.** The machines of a dead worker [stay assigned to it](https://docs.virtax.dev/setup/worker-failure), in the phase that it last told, and cannot be started on another worker. A disk is a block of one machine at a time, and stays so as long as that machine exists. virtax's documentation names nothing that stops the machines of a worker that is only cut off. They may run on, and vxlet never takes them for stopped.
+
+| | What happens |
+|---|---|
+| At once | Each pod on the worker is not ready, so its Services send it nothing. The event `WorkerDead` and the message of the pod's `Ready` condition name the worker, and the event says whether the pod will be replaced. |
+| After the pod's toleration for `node.kubernetes.io/unreachable`, 300 seconds by default | A pod of a ReplicaSet without persistent volumes is deleted, with the event `ReplacedOnDeadWorker`, if there is another worker for the next one. The ReplicaSet makes another at once. As with a node that Kubernetes cannot reach, the old one may still run. |
+| Never | Pods of a StatefulSet, pods with a persistent volume, and pods that belong to no ReplicaSet, those of Jobs among them, are not replaced. |
+| A deleted pod | It stays in `Terminating` until the worker is back, and says why in an event every half hour. |
+| The worker is back | Its pods are probed anew and become ready. If its server was started again, their containers have been restarted. The machines of the pods that were deleted are stopped and removed. |
+
+`kubectl delete pod --force` frees the name of a pod and not its volumes: the next pod waits, with the message that a machine has the disk. A volume of a server that never comes back is therefore not reachable through vxlet.
+
+After a restart, the controller asks virtax's history of events when the worker died. When virtax does not have that event any more, the time counts from the restart.
+
 ## Storage
 
 The CSI driver `vxlet.dev` makes a virtax disk for each PersistentVolumeClaim ([internal/csi](../internal/csi/controller.go), [deploy/csi](../deploy/csi/README.md)):

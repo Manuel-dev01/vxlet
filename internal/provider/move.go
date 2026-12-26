@@ -92,7 +92,9 @@ func (w *worker) moving(pod *corev1.Pod, machine *clusterpb.Placed) {
 	}
 	if runsNow := phase == modelpb.Phase_PHASE_RUNNING || phase == modelpb.Phase_PHASE_PAUSED; !runsNow && machine.Arriving == nil ||
 		machine.GetWanted() == modelpb.Phase_PHASE_STOPPED {
-		w.on = "" // it can start again anywhere
+		if _, dead := w.p.deadSince(w.on); !dead || phase != modelpb.Phase_PHASE_STOPPED {
+			w.on = "" // it can start again anywhere
+		}
 		return
 	}
 	was := w.on
@@ -120,7 +122,13 @@ func (w *worker) moving(pod *corev1.Pod, machine *clusterpb.Placed) {
 // nowhere says for how long yet a machine that runs on no worker is taken to be on its way, and its pod to be as it
 // was. virtax can switch a machine over through a point, when the new worker was not ready in time. Then the machine is
 // told to be stopped until it runs there, and a pod that is told so loses its Service for some requests.
+//
+// A machine whose worker is dead runs nowhere that is known. Its pod is told not to be ready, and is left alone until
+// there is news of the worker.
 func (w *worker) nowhere(machine *clusterpb.Placed) time.Duration {
+	if w.severed(machine) {
+		return idle
+	}
 	runs := func(phase modelpb.Phase) bool {
 		return phase == modelpb.Phase_PHASE_RUNNING || phase == modelpb.Phase_PHASE_PAUSED
 	}

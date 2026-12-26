@@ -93,6 +93,8 @@ type Provider struct {
 	digests  sync.Map // by image, as pods name it: the digest it was last fetched with
 	creating chan struct{}
 	look     chan struct{} // has room for one: everything is to be looked at
+	// workersChanged has room for one too: it is to be looked at which workers are dead.
+	workersChanged chan struct{}
 	// The kubelet's own, and shorter in tests.
 	crashFirst, crashMost time.Duration
 	// The constants, and shorter in tests.
@@ -110,6 +112,10 @@ type Provider struct {
 	moves    []Move                        // the last that are over
 	starts   []Start                       // the last that came to be ready
 	draining map[string]context.CancelFunc // by worker: ends the looks at its machines
+	dead     map[string]time.Time          // since when, by worker
+	stuck    map[types.UID]time.Time       // when a pod last said that it cannot end
+	// deadKnown says that the cluster was asked which workers are dead.
+	deadKnown bool
 }
 
 // New makes a Provider, whose workers end with ctx. It does nothing until Run is called or it gets a pod.
@@ -122,6 +128,7 @@ func New(ctx context.Context, config Config) *Provider {
 		creating: make(chan struct{}, createsAtOnce), look: make(chan struct{}, 1), crashFirst: crashFirst, crashMost: crashMost, formTime: formTime, arriveTime: arriveTime, pullTime: pullTime,
 		keeping: make(chan struct{}, maxKeeping),
 		pods:    map[types.UID]*worker{}, names: map[types.NamespacedName]types.UID{}, machines: map[string]*worker{}, draining: map[string]context.CancelFunc{},
+		workersChanged: make(chan struct{}, 1), dead: map[string]time.Time{}, stuck: map[types.UID]time.Time{},
 	}
 }
 
@@ -151,6 +158,7 @@ func (p *Provider) Run(ctx context.Context) error {
 			}
 		}
 	}()
+	go p.tendWorkers(ctx)
 	return p.Virtax.Follow(ctx, client.Handler{
 		Resync: func(context.Context) { p.Resync() },
 		Event:  func(_ context.Context, event *clusterapi.Event) { p.event(event) },
@@ -194,6 +202,7 @@ func (p *Provider) Resync() {
 	case p.look <- struct{}{}:
 	default:
 	}
+	p.lookAtWorkers()
 }
 
 // event wakes the worker of the machine that an event is about.
@@ -210,6 +219,9 @@ func (p *Provider) event(event *clusterapi.Event) {
 		machine = what.MachineCalledOff.GetMachine()
 	case *clusterapi.Event_NodeMembership:
 		p.drains(what.NodeMembership.GetNode(), what.NodeMembership.GetTo() == clusterapi.NodeMembership_TO_DRAINING)
+		return
+	case *clusterapi.Event_NodeHealth:
+		p.health(event)
 		return
 	default:
 		return
@@ -355,6 +367,12 @@ func (p *Provider) UpdatePod(_ context.Context, pod *corev1.Pod) error {
 // DeletePod has the pod's worker stop and remove its machine.
 func (p *Provider) DeletePod(_ context.Context, pod *corev1.Pod) error {
 	p.take(pod, true)
+	p.mu.Lock()
+	dead := len(p.dead) > 0
+	p.mu.Unlock()
+	if dead { // it may be on such a worker, and cannot end then
+		p.lookAtWorkers()
+	}
 	return nil
 }
 
