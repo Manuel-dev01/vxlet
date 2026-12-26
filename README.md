@@ -84,7 +84,6 @@ hooks   = ["before-capture", "after-start-from-point", "after-wake"]
 
 ### 2. Start Kubernetes and vxlet
 ```sh
-# TODO(Day 10): test from a clean clone
 deploy/k3s-up.sh                               # k3s in a machine; writes ~/.kube/config-vxlet-dev
 export KUBECONFIG=~/.kube/config-vxlet-dev
 make build && bin/vxlet up                     # the node virtax-amd64 becomes Ready
@@ -105,10 +104,8 @@ On a server with 8 GB this went to ten replicas. More demos: [an app that sleeps
 
 ### Remove it
 ```sh
-# TODO(Day 10): test. Delete the workloads first: vxlet has to run to remove their machines.
-kubectl delete deploy,sts,ds,job,pod,pvc --all -A
-bin/vxlet gc --dry-run                         # lists what is left of vxlet's, and removes nothing
-deploy/k3s-down.sh                             # then the k3s machine, its port and its disks
+sudo systemctl disable --now vxlet             # or Ctrl-C, when it runs in a terminal
+deploy/vxlet-down.sh                           # lists all that vxlet and k3s made on virtax, asks, and removes it
 ```
 
 ## How it works

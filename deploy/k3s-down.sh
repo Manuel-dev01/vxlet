@@ -50,22 +50,7 @@ if [ $yes = no ]; then
   case $answer in y | Y | yes) ;; *) die "nothing was removed" ;; esac
 fi
 
-for id in $(jq -r '.[].id' <<<"$ports"); do
-  vx port release "$id" >&2
-done
-for id in $(jq -r '.[].id' <<<"$machines"); do
-  # A machine that is stopped already refuses to stop, and that is fine. Any other
-  # reason shows at the remove, which takes no running machine.
-  timeout 120 vx machine stop "$id" --wait >&2 || true
-  vx machine remove "$id" >&2
-done
-for id in $(jq -r '.[].id' <<<"$disks"); do
-  # The worker lets a disk go a moment after its machine is gone.
-  tries=0
-  until vx disk remove "$id" >&2; do
-    tries=$((tries + 1))
-    [ $tries -lt 15 ] || die "the disk $id could not be removed: see above, then run this again"
-    sleep 2
-  done
-done
+remove_ports "$ports"
+remove_machines "$machines"
+remove_disks "$disks"
 say "removed. A kubeconfig that k3s-up.sh wrote is still there and reaches nothing now"

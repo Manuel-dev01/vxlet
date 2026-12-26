@@ -102,7 +102,7 @@ kubectl vxlet help                        # kubectl finds it when ~/.local/bin i
 
 `fork` reads those lists to leave out of the new pod every label that one of them selects on. It makes no pod when one of the lists cannot be read.
 
-`deploy/k3s-down.sh` removes the k3s port, machine and disks, and `--keep-data` leaves the data disk. The API on port 7400 is plaintext with a bearer key: close it to the outside in the provider's firewall.
+`deploy/k3s-down.sh` removes the k3s port, machine and disks, and `--keep-data` leaves the data disk. `deploy/vxlet-down.sh` removes all that carries the cluster's label, the pods' machines, volumes and images too: stop vxlet before it. The API on port 7400 is plaintext with a bearer key: close it to the outside in the provider's firewall.
 
 ## Metrics
 

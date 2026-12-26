@@ -31,15 +31,16 @@ need_virtax() {
 # The address of the card the server's own traffic leaves by.
 server_address() { ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p'; }
 
-# ours KIND CLUSTER ROLE: the objects of a kind (machine, disk, port) with both
-# labels, as a JSON array. An empty role takes any. The labels are read again from
+# ours KIND CLUSTER ROLE: the objects of a kind (machine, disk, port, point, network,
+# "secret store") with both labels, as a JSON array. An empty role takes any. The labels are read again from
 # the answer, so nothing rests on how vx joins two --label flags.
 ours() {
-  local kind=$1 cluster=$2 role=$3 answer
+  local kind=$1 cluster=$2 role=$3 answer command
+  read -ra command <<<"$kind"
   local filter=(--label "vxlet.dev/cluster=$cluster")
   [ -z "$role" ] || filter+=(--label "vxlet.dev/role=$role")
-  answer=$(vx "$kind" list "${filter[@]}" --json) || die "vx $kind list failed"
-  jq -ce --arg kind "${kind}s" --arg cluster "$cluster" --arg role "$role" '
+  answer=$(vx "${command[@]}" list "${filter[@]}" --json) || die "vx $kind list failed"
+  jq -ce --arg kind "${kind##* }s" --arg cluster "$cluster" --arg role "$role" '
     if (.[$kind] | type) != "array" then error("vx \($kind): no list under .\($kind) in the answer") else .[$kind] end
     | map(select(.labels["vxlet.dev/cluster"] == $cluster
                  and ($role == "" or .labels["vxlet.dev/role"] == $role)))' <<<"$answer" ||
@@ -61,4 +62,33 @@ made() { [[ $1 =~ ^[a-z]{3}_[A-Za-z0-9]+$ ]] || die "no id came back for $2"; }
 wait_disk() { # ID NAME
   timeout 600 vx disk wait "$1" >&2 ||
     die "the disk $2 is not ready. vx disk get $1 says why. If it failed, remove it (vx disk remove $1) and run this again"
+}
+
+# Each of these takes an array from ours, and removes what is in it.
+remove_ports() {
+  local id
+  for id in $(jq -r '.[].id' <<<"$1"); do vx port release "$id" >&2; done
+}
+
+remove_machines() {
+  local id
+  for id in $(jq -r '.[].id' <<<"$1"); do
+    # A machine that is stopped already refuses to stop, and that is fine. Any other
+    # reason shows at the remove, which takes no running machine.
+    timeout 120 vx machine stop "$id" --wait >&2 || true
+    vx machine remove "$id" >&2
+  done
+}
+
+remove_disks() {
+  local id tries
+  for id in $(jq -r '.[].id' <<<"$1"); do
+    # The worker lets a disk go a moment after its machine is gone.
+    tries=0
+    until vx disk remove "$id" >&2; do
+      tries=$((tries + 1))
+      [ $tries -lt 15 ] || die "the disk $id could not be removed: see above, then run this again"
+      sleep 2
+    done
+  done
 }

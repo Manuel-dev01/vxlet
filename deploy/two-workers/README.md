@@ -60,4 +60,4 @@ There is no ingress node, as virtax's installer refuses one on a worker's server
 
 ## Taking it down
 
-`deploy/k3s-down.sh --cluster two` removes what the trial made on virtax. `virtax-install` has no command that uninstalls virtax, so delete the servers after that.
+`deploy/vxlet-down.sh --cluster two` removes what the trial made on virtax. `virtax-install` has no command that uninstalls virtax, so delete the servers after that.
