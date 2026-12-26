@@ -1,0 +1,45 @@
+# A virtax cluster with two workers, for live moves: README.md beside this file has the steps.
+# Its pool is the bucket of bucket.sh: put what `bucket.sh pool` prints at the end of the file.
+# Replace the words in capitals. The *_AT addresses are on the private network of the two servers.
+
+[release]
+version = "0.1.21"
+
+[cluster]
+name_servers = ["1.1.1.1", "8.8.8.8"]
+
+# The relay runs on every worker, and vxlet on worker-0. So the target is worker-0's private address and not a
+# loopback, and `vxlet up` needs --listen WORKER_0_AT:10250. vxlet takes connections for sleeping pods only from its own
+# host, so no pod sleeps here: the config has no wake_target.
+[[cluster.host_services]]
+name = "vxlet-kubelet"
+at = "10.64.255.250"
+image = "ghcr.io/manuel-dev01/vxlet-kubelet-relay:TAG"
+config = { target = "WORKER_0_AT:10250" }
+
+[[cluster.guest_services]]
+name = "vxlet-agent"
+image = "ghcr.io/manuel-dev01/vxlet-agent:TAG"
+command = ["/agent"]
+hooks = ["before-capture", "after-start-from-point", "after-wake"]
+
+[cluster.worker]
+outside = "OUTSIDE_CARD"
+overcommit = 8.0
+
+# The control node shares worker-0's server, at an address of its own: every node takes port 7402 at its address.
+# There is no ingress node: it cannot share a server with a worker in a cluster of several.
+[[control]]
+name = "ctl-0"
+ssh = "SSH_USER@WORKER_0_AT"
+at = "CONTROL_AT"
+
+[[worker]]
+name = "worker-0"
+ssh = "SSH_USER@WORKER_0_AT"
+at = "WORKER_0_AT"
+
+[[worker]]
+name = "worker-1"
+ssh = "SSH_USER@WORKER_1_AT"
+at = "WORKER_1_AT"

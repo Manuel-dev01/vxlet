@@ -1,21 +1,20 @@
 # From a fresh server to pods on virtax
 
-For Ubuntu 26.04 with KVM, as a user with passwordless `sudo`. Every script takes `--help` and is safe to run again. Steps 1 to 4 are done once.
+For Ubuntu 26.04 or 24.04 with KVM and a kernel of 6.17 or later, as a user with passwordless `sudo`. Followed from top to bottom on an empty server on 26 December 2026, it took under three minutes until the node was Ready. Every script takes `--help` and is safe to run again. Steps 1 to 4 are done once.
 
 **1. Tools and the repository**
 
 ```bash
-sudo apt-get update && sudo apt-get install -y git gh jq curl openssl python3 podman
+sudo apt-get update && sudo apt-get install -y git jq curl openssl python3 podman
 curl -fsSL https://go.dev/dl/go1.27.5.linux-amd64.tar.gz | sudo tar -C /usr/local -xz
 K=https://dl.k8s.io/release/v1.37.4/bin/linux/amd64/kubectl
 curl -fsSLO $K && echo "$(curl -fsSL $K.sha256)  kubectl" | sha256sum -c - && sudo install kubectl /usr/local/bin/ && rm kubectl
-echo 'export PATH=$PATH:/usr/local/go/bin:$HOME/.local/bin' >> ~/.bashrc && . ~/.bashrc
-git config --global user.name "…"; git config --global user.email "…"
-gh auth login && gh repo clone Manuel-dev01/vxlet ~/vxlet && cd ~/vxlet
+echo 'export PATH=/usr/local/go/bin:$PATH:$HOME/.local/bin' >> ~/.bashrc && . ~/.bashrc
+git clone https://github.com/Manuel-dev01/vxlet ~/vxlet && cd ~/vxlet
 deploy/preflight.sh                       # goes on only when nothing is missing
 ```
 
-**2. The images of the relay and the agent.** They come before virtax, because adding them later means stopping every machine. GitHub builds and pushes both, so no token has to be on the server:
+**2. The images of the relay and the agent.** `cluster.toml.example` names the published ones, `v0.1.3`: go on with step 3. Only with changes of your own to the agent or the relay do you need images of your own, and before virtax, because adding them later means stopping every machine. In a fork of this repository GitHub builds and pushes both:
 
 ```bash
 TAG=v0.1.3                                # never reuse a tag; the workflow refuses to

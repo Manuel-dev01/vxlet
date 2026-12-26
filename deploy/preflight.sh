@@ -31,8 +31,8 @@ root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n "$@"; fi; }
 
 # The server itself.
 system=$(. /etc/os-release 2>/dev/null && printf %s "${PRETTY_NAME:-unknown}") || system=unknown
-if [[ $system == Ubuntu\ 26.04* ]]; then ok System "$system" "Ubuntu 26.04"
-else warn System "$system" "Ubuntu 26.04; virtax also takes other Debian and Fedora kinds, not tried with vxlet"; fi
+if [[ $system == Ubuntu\ 2[46].04* ]]; then ok System "$system" "Ubuntu 26.04 or 24.04"
+else warn System "$system" "Ubuntu 26.04 or 24.04; virtax also takes other Debian and Fedora kinds, not tried with vxlet"; fi
 
 arch=$(uname -m)
 if [ "$arch" = x86_64 ]; then ok Architecture "$arch" x86_64
@@ -80,8 +80,8 @@ pool_at=/var/lib
 free=$(df -BG --output=avail "$pool_at" | tail -n 1 | tr -dc 0-9)
 if [ -e /var/lib/virtax ]; then ok Disk "$free GiB free on $pool_at" "virtax is installed: its pool is counted already"
 elif [ "$free" -ge 640 ]; then ok Disk "$free GiB free on $pool_at" "640 GiB: the 600GiB pool of cluster.toml.example and 40 beside it"
-elif [ "$free" -ge 120 ]; then warn Disk "$free GiB free on $pool_at" "640 GiB. Set the pool's size in cluster.toml to $((free - 40))GiB or less"
-else bad Disk "$free GiB free on $pool_at" "120 GiB at least"; fi
+elif [ "$free" -ge 80 ]; then warn Disk "$free GiB free on $pool_at" "640 GiB. Set the pool's size in cluster.toml to $((free - 25))GiB or less"
+else bad Disk "$free GiB free on $pool_at" "80 GiB at least"; fi
 
 # The network.
 route=$(ip -4 route get 1.1.1.1 2>/dev/null | head -n 1) || route=""
