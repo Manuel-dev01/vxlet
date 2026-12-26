@@ -23,7 +23,7 @@ Two Deployments are compared that differ only in the annotation `vxlet.dev/scale
 
 - **Time until all are ready** runs from just before the call that scales the Deployment until a watch has shown each new pod Ready. The bench uses its own clock, because Kubernetes' conditions have a resolution of one second.
 - **Time of one pod** is the same for each new replica by itself. vxlet's own record of each start splits it into steps: until vxlet has the pod, until its disk is asked for, the disk's copy, the machine's creation, the fork's new identity, the Service table and probes, and the status. The steps add up to the whole.
-- **Memory for each new replica** is the fall in the server's `MemAvailable`, divided by the number of new replicas. It is read 30 seconds after all are ready, and again after each has answered 20 requests, because a fork takes memory of its own as it works. What virtax itself reports as used is given beside it. In our runs that grew by the whole size of a machine that started from an image, and by nothing for a fork, so it does not measure what a fork takes.
+- **Memory for each new replica** is the fall in the server's `MemAvailable`, divided by the number of new replicas. It is read 30 seconds after all are ready, and again after each has answered 20 requests, because a fork takes memory of its own as it works. What virtax itself reports as used is given beside it. In our runs that grew by the whole size of a machine that started from an image, and by nothing or by a part of its memory for a fork, so it does not measure what a fork takes.
 - **First request.** After the first reading of the memory, each new replica answers 20 requests from inside its own machine, one after another, up to eight replicas at once. The first is given apart from the median of the rest, because a fork loads memory that it had not touched before.
 - **How many were forked.** Pods that vxlet started from the image after all are counted, so a slow figure is not taken for a fork's.
 
@@ -72,7 +72,7 @@ A disk copy, a cold boot, a capture, and a start from the point, for a small mac
 
 ## Measured: vxlet on a server with 16 processors
 
-- **Run:** 26 December 2026, [samples and tables](../bench/results/boxd-1226-v0121).
+- **Run:** 26 December 2026, [samples and tables](../bench/results/boxd-1226-v0121), and [those of the scale-outs by fork](../bench/results/boxd-1226-points), from two machines of the same kind.
 - **Hardware:** a [boxd](https://boxd.sh) machine with 16 virtual CPUs and 32 GB, itself a virtual machine, so each pod runs two levels deep. virtax 0.1.21 needs 2.27 s here for a cold boot that takes 0.69 s on [its makers' server](https://docs.virtax.dev/internals/performance), and 0.14 s instead of 0.09 s for a start from a point.
 - **Software:** vxlet v0.1.3, virtax 0.1.21, k3s v1.37.4.
 - **Application:** the [model server](../demo/model-server) with a limit of 2 CPUs and 1400 MiB. Its image was on the server already.
@@ -80,26 +80,38 @@ A disk copy, a cold boot, a capture, and a start from the point, for a small mac
 | Scale-out | Runs | All ready, median | Slowest | Memory for each new replica | After 20 requests |
 |---|---|---|---|---|---|
 | 1 to 2, cold | 5 | 20.53 s | 21.52 s | 1,422 MiB | 1,427 MiB |
-| 1 to 2, by fork | 5 | 0.50 s | 0.52 s | 28 MiB | 47 MiB |
+| 1 to 2, by fork | 16 | 0.48 s | 0.97 s | 19 MiB | 41 MiB |
 | 1 to 10, cold | 5 | 68.74 s | 69.06 s | 1,433 MiB | 1,434 MiB |
-| 1 to 10, by fork | 5 | 1.78 s | 2.29 s | 31 MiB | 54 MiB |
+| 1 to 10, by fork | 16 | 2.33 s | 4.28 s | 33 MiB | 55 MiB |
 | 1 to 16, cold | 5 | 115.83 s | 118.91 s | 1,422 MiB | 1,424 MiB |
-| 1 to 16, by fork | 5 | 2.87 s | 3.50 s | 32 MiB | 54 MiB |
-| 1 to 50, by fork | 5 | 11.87 s | 12.95 s | 36 MiB | 55 MiB |
+| 1 to 50, by fork | 16 | 16.22 s | 23.99 s | 38 MiB | 58 MiB |
 
-Fifty cold replicas need about 70 GB and were not tried. All 370 forks had the first replica's random number in memory, no cold replica had it, and each had a name and an address of its own.
+Fifty cold replicas need about 70 GB and were not tried. All 944 forks had their first replica's random number in memory, no cold replica had it, and each had a name and an address of its own.
+
+### Ready-points differ
+
+Each of the 16 runs by fork has a first replica and a ready-point of its own ([points.sh](../bench/points.sh)). How fast forks are depends on the point. They fall into two groups with a gap between them, so the median alone says too little. The groups are by the time from 1 to 50:
+
+| Scale-out by fork | The 8 faster points | The 8 slower points |
+|---|---|---|
+| 1 to 2 | 0.46 to 0.58 s | 0.46 to 0.97 s |
+| 1 to 10 | 1.69 to 2.18 s | 2.48 to 4.28 s |
+| 1 to 50 | 11.18 to 13.34 s | 19.10 to 23.99 s |
+
+A point stays fast or slow each time that it is used. **We do not know why.** With slow ones the server's processors were busy for about twice as long, for about a sixth more page faults. By hand we ruled out the number of runs before, the cold replicas before, the files that the first replica had cached, and how much of the point lies in large pages. The likely cause is where the point's memory lies on the host around this virtual server, which we cannot see. Our first five runs of each size [came from one point](../bench/results/boxd-1226-v0121), a fast one: 0.50 s, 1.78 s and 11.87 s. They are not used here.
 
 | First request | Replicas | Median | Slowest | Later requests, median |
 |---|---|---|---|---|
 | 1 to 2, cold | 5 | 0.09 s | 0.15 s | 0.06 s |
-| 1 to 2, by fork | 5 | 2.70 s | 2.76 s | 0.07 s |
+| 1 to 2, by fork | 16 | 2.55 s | 2.81 s | 0.06 s |
 | 1 to 10, cold | 45 | 0.22 s | 0.28 s | 0.09 s |
-| 1 to 10, by fork | 45 | 15.09 s | 15.27 s | 0.08 s |
+| 1 to 10, by fork | 144 | 13.99 s | 16.44 s | 0.07 s |
 | 1 to 16, cold | 75 | 0.21 s | 0.35 s | 0.09 s |
-| 1 to 16, by fork | 75 | 14.00 s | 14.87 s | 0.08 s |
-| 1 to 50, by fork | 245 | 14.25 s | 15.25 s | 0.09 s |
+| 1 to 50, by fork | 784 | 14.56 s | 16.57 s | 0.08 s |
 
-With the time of the first request added, one fork is about 6 times as fast as one cold start, and nine are about 4 times as fast as nine.
+The p90 and p99 of the first requests by fork are 15.42 and 16.36 s from 1 to 10, and 15.58 and 16.39 s from 1 to 50.
+
+With the time of the first request added, one fork is about 7 times as fast as one cold start, and nine are about 4 times as fast as nine.
 
 ### Why the first request is slow
 
@@ -119,7 +131,7 @@ Memory that is new, and not shared, was no better: writing the same amount took 
 | cold | 3 | 5.1 s | 64.3 s | 74.9 s | 69.2 s |
 | by fork | 3 | 10.0 s | 0.7 s | 0.9 s | 10.7 s |
 
-In every run the autoscaler first asked for four replicas. How soon it asks depends on when it and metrics-server look, and not on the way of starting: see [the bench](#autoscaling-bench-hpa).
+In every run the autoscaler first asked for four replicas. The three runs by fork used one ready-point. How soon it asks depends on when it and metrics-server look, and not on the way of starting: see [the bench](#autoscaling-bench-hpa).
 
 | Other times | Runs | Median | Slowest |
 |---|---|---|---|
@@ -142,7 +154,7 @@ In every run the autoscaler first asked for four replicas. How soon it asks depe
 | 1 to 2, by fork | 5 | 1.23 s | 1.64 s | 24 MiB | 41 MiB |
 | 1 to 10, by fork | 5 | 6.28 s | 6.80 s | 37 MiB | 56 MiB |
 
-Ten cold replicas need about 14 GB and did not fit, so there is no comparison at ten. All 50 forks had the first replica's random number in memory, and each had a name and an address of its own.
+The forks of each size came from one ready-point, and [points differ](#ready-points-differ). Ten cold replicas need about 14 GB and did not fit, so there is no comparison at ten. All 50 forks had the first replica's random number in memory, and each had a name and an address of its own.
 
 **The first request to a fork is slow:**
 

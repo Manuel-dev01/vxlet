@@ -1,6 +1,6 @@
 # Measuring vxlet
 
-Each scenario runs on the server, with `VIRTAX_API`, `VIRTAX_API_KEY` and `KUBECONFIG` set, and writes to a directory that `bench figures` prints tables of. `scale`, `snapshot`, `primitives` and `move` have been tried on small real clusters, and `hpa` has not. [docs/figures.md](../docs/figures.md) has the published figures. The smaller comparison of a fork with a cold start is in [s2](s2).
+Each scenario runs on the server, with `VIRTAX_API`, `VIRTAX_API_KEY` and `KUBECONFIG` set, and writes to a directory that `bench figures` prints tables of. All of them have been run on real clusters. [docs/figures.md](../docs/figures.md) has the published figures. The smaller comparison of a fork with a cold start is in [s2](s2).
 
 ## Scale-out
 
@@ -22,6 +22,12 @@ for to in 10 50; do
   go run ./bench scale --deploy model-fork --to $to --runs 3 --out bench/results/$RUN
 done
 go run ./bench figures bench/results/$RUN
+```
+
+**All these runs come from one ready-point, and points differ.** On a rented virtual machine some took twice as long as others, each time that they were used. [points.sh](points.sh) makes a new first replica, and so a new point, for each run. Use it for figures of forks:
+
+```bash
+bench/points.sh 8 bench/results/$RUN
 ```
 
 What a run does:

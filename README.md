@@ -130,21 +130,22 @@ deploy/vxlet-down.sh                           # lists all that vxlet and k3s ma
 **Not every pod may be forked.** A process that learnt its own name or address from a variable would keep the first replica's. vxlet checks the pod template for that, starts such pods cold, and says why in an event (`ForkUnsafe`). It cannot see an application that reads its hostname once at the start: only the user knows that.
 
 ## Figures
-Measured on 26 December 2026 with vxlet v0.1.3 and virtax 0.1.21 on a rented server with 16 virtual CPUs and 32 GB, itself a virtual machine. A physical server has not been measured. The application is a [model server](demo/model-server) that loads a text-embedding model when it starts, with a limit of 1400 MiB. [docs/figures.md](docs/figures.md) has the method, all tables, the same on a server with 4 CPUs, and what they do not show. The samples are in [bench/results](bench/results/boxd-1226-v0121).
+Measured on 26 December 2026 with vxlet v0.1.3 and virtax 0.1.21 on a rented server with 16 virtual CPUs and 32 GB, itself a virtual machine. A physical server has not been measured. The application is a [model server](demo/model-server) that loads a text-embedding model when it starts, with a limit of 1400 MiB. [docs/figures.md](docs/figures.md) has the method, all tables, the same on a server with 4 CPUs, and what they do not show. The samples are in [bench/results](bench/results/boxd-1226-v0121), [those of the forks](bench/results/boxd-1226-points) apart.
 
-| Medians of 5 runs | Cold start | Fork |
+A cold figure is the median of 5 runs. A fork's is the median over 16 *ready-points*, the captures that forks start from, with one run each. They differ: with half of them, forty-nine more replicas took 11 to 13 s, and with the other half 19 to 24 s.
+
+| Medians | Cold start | Fork |
 |---|---|---|
-| One more replica is Ready | 20.53 s (slowest 21.52) | **0.50 s** (slowest 0.52) |
-| Nine more replicas are Ready | 68.74 s (slowest 69.06) | **1.78 s** (slowest 2.29) |
-| Fifteen more | 115.83 s (slowest 118.91) | **2.87 s** (slowest 3.50) |
-| Forty-nine more | not tried: about 70 GB | **11.87 s** (slowest 12.95) |
-| Memory for each new replica, nine more | 1,433 MiB | **31 MiB** |
-| The same after 20 requests | 1,434 MiB | 54 MiB |
-| First request to the new replica, one more | 0.09 s | 2.70 s |
-| First request to each of nine, eight at a time | 0.22 s | 15.09 s |
-| An autoscaler asks for more: until they are Ready (3 runs) | 64.3 s (slowest 74.9) | **0.7 s** (slowest 0.9) |
+| One more replica is Ready | 20.53 s (slowest 21.52) | **0.48 s** (slowest 0.97) |
+| Nine more replicas are Ready | 68.74 s (slowest 69.06) | **2.33 s** (slowest 4.28) |
+| Forty-nine more | not tried: about 70 GB | **16.22 s** (slowest 23.99) |
+| Memory for each new replica, nine more | 1,433 MiB | **33 MiB** |
+| The same after 20 requests | 1,434 MiB | 55 MiB |
+| First request to the new replica, one more | 0.09 s | 2.55 s |
+| First request to each of nine, eight at a time | 0.22 s | 13.99 s |
+| An autoscaler asks for more: until they are Ready (3 runs, one ready-point) | 64.3 s (slowest 74.9) | **0.7 s** (slowest 0.9) |
 
-**A fork is Ready before it is fast.** It loads memory when it first touches it, so its first request is slow; later ones are as fast as after a cold start. Until the first answer, one fork was about 6 times as fast as a cold start here, and 41 times until Ready. Much of that wait comes from virtual machines inside a virtual machine: [how that was tested](docs/figures.md#why-the-first-request-is-slow).
+**A fork is Ready before it is fast.** It loads memory when it first touches it, so its first request is slow; later ones are as fast as after a cold start. Until the first answer, one fork was about 7 times as fast as a cold start here, and 43 times until Ready. Much of that wait comes from virtual machines inside a virtual machine: [how that was tested](docs/figures.md#why-the-first-request-is-slow).
 
 ## Tests
 On 25 December 2026, all of them on commit `c891782` but those for live moves. The suites on a real cluster ran on one small server, itself a virtual machine (4 processors, 8 GB), with virtax 0.1.21 and k3s v1.37.4. [docs/testing.md](docs/testing.md) says what each proves, what it does not, and how to run it.
