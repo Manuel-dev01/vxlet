@@ -169,7 +169,7 @@ A fork that has no identity after 30 seconds is destroyed without running its ho
 
 **What a fork still shares** with its source:
 
-- What the application itself remembered: a hostname it read at the start, a random seed, an identifier it made up. vxlet cannot see that. `vxlet.dev/on-fork` is the place to repair it.
+- What the application itself remembered: a hostname it read at the start, an identifier it made up, and the state of its random generators, OpenSSL's among them, so that forks give the same "random" values. vxlet cannot see that. `vxlet.dev/on-fork` is the place to repair it.
 - The kernel's `boot_id`.
 - Memory pages that neither has written to since. That is where the saving comes from. It is also a side channel between replicas of the same Deployment, as with any system that shares memory between machines.
 

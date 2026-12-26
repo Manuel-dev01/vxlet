@@ -127,6 +127,8 @@ deploy/vxlet-down.sh                           # lists all that vxlet and k3s ma
 
 **Scale-out by fork.** When the first replica of a ReplicaSet is Ready, vxlet captures a point of its memory and disk, the *ready-point*. Each further replica starts from that point, never from another fork. The fork gets an address of its own from virtax. Before it becomes Ready, the agent gives it its own hostname and machine-id, and closes the sockets that are still bound to the old address. A rollout makes a new ReplicaSet and so a new point, and the old one goes ten minutes after its ReplicaSet has no replicas any more.
 
+**Forks repeat the random values of generators inside the application.** The kernel's own (`/dev/urandom`, `getrandom`) differ in each fork. But a generator that was seeded before the capture goes on from the same state in all of them: in our test Python's `random` and OpenSSL's `RAND_bytes` gave the same values in three replicas. Keys, session tokens or passwords made that way can then be the same in two replicas. Do not scale such an application by fork, unless `vxlet.dev/on-fork` has it seed its generators anew.
+
 **Not every pod may be forked.** A process that learnt its own name or address from a variable would keep the first replica's. vxlet checks the pod template for that, starts such pods cold, and says why in an event (`ForkUnsafe`). It cannot see an application that reads its hostname once at the start: only the user knows that.
 
 ## Figures
@@ -189,6 +191,8 @@ These do not work:
 And these follow from the design:
 
 - **A pod needs its whole memory limit free on a worker at the moment it starts**, although it then uses only what it touches. That is virtax's rule for new machines. Until there is room the pod waits, and the event `NoRoom` says so. Give pods a realistic limit.
+- Forks repeat the random values of generators that the application seeded before the capture, OpenSSL's among them: [see above](#how-it-works).
+- When a worker dies, vxlet does not notice: its pods may go on being shown as ready, and nothing replaces them until they are deleted.
 - A pod with several containers always starts from its images, never by fork.
 - A fork shares memory only until it writes to it, so what a replica costs grows as it works.
 - Live migration needs two or more workers that share a storage pool. Sessions of `kubectl exec` and `logs -f` with the pod end when it moves; connections to the pod itself stay open.
