@@ -722,6 +722,38 @@ func TestBinds(t *testing.T) {
 	}
 }
 
+// A volume of files can only be read at its place, so what is mounted in it gets its place in the volume itself.
+func TestBindsInAVolumeOfFiles(t *testing.T) {
+	p := newPod(t)
+	at := func(name string) string { return filepath.ToSlash(filepath.Join(p.root, name)) }
+	const files, inner, cache = agentv1.FilesDir + "/main/a", agentv1.FilesDir + "/main/b", agentv1.VolumesDir + "/cache"
+	if err := errors.Join(os.MkdirAll(at(files), 0o755), os.MkdirAll(at(inner), 0o755), os.WriteFile(at(inner+"/file"), nil, 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	config := configOf("source", sourceUID, "a", 1)
+	config.Version = agentv1.ConfigVersionBinds
+	config.EmptyDirs = []agentv1.ConfigEmptyDir{{Path: cache}}
+	config.Binds = []agentv1.ConfigBind{
+		{Path: "/etc/app/cache/x", From: cache}, {Path: "/etc/app/one", From: inner, SubPath: "file", ReadOnly: true}, {Path: "/etc/app", From: files, ReadOnly: true},
+	}
+	p.configure(config)
+	if got := p.status().GetNotReady(); got != "" {
+		t.Errorf("not ready: %s", got)
+	}
+	if did := strings.Join(p.kernel.did, ", "); !strings.Contains(did, "bind app, bind x, bind one") {
+		t.Errorf("did %q", did)
+	}
+	if dir, err := os.Stat(at(files + "/cache/x")); err != nil || !dir.IsDir() {
+		t.Errorf("there is no place for the directory: %v", err)
+	}
+	if file, err := os.Stat(at(files + "/one")); err != nil || file.IsDir() {
+		t.Errorf("there is no place for the file: %v", err)
+	}
+	if _, err := os.Stat(at("/etc/app/one")); err == nil {
+		t.Error("the place was made where it could only be read")
+	}
+}
+
 // Init mounts memory at /tmp and /run by itself. A volume at /tmp goes over it, once, and what is at /run stays.
 func TestEmptyDirsOverInitsMounts(t *testing.T) {
 	p := newPod(t)

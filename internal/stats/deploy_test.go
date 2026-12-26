@@ -93,9 +93,13 @@ func TestMetricsServerRunsOnVxlet(t *testing.T) {
 		!slices.Equal(got.GetArgs(), append([]string{"exec", "--cwd=/", "--", "/metrics-server"}, pod.Spec.Containers[0].Args...)) {
 		t.Errorf("it runs %v", got)
 	}
-	if !slices.ContainsFunc(inside.GetEnvironment().GetFiles(), func(file *modelpb.SecretFile) bool {
-		return file.GetPath() == option(t, pod, "kubelet-certificate-authority")
-	}) {
+	ca := option(t, pod, "kubelet-certificate-authority")
+	for _, bind := range plan.Agent.Binds {
+		if rest, is := strings.CutPrefix(ca, bind.Path+"/"); is {
+			ca = bind.From + "/" + rest
+		}
+	}
+	if !slices.ContainsFunc(inside.GetEnvironment().GetFiles(), func(file *modelpb.SecretFile) bool { return file.GetPath() == ca }) {
 		t.Error("the CA it checks the kubelet with is not in the pod")
 	}
 	if got := request.GetStart().GetOci().GetSize().GetMemory(); got != 512*mib {

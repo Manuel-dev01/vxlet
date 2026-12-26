@@ -1,6 +1,8 @@
 package mapping
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"maps"
 	"path"
 	"slices"
@@ -13,6 +15,7 @@ import (
 
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
 	"github.com/Manuel-dev01/vxlet/internal/state"
+	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 )
 
@@ -30,10 +33,12 @@ type content struct {
 // mounts is what a pod's volumes come to: the files init writes, the disks it mounts, the directories the agent
 // makes, and what the agent mounts from one place at another.
 type mounts struct {
+	// loose has the files of the main container right where it has their volumes: see Loose.
+	loose   bool
 	files   []*modelpb.SecretFile
 	devices []*modelpb.Device
 	dirs    []agentv1.ConfigEmptyDir
-	binds   []agentv1.ConfigBind
+	bound   []agentv1.ConfigBind
 }
 
 // placed is a mount of a container with its subPath worked out.
@@ -96,17 +101,23 @@ func (b *builder) volumes(others []*beside) (*mounts, error) {
 	of := map[string][]placed{}
 	var names []string    // of the volumes, in the order in which the containers have them
 	var overlaid []string // where the agent mounts something in the machine, which hides what init wrote there
+	var files []string    // those of them that can only be read
+	m := &mounts{loose: b.in.Loose}
 	for _, mount := range all {
 		if of[mount.Name] == nil {
 			names = append(names, mount.Name)
 		}
 		of[mount.Name] = append(of[mount.Name], mount)
-		if mount.in == nil && (volumes[mount.Name].EmptyDir != nil || ClaimName(b.pod, volumes[mount.Name]) != "") {
+		if mount.in != nil {
+			continue
+		}
+		if volumes[mount.Name].EmptyDir != nil || ClaimName(b.pod, volumes[mount.Name]) != "" {
 			overlaid = append(overlaid, mount.MountPath)
+		} else if m.binds(mount) {
+			overlaid, files = append(overlaid, mount.MountPath), append(files, mount.MountPath)
 		}
 	}
 
-	m := &mounts{}
 	for _, name := range names {
 		volume, at := volumes[name], of[name]
 		claim := ClaimName(b.pod, volume)
@@ -120,7 +131,7 @@ func (b *builder) volumes(others []*beside) (*mounts, error) {
 		readOnly := volume.PersistentVolumeClaim != nil && volume.PersistentVolumeClaim.ReadOnly
 		where := at[0].MountPath
 		grouped := claim != "" && b.pod.Spec.SecurityContext != nil && b.pod.Spec.SecurityContext.FSGroup != nil // by the agent, who knows binds alone
-		if len(at) > 1 || at[0].in != nil || at[0].sub != "" || at[0].ReadOnly || readOnly || grouped {
+		if len(at) > 1 || at[0].in != nil || at[0].sub != "" || at[0].ReadOnly || readOnly || grouped || m.within(files, where) {
 			where = agentv1.VolumesDir + "/" + name
 			for _, mount := range at {
 				if err := m.bind(mount.in, agentv1.ConfigBind{
@@ -169,16 +180,71 @@ func (m *mounts) bind(in *beside, bind agentv1.ConfigBind) error {
 		// Init and the agent have their own files at /run.
 		return unsupported("a volume at %s of the pod's first container can only be mounted whole, once and to write", bind.Path)
 	}
-	m.binds = append(m.binds, bind)
+	m.bound = append(m.bound, bind)
 	return nil
 }
 
-// placeAll puts the files of a volume where the containers have them. The main container has them right there. The
-// others share a copy that is bound to their places.
+// Loose says whether the files of a machine's volumes are where the main container has the volumes, and not mounted
+// there. A vxlet of before made machines so. It is their Input.Loose for as long as they are there.
+func Loose(machine *clusterpb.Placed) bool {
+	config, _ := AgentConfig(machine)
+	binds := slices.Clone(config.Binds)
+	for _, one := range config.Containers {
+		binds = append(binds, one.Binds...)
+	}
+	return !slices.ContainsFunc(binds, func(bind agentv1.ConfigBind) bool { return strings.HasPrefix(bind.From, agentv1.FilesDir+"/") })
+}
+
+// binds says whether the main container has a volume of files as a mount, as it does in Kubernetes. A part of one
+// (subPath) is written right there, and so is a volume over what init and the agent need themselves.
+func (m *mounts) binds(mount placed) bool {
+	if m.loose || mount.sub != "" {
+		return false
+	}
+	return !slices.ContainsFunc([]string{"/etc/hosts", "/run/vxlet", agentv1.VolumesDir, AgentPath, "/dev/null", "/proc/self", "/sys/fs"}, func(needed string) bool {
+		return mount.MountPath == needed || m.within([]string{mount.MountPath}, needed)
+	})
+}
+
+// within says whether a path is inside one of some directories. In most images /var/run is a link to /run.
+func (m *mounts) within(dirs []string, at string) bool {
+	real := func(path string) string {
+		if rest, is := strings.CutPrefix(path+"/", "/var/run/"); is && !m.loose {
+			return "/run/" + rest
+		}
+		return strings.TrimSuffix(path, "/") + "/"
+	}
+	return slices.ContainsFunc(dirs, func(dir string) bool { return real(at) != real(dir) && strings.HasPrefix(real(at), real(dir)) })
+}
+
+// filesOf is the directory in FilesDir of what the main container has at a path. It does not go by the volume's name:
+// the API server gives the volume of the token another one in each pod, and a fork has its source's mounts.
+func filesOf(at string) string {
+	sum := sha256.Sum256([]byte(at))
+	return agentv1.FilesDir + "/main/" + hex.EncodeToString(sum[:])[:20]
+}
+
+// placeAll puts the files of a volume where the containers have them. The main container has a copy for each of its
+// mounts. The others share one.
 func (m *mounts) placeAll(name string, contents []content, at []placed, overlaid []string) error {
-	shared := agentv1.VolumesDir + "/" + name
+	shared := agentv1.FilesDir + "/beside/" + name
+	if m.loose {
+		shared = agentv1.VolumesDir + "/" + name + "/all"
+	}
 	made := false
 	for i, mount := range at {
+		if mount.in == nil && m.binds(mount) {
+			from := filesOf(mount.MountPath)
+			files, err := place(contents, corev1.VolumeMount{Name: name, MountPath: from}, "")
+			if err != nil {
+				return err
+			}
+			m.files = append(m.files, files...)
+			if err := m.bind(nil, agentv1.ConfigBind{Path: mount.MountPath, From: from, ReadOnly: true}); err != nil {
+				return err
+			}
+			continue
+		}
 		if mount.in == nil {
 			if err := m.place(contents, mount, i, overlaid); err != nil {
 				return err
@@ -192,13 +258,13 @@ func (m *mounts) placeAll(name string, contents []content, at []placed, overlaid
 		}
 		if !made {
 			made = true
-			files, err := place(contents, corev1.VolumeMount{Name: name, MountPath: shared + "/all"}, "")
+			files, err := place(contents, corev1.VolumeMount{Name: name, MountPath: shared}, "")
 			if err != nil {
 				return err
 			}
 			m.files = append(m.files, files...)
 		}
-		if err := m.bind(mount.in, agentv1.ConfigBind{Path: mount.MountPath, From: shared + "/all", SubPath: mount.sub, ReadOnly: true}); err != nil {
+		if err := m.bind(mount.in, agentv1.ConfigBind{Path: mount.MountPath, From: shared, SubPath: mount.sub, ReadOnly: true}); err != nil {
 			return err
 		}
 	}
@@ -208,11 +274,11 @@ func (m *mounts) placeAll(name string, contents []content, at []placed, overlaid
 // place puts the files of a volume where a mount has them. Inside a volume that the agent mounts they would be hidden,
 // so there the agent mounts them too.
 func (m *mounts) place(contents []content, mount placed, nth int, overlaid []string) error {
-	inside := slices.ContainsFunc(overlaid, func(at string) bool {
-		return mount.MountPath != at && strings.HasPrefix(mount.MountPath, strings.TrimSuffix(at, "/")+"/")
-	})
-	if inside && (len(contents) > 0 || mount.sub == "") { // it may get files later
-		bind := agentv1.ConfigBind{Path: mount.MountPath, From: agentv1.VolumesDir + "/" + mount.Name + "/" + strconv.Itoa(nth), ReadOnly: true}
+	if m.within(overlaid, mount.MountPath) && (len(contents) > 0 || mount.sub == "") { // it may get files later
+		bind := agentv1.ConfigBind{Path: mount.MountPath, From: filesOf(mount.MountPath), ReadOnly: true}
+		if m.loose {
+			bind.From = agentv1.VolumesDir + "/" + mount.Name + "/" + strconv.Itoa(nth)
+		}
 		if slices.ContainsFunc(contents, func(one content) bool { return one.path == mount.sub }) {
 			// One file, which is bound as a file.
 			bind.SubPath = "file"

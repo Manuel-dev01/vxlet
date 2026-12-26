@@ -97,7 +97,7 @@ What becomes of the fields of a Service is in [architecture.md](architecture.md#
 |---|---|---|
 | `emptyDir` | Applied | A directory on the pod's root disk, or a file system in memory with `medium: Memory`. |
 | `emptyDir.sizeLimit` | Applied with `medium: Memory` | On disk: warning, not applied. |
-| `secret`, `configMap`, `downwardAPI`, `projected` | Applied | With `items` and modes. When the object changes, or the pod's labels or annotations do, the files follow, also when a key or an optional object comes or goes. When an object that is not optional is deleted, the pod keeps its files, as with the kubelet. Missing ones that are not optional: `CreateContainerConfigError`. |
+| `secret`, `configMap`, `downwardAPI`, `projected` | Applied | With `items` and modes. When the object changes, or the pod's labels or annotations do, the files follow, also when a key or an optional object comes or goes. The volume is a mount in memory that can only be read, and hides what the image has there. Each file is replaced as a whole, but not all files of a volume at one moment, as the `..data` link of the kubelet does it. When an object that is not optional is deleted, the pod keeps its files, as with the kubelet. Missing ones that are not optional: `CreateContainerConfigError`. |
 | `serviceAccountToken` in `projected` | Applied | Asked of the API server for this pod, and renewed when a fifth of the life that the API server gave it is left, and once a day at the least. |
 | other sources in `projected` | Refused | `UnsupportedPodSpec` |
 | `status.podIP` as a file of `downwardAPI` | Refused | It works as a variable. |
@@ -109,6 +109,8 @@ What becomes of the fields of a Service is in [architecture.md](architecture.md#
 | `volumeMounts` | Applied | One volume may be at several places. |
 | `volumeMounts[].readOnly` | Applied | |
 | `volumeMounts[].subPath`, `subPathExpr` | Applied | A path that leaves the volume, or that a Secret or ConfigMap does not have, gives `CreateContainerConfigError`. |
+| a `subPath` of a Secret, ConfigMap or the like in the first container | Applied | The file is written over the image's on the root disk. Unlike on another node it can be written, and follows changes of the object. |
+| a Secret, ConfigMap or the like at `/etc`, `/var`, `/run` or another directory that vxlet needs itself | Applied in part | In the first container its files are put among those that are there. |
 | a mount at `/`, `/run` or `/var/run` | Refused in part | An `emptyDir` or a claim can be there only whole, once and to write, because virtax's init and the agent keep files of their own at `/run`. A size limit of an `emptyDir` at `/run` has no effect. |
 | a mount of the first container at `/etc/hosts`, `/etc/hostname` or `/etc/resolv.conf` | Applied | The file is the pod's, and vxlet does not write it. The other containers have the pod's usual one. |
 | `mountPropagation` | Warning | Not applied. |

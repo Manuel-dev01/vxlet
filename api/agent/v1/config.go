@@ -15,6 +15,10 @@ const (
 // Binds.
 const VolumesDir = "/var/lib/vxlet/volumes"
 
+// FilesDir has the files of Secrets, ConfigMaps and the like, which are at their places by Binds as well. It is in memory,
+// so that no secret gets on a disk.
+const FilesDir = "/run/vxlet/volumes"
+
 // Config is the JSON the controller puts in a machine's UsesService.config. Init hands it to the
 // agent when the agent starts, and again whenever it changes.
 type Config struct {
@@ -30,7 +34,7 @@ type Config struct {
 	OwnFiles []string `json:"ownFiles,omitempty"`
 	// EmptyDirs are the directories the agent makes before the main command starts.
 	EmptyDirs []ConfigEmptyDir `json:"emptyDirs,omitempty"`
-	// Binds are the places where volumes in VolumesDir are mounted. They are made after the volumes.
+	// Binds are the places where volumes in VolumesDir and FilesDir are mounted. They are made after the volumes.
 	Binds []ConfigBind `json:"binds,omitempty"`
 	// FSGroup is the group that emptyDirs and disks are given to, as the kubelet does it for fsGroup. With
 	// FSGroupOnRootMismatch, a volume whose top directory is right already is left as it is.

@@ -119,6 +119,8 @@ type Input struct {
 	// fork, and empty for any other. The machine is labelled with it, since a point of the machine is
 	// good for as long as new pods have the same.
 	InputsHash string
+	// Loose is for the Files of a machine that a vxlet of before has made: see Loose.
+	Loose bool
 	// Largest is the largest worker.
 	Largest Worker
 }
@@ -407,7 +409,7 @@ func (b *builder) agentConfig(volumes *mounts) {
 		},
 		DNS:       DNS(b.pod, b.in.Cluster),
 		EmptyDirs: volumes.dirs,
-		Binds:     volumes.binds,
+		Binds:     volumes.bound,
 		OnFork:    b.pod.Annotations[AnnotationOnFork],
 
 		Containers: was.Containers,

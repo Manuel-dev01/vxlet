@@ -76,7 +76,7 @@
             "files": [
               {
                 "mode": 420,
-                "path": "/var/run/secrets/kubernetes.io/serviceaccount/token",
+                "path": "/run/vxlet/volumes/main/8e5e6b82254c591e312f/token",
                 "secret": {
                   "name": "token.kube-api-access-x7k2p.token",
                   "store": "sto_of_sec-aaaaaaaaaaaa"
@@ -84,7 +84,7 @@
               },
               {
                 "mode": 420,
-                "path": "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt",
+                "path": "/run/vxlet/volumes/main/8e5e6b82254c591e312f/ca.crt",
                 "secret": {
                   "name": "ca.crt",
                   "store": "sto_of_sec-cacacacacaca"
@@ -92,7 +92,7 @@
               },
               {
                 "mode": 420,
-                "path": "/var/run/secrets/kubernetes.io/serviceaccount/namespace",
+                "path": "/run/vxlet/volumes/main/8e5e6b82254c591e312f/namespace",
                 "secret": {
                   "name": "file.kube-api-access-x7k2p.namespace",
                   "store": "sto_of_sec-aaaaaaaaaaaa"
@@ -116,7 +116,7 @@
           },
           "services": [
             {
-              "config": "{\"v\":1,\"token\":\"dG9rZW4=\",\"pod\":{\"namespace\":\"shop\",\"name\":\"nginx\",\"uid\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"hostname\":\"nginx\"},\"cluster\":{\"domain\":\"cluster.local\",\"dns\":\"10.43.0.10\",\"serviceCIDR\":\"10.43.0.0/16\"},\"dns\":{\"nameservers\":[\"10.43.0.10\"],\"search\":[\"shop.svc.cluster.local\",\"svc.cluster.local\",\"cluster.local\"],\"options\":[\"ndots:5\"]},\"workdir\":\"/\",\"generation\":1}",
+              "config": "{\"v\":2,\"token\":\"dG9rZW4=\",\"pod\":{\"namespace\":\"shop\",\"name\":\"nginx\",\"uid\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"hostname\":\"nginx\"},\"cluster\":{\"domain\":\"cluster.local\",\"dns\":\"10.43.0.10\",\"serviceCIDR\":\"10.43.0.0/16\"},\"dns\":{\"nameservers\":[\"10.43.0.10\"],\"search\":[\"shop.svc.cluster.local\",\"svc.cluster.local\",\"cluster.local\"],\"options\":[\"ndots:5\"]},\"binds\":[{\"path\":\"/var/run/secrets/kubernetes.io/serviceaccount\",\"from\":\"/run/vxlet/volumes/main/8e5e6b82254c591e312f\",\"readOnly\":true}],\"workdir\":\"/\",\"generation\":1}",
               "service": "vxlet-agent"
             }
           ]

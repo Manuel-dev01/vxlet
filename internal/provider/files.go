@@ -52,7 +52,7 @@ func (w *worker) refile(ctx context.Context, pod *corev1.Pod, machine *clusterpb
 	if err != nil {
 		return err
 	}
-	files, stores, err := mapping.Files(mapping.Input{Pod: pod, Objects: objects, Cluster: w.p.Cluster})
+	files, stores, err := mapping.Files(mapping.Input{Pod: pod, Objects: objects, Cluster: w.p.Cluster, Loose: mapping.Loose(machine)})
 	if err != nil {
 		w.log.Debug("the files of the volumes stay as they are", "why", err)
 		return nil
