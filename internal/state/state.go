@@ -30,7 +30,7 @@ const (
 	LabelCSISize      = "vxlet.dev/csi-size"   // the bytes a volume was asked for with
 	LabelObject       = "vxlet.dev/object"
 	LabelRun          = "vxlet.dev/run"
-	LabelNode         = "vxlet.dev/node" // of a ready-point: the Kubernetes node whose pods it is for
+	LabelNode         = "vxlet.dev/node" // of a ready-point: the Kubernetes node whose pods it is for. Of a public port: the one whose vxlet has it
 	LabelImage        = "vxlet.dev/image"
 	LabelImageDigest  = "vxlet.dev/image-digest"
 	// LabelPoint is on a fork's root disk and machine: the id of the point they were made from. A root
@@ -43,6 +43,9 @@ const (
 	// LabelSourceUID is on such a point too: the UID of the pod it was captured from, whose own secret store it refers
 	// to.
 	LabelSourceUID = "vxlet.dev/source-uid"
+	// LabelService and LabelServiceUID are on a public port: the name and the UID of the Service that it is for.
+	LabelService    = "vxlet.dev/service"
+	LabelServiceUID = "vxlet.dev/service-uid"
 	// LabelDepth is on such a point and on the machine made from it: how many forks lie between that and a machine
 	// that started cold.
 	LabelDepth = "vxlet.dev/depth"
@@ -61,6 +64,7 @@ const (
 	RoleK3s        Role = "k3s"
 	RoleGateway    Role = "gateway"
 	RoleSecret     Role = "secret"
+	RolePublicPort Role = "public-port"
 )
 
 // The name prefixes.
@@ -73,6 +77,7 @@ const (
 	prefixVolume     = "pvc-"
 	prefixSnapshot   = "snap-"
 	prefixStore      = "sec-"
+	prefixPublicPort = "svc-"
 )
 
 const shortLen = 12
@@ -133,6 +138,11 @@ func SnapshotName(uid string) string { return prefixSnapshot + UID12(uid) }
 // StoreName is the secret store of a Kubernetes Secret or ConfigMap, or of a pod's own generated
 // files, by the UID of that object.
 func StoreName(uid string) string { return prefixStore + UID12(uid) }
+
+// PublicPortName is a public port of a Service, by the Service's UID and the port's number.
+func PublicPortName(serviceUID string, number uint32) string {
+	return fmt.Sprintf("%s%s-%d", prefixPublicPort, UID12(serviceUID), number)
+}
 
 // ImageName is the cached disk of an image, by its platform manifest digest ("sha256:…").
 func ImageName(digest string) (string, error) {
@@ -241,6 +251,16 @@ func ForReadyPoint(cluster, namespace, rsUID, templateHash, inputsHash string) L
 	labels[LabelRSUID] = rsUID
 	labels[LabelTemplateHash] = templateHash
 	labels[LabelInputsHash] = inputsHash
+	return labels
+}
+
+// ForPublicPort labels a public port of a Service that the vxlet of a node holds.
+func ForPublicPort(cluster, node, namespace, service, serviceUID string) Labels {
+	labels := ForCluster(cluster, RolePublicPort)
+	labels[LabelNode] = node
+	labels[LabelNamespace] = namespace
+	labels[LabelService] = service
+	labels[LabelServiceUID] = serviceUID
 	return labels
 }
 

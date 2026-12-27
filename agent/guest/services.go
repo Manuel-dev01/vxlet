@@ -172,6 +172,7 @@ func (s *Server) keepTable(table *agentv1.ServiceTable) {
 func (s *Server) takeUpServices(ctx context.Context, config *agentv1.Config) bool {
 	s.services.mu.Lock()
 	defer s.services.mu.Unlock()
+	s.passOn(ctx) // here already, so that Status can say it before the first table
 	if s.services.table != nil {
 		return true
 	}
@@ -191,7 +192,7 @@ func (s *Server) takeUpServices(ctx context.Context, config *agentv1.Config) boo
 	if err != nil {
 		return false
 	}
-	if s.passOn(ctx); !s.services.entries.Load() {
+	if !s.services.entries.Load() {
 		table = nft.WithoutEntries(table)
 	}
 	if err := s.enforce(ctx, nil, table, cidr); err != nil {

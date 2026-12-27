@@ -41,6 +41,15 @@ func with(s *corev1.Service, change func(*corev1.Service)) *corev1.Service {
 	return s
 }
 
+// outside makes the Service one of a type, with a node port for each of its ports.
+func outside(s *corev1.Service, kind corev1.ServiceType, nodePorts ...int32) *corev1.Service {
+	s.Spec.Type = kind
+	for i, number := range nodePorts {
+		s.Spec.Ports[i].NodePort = number
+	}
+	return s
+}
+
 func slicePort(name string, protocol corev1.Protocol, port int32) discoveryv1.EndpointPort {
 	return discoveryv1.EndpointPort{Name: &name, Protocol: &protocol, Port: &port}
 }
@@ -85,6 +94,9 @@ func text(table *agentv1.ServiceTable) string {
 			line := fmt.Sprintf("%s/%s %s %s:%d/%s ->", s.GetNamespace(), s.GetName(), p.GetName(), s.GetClusterIp(), p.GetPort(), kubernetesName(p.GetProtocol()))
 			if t := s.GetAffinitySeconds(); t > 0 {
 				line = strings.Replace(line, " ->", fmt.Sprintf(" for %d s ->", t), 1)
+			}
+			if p.GetEntryPort() > 0 {
+				line = strings.Replace(line, " ->", fmt.Sprintf(" and :%d ->", p.GetEntryPort()), 1)
 			}
 			for _, e := range p.GetEndpoints() {
 				line += fmt.Sprintf(" %s:%d", e.GetAddress(), e.GetPort())
@@ -256,14 +268,39 @@ func TestBuildTable(t *testing.T) {
 				with(service("local", "10.43.0.2", tcp("", 80)), func(s *corev1.Service) {
 					s.Spec.InternalTrafficPolicy = new(corev1.ServiceInternalTrafficPolicyLocal)
 				}),
-				with(service("node", "10.43.0.3", tcp("", 80)), func(s *corev1.Service) { s.Spec.Type = corev1.ServiceTypeNodePort }),
+				with(service("node", "10.43.0.3", tcp("", 80)), func(s *corev1.Service) { s.Spec.ExternalIPs = []string{"192.0.2.1"} }),
 				with(service("plain", "10.43.0.4", tcp("", 80)), func(s *corev1.Service) {
 					s.Spec.SessionAffinity = corev1.ServiceAffinityNone
 					s.Spec.InternalTrafficPolicy = new(corev1.ServiceInternalTrafficPolicyCluster)
 				}),
 			},
 			want:    "default/affine  10.43.0.1:80/TCP for 10800 s ->\ndefault/local  10.43.0.2:80/TCP ->\ndefault/node  10.43.0.3:80/TCP ->\ndefault/plain  10.43.0.4:80/TCP ->",
-			skipped: "local  InternalTrafficPolicyIgnored served\nnode  OutsideAccessIgnored served",
+			skipped: "local  InternalTrafficPolicyIgnored served\nnode  ExternalIPsIgnored served",
+		},
+		{
+			name: "from outside",
+			services: []*corev1.Service{
+				outside(service("a", "10.43.0.1", tcp("http", 80), udp("quic", 80), tcp("none", 81)), corev1.ServiceTypeNodePort, 30080, 30080, 0),
+				outside(service("b", "10.43.0.2", tcp("", 80)), corev1.ServiceTypeLoadBalancer, 32767),
+				// One pod gets all that comes in for this one, straight to its port.
+				with(outside(service("c", "10.43.0.3", tcp("", 80)), corev1.ServiceTypeNodePort, 30081), func(s *corev1.Service) {
+					s.Spec.ExternalTrafficPolicy = corev1.ServiceExternalTrafficPolicyLocal
+				}),
+				// Of a time when it was one.
+				outside(service("d", "10.43.0.4", tcp("", 80)), corev1.ServiceTypeClusterIP, 30082),
+			},
+			want: "default/a http 10.43.0.1:80/TCP and :62848 ->\ndefault/a quic 10.43.0.1:80/UDP and :62848 ->\ndefault/a none 10.43.0.1:81/TCP ->\n" +
+				"default/b  10.43.0.2:80/TCP and :65535 ->\ndefault/c  10.43.0.3:80/TCP ->\ndefault/d  10.43.0.4:80/TCP ->",
+		},
+		{
+			name: "two Services with one node port: the newer has it",
+			services: []*corev1.Service{
+				outside(service("a", "10.43.0.1", tcp("", 80)), corev1.ServiceTypeNodePort, 30080),
+				with(outside(service("b", "10.43.0.2", tcp("", 80)), corev1.ServiceTypeNodePort, 30080), func(s *corev1.Service) {
+					s.CreationTimestamp = metav1.Unix(1000, 0)
+				}),
+			},
+			want: "default/a  10.43.0.1:80/TCP ->\ndefault/b  10.43.0.2:80/TCP and :62848 ->",
 		},
 		{
 			name: "with affinity, for three hours or as long as it says",
@@ -360,7 +397,7 @@ func messy(r *rand.Rand) ([]*corev1.Service, []*discoveryv1.EndpointSlice) {
 		s.Namespace = pick(r, "default", "a", "a-b")
 		s.UID = types.UID(fmt.Sprint(i))
 		s.CreationTimestamp = metav1.NewTime(time.Unix(int64(r.IntN(3)), 0))
-		s.Spec.Type = pick(r, "", corev1.ServiceTypeClusterIP, corev1.ServiceTypeNodePort, corev1.ServiceTypeExternalName)
+		s.Spec.Type = pick(r, "", corev1.ServiceTypeClusterIP, corev1.ServiceTypeNodePort, corev1.ServiceTypeLoadBalancer, corev1.ServiceTypeExternalName)
 		s.Spec.SessionAffinity = pick(r, "", corev1.ServiceAffinityClientIP)
 		if r.IntN(4) == 0 {
 			s.Spec.ClusterIPs = append(s.Spec.ClusterIPs, "10.43.2.2")
@@ -368,6 +405,7 @@ func messy(r *rand.Rand) ([]*corev1.Service, []*discoveryv1.EndpointSlice) {
 		for range r.IntN(5) {
 			s.Spec.Ports = append(s.Spec.Ports, corev1.ServicePort{
 				Name: pick(r, names...), Protocol: pick(r, protocols...), Port: pick[int32](r, -1, 0, 53, 80, 443, 65535, 65536),
+				NodePort: pick[int32](r, -1, 0, 0, 30080, 30081, 32768, 65535, 65536),
 			})
 		}
 		services = append(services, s)
