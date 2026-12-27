@@ -131,7 +131,11 @@ These need a cluster where vxlet runs, with `kubectl`, `jq` and `curl`, and `vx`
 | [expose.sh](../test/e2e/expose.sh) | Services from outside the cluster: a node port answers, spreads over three pods and goes on when its entry is deleted (it counts the requests that fail), the status of a load balancer, source ranges, waking, and that the public ports go with the Service. Not run on a cluster yet. The requests have to come from outside: see `OUTSIDE` and `ADDRESS` in the script. |
 | [controls.sh](../test/e2e/controls.sh) | The checks notice what they are there for: see [below](#tests-that-have-to-fail). |
 
-**Where it stands.** On 25 December 2026 all scripts but `move.sh` passed on one small server, in one round with vxlet v0.1.3 (commit `c891782`) and virtax 0.1.21. The case `private_image` was skipped, since it needs a registry with a password. `move.sh` needs two workers. It passed on 26 December on [two servers with 16 processors](../deploy/two-workers/README.md), with commit `06a0b19` and virtax 0.1.21, and the day before on two small ones with virtax 0.1.18. `forkscale.sh` passed on the two larger servers as well, with the ready-point on both. `restart.sh` is newer than that round, and has not run on a real cluster yet.
+**Where it stands.** On 27 December 2026 these passed on [two servers with 16 processors](../deploy/two-workers/README.md), virtax 0.1.22 and two vxlets with `--leader-elect` and only the rights of [rbac.yaml](../deploy/rbac.yaml), with commit `30d131c`: `parity.sh`, `containers.sh`, `restart.sh`, `net.sh`, `relay.sh`, `guestbook.sh`, `storage.sh`, `debug.sh`, `prime.sh`, `forkscale.sh`, `move.sh`, `leader.sh` and `deadworker.sh`. Three cases were skipped: `private_image` needs a registry with a password, and two need metrics-server, which was not installed there.
+
+- `deadworker.sh` ran with a real power cut, of the server on which the leading vxlet ran. The first try, one commit before, found that the new leader did not count the restart of a pod: that is mended, and [a test](../internal/provider/dead_test.go) for it runs without a cluster.
+- `move.sh` failed when it ran beside ten others, as virtax gives a move up when the link between the servers is too slow for what the pod writes. It passed alone.
+- The other scripts passed on 25 December on one small server, with commit `c891782` and virtax 0.1.21.
 
 ## virtual-kubelet's suite for providers
 
