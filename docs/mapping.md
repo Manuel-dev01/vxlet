@@ -65,7 +65,7 @@ A machine has one size, so requests and limits become one number: the container'
 
 | Field | Outcome | What happens |
 |---|---|---|
-| `restartPolicy` | Applied | The agent starts the command again inside the same machine: at once the first time, then after 10 s, 20 s and so on up to 5 min, and from the start again after a run of 10 min. The machine, its memory outside the command, and its root disk stay. On another node a restarted container gets a new file system. |
+| `restartPolicy` | Applied | The agent starts the command again inside the same machine: at once the first time, then after 10 s, 20 s and so on up to 5 min, and from the start again after a run of 10 min. What the kubelet keeps stays: volumes, those in memory too, `/dev/shm`, the pod's address. The command's processes, `/tmp` and `/run` are gone. **The root disk stays as well**, with all that the command wrote to it: on another node a restarted container gets a new file system. More in [the architecture](architecture.md#a-container-that-is-started-again). |
 | a container's own `restartPolicy` | Applied to init containers | `Always` makes a sidecar. |
 | `restartPolicyRules` | Refused | `UnsupportedPodSpec` |
 | `terminationGracePeriodSeconds` | Applied | |
@@ -73,7 +73,7 @@ A machine has one size, so requests and limits become one number: the container'
 | `lifecycle.postStart`, `preStop` | Applied | `exec`, `httpGet` and `sleep`. A `tcpSocket` hook always fails; Kubernetes has deprecated it. |
 | `lifecycle.stopSignal` | Applied | |
 | `terminationMessagePath`, `terminationMessagePolicy` | Applied | `FallbackToLogsOnError` takes the last 80 lines or 2 KiB of the log. |
-| `livenessProbe`, `readinessProbe`, `startupProbe` | Applied | All thresholds, delays and the probe's own grace. `httpGet`, `tcpSocket` and `grpc` are asked by the agent inside the machine, at the pod's own address. `exec` runs through virtax. A probe that could not be asked at all does not count as a failure. A fork counts as started, and is probed at once. |
+| `livenessProbe`, `readinessProbe`, `startupProbe` | Applied | All thresholds, delays and the probe's own grace. `httpGet`, `tcpSocket` and `grpc` are asked by the agent inside the machine, at the pod's own address. `exec` runs through virtax. A probe that could not be asked at all does not count as a failure. A fork counts as started, and is probed at once. A container that fails its liveness or startup probe is ended and started again inside its machine, as by `restartPolicy`. The whole machine is started again, and an emptyDir in memory is lost, for a pod that an earlier vxlet made, and when the agent does not answer or something of the container does not end. |
 | `readinessGates` | Applied | |
 
 ## Names, DNS and the network

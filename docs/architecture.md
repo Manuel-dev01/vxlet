@@ -86,13 +86,37 @@ sequenceDiagram
 
 The status is written as a patch of the pod's `status` that also tests the pod's UID, so a late write cannot reach a new pod with an old name.
 
-**When the command ends**, the shim records its exit code and starts it again as the restart policy says, with the kubelet's waits. The machine stays. If the command is not to run again, the shim holds the machine until vxlet has read the result. The log of a pod that has ended is kept on the host, at most 10 MiB, until the pod is deleted ([logs.go](../internal/provider/logs.go)), since virtax has none for a stopped machine.
+**When the command ends**, the shim records its exit code and starts it again as the restart policy says, with the kubelet's waits. The machine stays: see [below](#a-container-that-is-started-again). If the command is not to run again, the shim holds the machine until vxlet has read the result. The log of a pod that has ended is kept on the host, at most 10 MiB, until the pod is deleted ([logs.go](../internal/provider/logs.go)), since virtax has none for a stopped machine.
 
-virtax has one log for the machine, and not one for each run of the command. `kubectl logs --previous` cuts the last run out of it by the times that the agent tells ([previous.go](../internal/provider/previous.go)). When the machine itself was stopped and started again, as after a failed liveness probe, the log of the run before was kept on the host. A run whose lines virtax no longer has gives a shorter log or an empty one. A machine that something other than vxlet stopped leaves no log, and the command then says so.
+virtax has one log for the machine, and not one for each run of the command. `kubectl logs --previous` cuts the last run out of it by the times that the agent tells ([previous.go](../internal/provider/previous.go)). When the machine itself was stopped and started again, the log of the run before was kept on the host. A run whose lines virtax no longer has gives a shorter log or an empty one. A machine that something other than vxlet stopped leaves no log, and the command then says so.
 
 **When the pod's resources change**, vxlet works out the size of the machine anew and has virtax grow it ([resize.go](../internal/provider/resize.go)). The condition `PodResizeInProgress` stays until the agent says that the guest has the memory. The agent does not say how many CPUs the guest sees, so for those virtax's answer has to do. The status of the containers has the resources that they were given last, and a controller that starts anew goes on from there. A replica that was resized is no longer a source for the ready-point of its ReplicaSet.
 
 **When the pod is deleted**, vxlet runs `preStop`, stops the machine with the pod's grace period, forces it when that is over, and removes the machine, its root disk and its secret store. The pod stays in the Kubernetes API until the machine is gone. So a StatefulSet's next pod cannot start on a disk that the last one still writes to.
+
+### A container that is started again
+
+A kubelet makes a new container in the same pod. Here the command starts again in the same machine, whether it ended by itself or vxlet ended it because its liveness probe, startup probe or `postStart` hook failed ([restart.go](../internal/provider/restart.go)). Before each run but the first the shim makes the machine as it was ([fresh_linux.go](../agent/guest/fresh_linux.go)):
+
+| What | After a restart |
+|---|---|
+| Processes of the run before, and those that `kubectl exec` started in the container | Ended. Init has the command in a PID namespace of its own, and all in it goes |
+| `/tmp` and `/run` | As before the first run: what was added is removed. A file of init's there that the command wrote into keeps the change |
+| Volumes, an emptyDir in memory too, also one inside `/tmp` or `/run` | Stay, as in Kubernetes |
+| `/dev/shm` | Stays, as in Kubernetes, where it is the pod's |
+| The pod's address, hostname, boot and kernel settings | Stay |
+| The root disk | **Stays**, with all that the command wrote. In Kubernetes it is new |
+
+`preStop` runs first, and the command has the pod's grace, or the probe's, as when the pod is deleted. After a failed probe it starts again also when it ended with 0 and the policy is `OnFailure`, as the kubelet does it.
+
+The machine itself is started again instead when that is safer:
+
+- its agent or its shim is of a vxlet that did not do so yet, or the pod's configuration is, which then lacks the stop signal;
+- the agent does not answer;
+- a process of the run does not end, as one can that waits for a disk, or belongs to another user than a command that is not root;
+- it is not known what was in `/tmp` and `/run` before the first run, as when there were more than 10,000 files.
+
+Then an emptyDir in memory is lost, and the machine can come up on another worker. A pod with several containers is the exception: the others are not to end with one, so its machine stays, and vxlet's log says what is left. With `restartPolicy: Never` nothing follows, and the machine is stopped.
 
 ## Networking
 

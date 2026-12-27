@@ -89,6 +89,7 @@ These need a cluster where vxlet runs, with `kubectl`, `jq` and `curl`, and `vx`
 | Script | What it proves |
 |---|---|
 | [parity.sh](../test/e2e/parity.sh) | A pod behaves as on another node: logs, `exec`, copying files, port-forward, variables, files, volumes, restarts, probes, grace, Jobs, StatefulSets, and that what vxlet refuses is refused with a reason. |
+| [restart.sh](../test/e2e/restart.sh) | A container that fails its liveness probe or its `postStart` hook, or ends, is started again in its machine: the same address and boot, a volume in memory with its files, an empty `/tmp`, none of the old processes, the right count, exit code and `logs --previous`. |
 | [net.sh](../test/e2e/net.sh) | ClusterIP Services, DNS, headless Services, readiness, a request as the pod's first command, the API server from a pod, and few failures while a replica is replaced. |
 | [relay.sh](../test/e2e/relay.sh) | The kubelet API through the relay, `kubectl top`, and that a caller without rights gets nothing. |
 | [guestbook.sh](../test/e2e/guestbook.sh) | The Kubernetes project's guestbook works from its unchanged manifest. |
@@ -100,7 +101,7 @@ These need a cluster where vxlet runs, with `kubectl`, `jq` and `curl`, and `vx`
 | [move.sh](../test/e2e/move.sh) | A pod moves to another worker under load and keeps its IP, its boot and its restart count, and no request fails. Skipped with one worker. |
 | [controls.sh](../test/e2e/controls.sh) | The checks notice what they are there for: see [below](#tests-that-have-to-fail). |
 
-**Where it stands.** On 25 December 2026 all scripts but `move.sh` passed on one small server, in one round with vxlet v0.1.3 (commit `c891782`) and virtax 0.1.21. The case `private_image` was skipped, since it needs a registry with a password. `move.sh` needs two workers. It passed on 26 December on [two servers with 16 processors](../deploy/two-workers/README.md), with commit `06a0b19` and virtax 0.1.21, and the day before on two small ones with virtax 0.1.18. `forkscale.sh` passed on the two larger servers as well, with the ready-point on both.
+**Where it stands.** On 25 December 2026 all scripts but `move.sh` passed on one small server, in one round with vxlet v0.1.3 (commit `c891782`) and virtax 0.1.21. The case `private_image` was skipped, since it needs a registry with a password. `move.sh` needs two workers. It passed on 26 December on [two servers with 16 processors](../deploy/two-workers/README.md), with commit `06a0b19` and virtax 0.1.21, and the day before on two small ones with virtax 0.1.18. `forkscale.sh` passed on the two larger servers as well, with the ready-point on both. `restart.sh` is newer than that round, and has not run on a real cluster yet.
 
 ## virtual-kubelet's suite for providers
 
