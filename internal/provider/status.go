@@ -34,7 +34,8 @@ func conditions(status corev1.PodStatus, ours bool) []corev1.PodCondition {
 		switch c.Type {
 		case corev1.PodScheduled, corev1.PodReadyToStartContainers, corev1.PodInitialized, corev1.ContainersReady, corev1.PodReady,
 			corev1.PodResizePending, corev1.PodResizeInProgress, // resize.go
-			sleeping.Hibernated: // sleep.go
+			sleeping.Hibernated, // sleep.go
+			Primed:              // prime.go
 			if ours {
 				found = append(found, c)
 			}
@@ -110,6 +111,8 @@ type sight struct {
 	sizing *sizing
 	// asleep says that the pod is asleep, or not ready again since (sleep.go).
 	asleep bool
+	// primed is the condition Primed, and nil when there is nothing new to say of it (prime.go).
+	primed *corev1.PodCondition
 }
 
 // ended says how the main command ended, or nil when it has not.
@@ -321,6 +324,9 @@ func podStatus(pod *corev1.Pod, hostIP string, now metav1.Time, seen sight) core
 	seen.sizing.tell(pod, &pod.Status, &status, now)
 	if seen.asleep || sleeping.Asleep(pod) { // sleep.go
 		set(sleeping.Hibernated, seen.asleep, "Awake", "")
+	}
+	if seen.primed != nil {
+		tellPrimed(&status, *seen.primed, pod.Generation, now)
 	}
 	return status
 }

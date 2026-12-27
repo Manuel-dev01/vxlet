@@ -173,6 +173,8 @@ sequenceDiagram
     V->>F: Reidentify
     F->>F: hostname, machine-id, DNS, old sockets closed, on-fork command
     V->>F: ApplyServices, Probe
+    V->>F: the prime command, if there is one
+    Note over V,F: the fork is Ready
 ```
 
 **The ready-point** is a virtax point of the first replica: its memory and its disk at a moment when its probes passed. There is one for each ReplicaSet and pod template. An optional `vxlet.dev/warmup` command runs before the capture. The point is pinned, so workers keep it at hand. Every fork starts from it, never from another fork.
@@ -209,11 +211,56 @@ A fork that has no identity after 30 seconds is destroyed without running its ho
 
 **What a fork still shares** with its source:
 
-- What the application itself remembered: a hostname it read at the start, an identifier it made up, and the state of its random generators, OpenSSL's among them, so that forks give the same "random" values. vxlet cannot see that. `vxlet.dev/on-fork` is the place to repair it.
+- What the application itself remembered: a hostname it read at the start, an identifier it made up, and the state of its random generators, OpenSSL's among them, so that forks give the same "random" values. vxlet cannot see that. `vxlet.dev/on-fork` is the place to repair it: [below](#random-values).
 - The kernel's `boot_id`.
 - Memory pages that neither has written to since. That is where the saving comes from. It is also a side channel between replicas of the same Deployment, as with any system that shares memory between machines.
 
 **Points are removed** ([sweep.go](../internal/forkscale/sweep.go)) 10 minutes after their ReplicaSet was scaled to nothing, which is what a rollout does to the old one, 5 minutes after the ReplicaSet was deleted, and 30 seconds after a point's inputs are out of date. The 5 minutes are counted by the controller that runs, so after its restart they begin anew. vxlet looks once a minute, which can come on top of each of these times.
+
+### Priming
+
+A fork is Ready before it is fast: its first request touches memory that this machine has not touched before, and on a server that is itself a virtual machine that is slow ([figures](figures.md#why-the-first-request-is-slow)). With the annotation `vxlet.dev/prime` a command runs in each fork first, such as one request to its application ([prime.go](../internal/provider/prime.go)):
+
+```yaml
+vxlet.dev/scale: fork
+vxlet.dev/prime: "curl -sf -o /dev/null http://127.0.0.1:8080/some/usual/request"
+vxlet.dev/prime-when: before-ready   # or after-ready
+```
+
+- **When.** Once the fork has its own identity and Services, and its probes pass for the first time. The command runs in the same way as the warmup, as root in the machine.
+- **`before-ready`** keeps the pod from being Ready until the command has ended. It is for a few replicas whose first answers matter. **`after-ready`** has it Ready at once and primes it behind that. It is for many replicas at a time, where most of them would otherwise wait for their turn.
+- **It does not make the first answer come sooner.** It moves the wait from a user's request to before Ready. It uses processor time and memory that the first requests would have used later.
+- **The queue.** Two forks at a time are primed on each virtax worker, since a nested server maps the pages of all machines one after another. Forks that have no identity yet go first, for up to 30 seconds each. Pods that wait to be Ready go before those that are.
+- **It never fails the fork.** The pod is Ready after a command that fails, one that has not ended after 30 seconds, and one whose answer is lost, as when the machine moves to another worker meanwhile. A pod that has waited 30 seconds for its turn is Ready without. So it is Ready at most a minute later than without the annotation. The events are `PrimeFailed` and `PrimeSkipped`. They do not repeat what the command wrote. With `after-ready` the wait for the turn has no limit, as it keeps nobody.
+- **The first replica is not primed**, nor is any other that started from its image: it has touched its memory itself. Whether its first request after the capture is slower was not measured. A container that is started again is not primed either, since it does not have the memory of another any more.
+- **The condition `vxlet.dev/Primed`** of the pod says how it went, and `kubectl vxlet status` has it in the column `PRIMED`. A pod is told to be Ready in the same status. So a controller that starts anew leaves a pod alone that was Ready or was primed. For one in the middle it runs the command again, which therefore has to stand running twice.
+- **Requests that need other memory** than the prime are still slow the first time. We expect the same after a pod has slept or has moved, and have not measured it. The command does not run again then.
+
+This is tested against a fake virtax only. [prime.sh](../test/e2e/prime.sh) is the test for a real one.
+
+### Random values
+
+Forks go on from the state that a random generator in the application's memory had at the capture, so they give the same "random" values, Python's `random` and OpenSSL's `RAND_bytes` among them. The kernel's (`/dev/urandom`, `getrandom`) differ in each fork. An application that makes keys, tokens or identifiers from generators of its own has to seed them anew. Give it a way to be told, and tell it in `vxlet.dev/on-fork`, which runs before the pod is Ready:
+
+```python
+def reseed(*_):
+    random.seed()                       # from the kernel
+    ssl.RAND_add(os.urandom(32), 32.0)  # has OpenSSL seed its generators anew
+
+signal.signal(signal.SIGHUP, reseed)    # or call it for POST /reseed
+```
+
+```yaml
+vxlet.dev/on-fork: "curl -sf -X POST http://127.0.0.1:8080/reseed"
+```
+
+- A request is better than a signal such as `kill -HUP $(cat /run/app.pid)`: it ends when the generators are seeded, and it fails when they are not. A fork whose on-fork command fails is not used.
+- Do not use `vxlet.dev/prime` for this. A fork serves also when that fails.
+- An application with several processes has to reach each of them. So does one with several generators: NumPy's and PyTorch's have their own `seed`.
+- The endpoint should answer only on `127.0.0.1`, or do no harm when somebody else calls it.
+- What was drawn before the capture is in every fork as well, such as a key made at the start.
+
+[prime.sh](../test/e2e/prime.sh) has a small application with and without this.
 
 ### Copies of one pod
 
@@ -283,7 +330,8 @@ While the controller is away, pods run on, restarts included, and Services keep 
 
 - Two Kubernetes clusters with the same `--cluster` name on one virtax cluster would remove each other's machines.
 - The agent and the controller have to be the same version.
-- An on-fork command can run twice when the controller is killed at the wrong moment.
+- An on-fork or a prime command can run twice when the controller is killed at the wrong moment.
+- The bench has no stage of its own for a prime before Ready: it is in "Services applied and probes passed".
 - A key that is taken out of a Secret or ConfigMap and put back can leave a running pod without that file, if the controller is killed in between, right after it removed the file. Taking the key out and putting it back once more brings it back.
 - Only one controller may run. There is no leader election.
 - vxlet has no metrics endpoint of its own; the times of each pod's start are at `127.0.0.1:9464/debug/timeline`.

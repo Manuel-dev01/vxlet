@@ -510,6 +510,28 @@ trial   running   worker-1   mch_3
 	})
 }
 
+// The column is there only when some pod has a prime command.
+func TestStatusOfPrimes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		at := time.Now()
+		text, err := json.Marshal(report.Status{Node: "virtax-amd64", Cluster: "dev", Version: "v0.1.0", WrittenAt: at, Pods: []report.Pod{
+			{Namespace: "shop", Name: "web-0", Machine: "mch_1", Worker: "worker-0", Phase: "running"},
+			{Namespace: "shop", Name: "web-1", Machine: "mch_2", Worker: "worker-0", Phase: "running", ForkedFrom: "web-0", Prime: "ok", PrimeAt: at.Add(-90 * time.Second)},
+			{Namespace: "shop", Name: "web-2", Machine: "mch_3", Worker: "worker-0", Phase: "running", ForkedFrom: "web-0", Prime: "waiting", PrimeAt: at},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := newRig(t, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: report.Namespace, Name: report.Name}, Data: map[string]string{"virtax-amd64.json": string(text)}})
+		r.want(0, `
+NAME    PHASE     WORKER     MACHINE   FORKED FROM   PRIMED
+web-0   running   worker-0   mch_1     <none>        
+web-1   running   worker-0   mch_2     web-0         ok, 90s ago
+web-2   running   worker-0   mch_3     web-0         waiting
+`, "", "status")
+	})
+}
+
 func TestTablesAsJSON(t *testing.T) {
 	r := newRig(t, written(t, time.Now()))
 	r.want(0, "", "", "points", "-o", "json")

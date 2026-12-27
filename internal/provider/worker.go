@@ -106,6 +106,7 @@ type worker struct {
 	marked    bool      // the pod says which one it was forked from, and its point is gone
 	passed    time.Time // when its probes first passed, unless it served by then
 	serving   bool      // it may be Ready as soon as its probes pass, and is not kept for its capture
+	priming   priming   // prime.go
 
 	times Start // when each step of the pod's start was over
 	kept  bool  // they were kept, once it was ready
@@ -335,6 +336,7 @@ func (w *worker) send(again bool) {
 func (w *worker) run(ctx context.Context) {
 	defer w.stopProber()
 	defer w.unawait()
+	defer w.unprime()
 	retry := firstRetry
 	for ctx.Err() == nil {
 		w.mu.Lock()
@@ -390,6 +392,12 @@ func (w *worker) step(ctx context.Context) (time.Duration, error) {
 	}
 	if removing || ended(pod) {
 		w.part(pod)
+		w.unprime()
+	}
+	if unformed {
+		w.p.primes.forms(w.uid, machine.GetOn(), w.p.formTime)
+	} else {
+		w.p.primes.formed(w.uid)
 	}
 	if removing {
 		w.drop() // or a store could be made after the look for what is left
@@ -650,8 +658,12 @@ func (w *worker) create(ctx context.Context, pod *corev1.Pod) (time.Duration, er
 	}
 	w.waits = nil
 
+	if point != nil {
+		w.p.primes.forms(w.uid, "", w.p.formTime)
+	}
 	err = w.start(ctx, pod, image, objects, point, gets.Label)
 	if err != nil {
+		w.p.primes.formed(w.uid)
 		w.drop()
 	}
 	if failed, ok := errors.AsType[forkFailed](err); ok && point != nil {
@@ -723,6 +735,7 @@ func (w *worker) start(
 	for _, skipped := range making.plan.Skipped {
 		w.event(corev1.EventTypeWarning, skipped.Event, "%s", skipped.Message)
 	}
+	w.primeAsked(pod)
 	w.log.Info("made the machine", "machine", machine.GetId(), "point", point.GetId())
 	if point != nil {
 		chaos.At("fork.after-create")
@@ -955,6 +968,7 @@ func (w *worker) watch(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 			after, err = w.serve(ctx, pod, machine, &seen)
 		}
 		after = min(after, w.keep(pod, machine, &seen))
+		w.prime(pod, machine, &seen)
 		w.dozes(pod, machine, &seen) // sleep.go
 		if seen.ready && w.times.Ready.IsZero() {
 			w.times.Ready = time.Now()
@@ -974,6 +988,7 @@ func (w *worker) watch(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 		seen.started, seen.message = true, "the machine is hibernated"
 	case modelpb.Phase_PHASE_STOPPED:
 		w.stopProber()
+		w.unprimed(&seen)
 		w.boot, w.runAt, w.anew, w.resume = "", 0, time.Time{}, nil
 		if w.kill != nil {
 			seen.why = w.kill.why
@@ -1227,6 +1242,7 @@ func (w *worker) clear(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 				w.prober.Terminating()
 				w.serves(&seen)
 				w.keep(pod, machine, &seen)
+				w.keepUnprimed(&seen)
 				w.tell(seen)
 			}
 			w.lastWords(ctx, machine)

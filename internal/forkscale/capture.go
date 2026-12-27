@@ -582,24 +582,13 @@ func (s *Scaler) warmUp(ctx context.Context, rs owner, c *candidate, machine *cl
 	if command == "" || c.warmed || machine.GetLabels()[LabelWarmup] == warmupDone {
 		return nil
 	}
-	// The cluster ends the command in time. This is for when its answer does not come.
-	running, cancel := context.WithTimeout(ctx, warmupTime+callTime)
-	defer cancel()
-	// What it writes is not looked at: it can hold secrets.
-	result, err := s.Virtax.Exec(running, c.machine, []string{"sh", "-c", command}, client.ExecOptions{Timeout: warmupTime, MaxOutput: 1})
-	var why string
+	why, err := Shell(ctx, s.Virtax, c.machine, command, warmupTime, callTime)
 	switch {
 	case ctx.Err() != nil:
 		return fmt.Errorf("%w: it is about to stop", errDropped)
-	case running.Err() != nil:
-		why = fmt.Sprintf("it had not ended after %v", warmupTime)
 	case err != nil:
 		return fmt.Errorf("the warmup of the replica %s: %w", c.pod.Name, err)
-	case result.Signal != "":
-		why = fmt.Sprintf("it was ended by the signal %s, which also happens after %v", result.Signal, warmupTime)
-	case result.Code != 0:
-		why = fmt.Sprintf("it exited with code %d", result.Code)
-	default:
+	case why == "":
 		c.warmed = true
 		return nil
 	}

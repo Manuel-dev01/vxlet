@@ -15,7 +15,6 @@ import (
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
 	"github.com/Manuel-dev01/vxlet/internal/chaos"
 	"github.com/Manuel-dev01/vxlet/internal/forkscale"
-	sleeping "github.com/Manuel-dev01/vxlet/internal/idle"
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
@@ -98,8 +97,7 @@ func (w *worker) keep(pod *corev1.Pod, machine *clusterpb.Placed, seen *sight) t
 		return idle
 	}
 	// One that sleeps served before, and so did one that was Ready with an earlier controller.
-	served := w.slumber.slept || sleeping.Asleep(pod) || len(pod.Status.ContainerStatuses) > 0 && pod.Status.ContainerStatuses[0].Ready
-	if served || !w.scales(pod) || forks(machine) {
+	if w.served(pod) || !w.scales(pod) || forks(machine) {
 		w.serving = true
 		return idle
 	}
@@ -165,6 +163,7 @@ func (w *worker) form(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 		w.mu.Unlock()
 		w.last = machine
 		w.times.Identified = time.Now()
+		w.p.primes.formed(w.uid)
 		if !forksPod(pod) {
 			w.p.Forks.Forked(pod, machine.GetLabels()[state.LabelPoint], nil)
 		}

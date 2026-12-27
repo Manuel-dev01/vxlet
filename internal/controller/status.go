@@ -44,6 +44,7 @@ func tell(cfg Config, pods corev1listers.PodLister, p *provider.Provider, forks 
 		}
 		for _, pod := range all {
 			one := report.Pod{Namespace: pod.Namespace, Name: pod.Name, UID: string(pod.UID)}
+			one.Prime, one.PrimeAt = provider.PrimeOf(pod)
 			if machine := machines[one.UID]; machine != nil {
 				one.Machine, one.Worker, one.ForkedFrom = machine.GetId(), machine.GetOn(), machine.GetLabels()[state.LabelForkedFrom]
 				one.Phase = strings.ToLower(strings.TrimPrefix(machine.GetPhase().String(), "PHASE_"))

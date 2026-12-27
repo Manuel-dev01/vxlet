@@ -139,12 +139,23 @@ func runStatus(ctx context.Context, c *call, args []string) error {
 	}
 	now := time.Now()
 	nodes := newTable(view{}, "NODE", "CLUSTER", "VERSION", "WRITTEN")
-	pods := newTable(v, "NAME", "PHASE", "WORKER", "MACHINE", "FORKED FROM")
+	primes := slices.ContainsFunc(status.Nodes, func(node report.Status) bool {
+		return slices.ContainsFunc(node.Pods, func(p report.Pod) bool { return p.Prime != "" })
+	})
+	head := []string{"NAME", "PHASE", "WORKER", "MACHINE", "FORKED FROM"}
+	if primes { // most clusters have none
+		head = append(head, "PRIMED")
+	}
+	pods := newTable(v, head...)
 	moves := newTable(v, "MOVED POD", "FROM", "TO", "HELD STILL", "AGE", "ERROR")
 	for _, node := range status.Nodes {
 		nodes.row("", node.Node, node.Cluster, node.Version, age(node.WrittenAt, now)+" ago")
 		for _, p := range node.Pods {
-			pods.row(p.Namespace, p.Name, p.Phase, p.Worker, p.Machine, p.ForkedFrom)
+			row := []string{p.Name, p.Phase, p.Worker, p.Machine, p.ForkedFrom}
+			if primes {
+				row = append(row, primed(p, now))
+			}
+			pods.row(p.Namespace, row...)
 		}
 		for _, m := range node.Moves {
 			still := none
@@ -170,6 +181,14 @@ func runStatus(ctx context.Context, c *call, args []string) error {
 		}
 	}
 	return nil
+}
+
+// primed is how the prime command of a pod went, and how long ago that was over.
+func primed(p report.Pod, now time.Time) string {
+	if p.Prime == "" || p.Prime == "waiting" {
+		return p.Prime
+	}
+	return p.Prime + ", " + age(p.PrimeAt, now) + " ago"
 }
 
 func printJSON(w io.Writer, what any) error {

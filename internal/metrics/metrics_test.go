@@ -106,12 +106,13 @@ func TestAgentCalls(t *testing.T) {
 func TestCounts(t *testing.T) {
 	m := metrics.New("v1.2")
 	check(t, m, metricstest.Values{ // before anything happened
-		`vxlet_build_info{version="v1.2"}`:                1,
-		`vxlet_pod_create_seconds_count{mode="fork"}`:     0,
-		`vxlet_forkscale_points{state="pinned"}`:          0,
-		`vxlet_forkscale_forks_total{outcome="failed"}`:   0,
-		`vxlet_forkscale_forks_total{outcome="no-point"}`: 0,
-		`vxlet_gc_removed_total{kind="store"}`:            0,
+		`vxlet_build_info{version="v1.2"}`:                    1,
+		`vxlet_pod_create_seconds_count{mode="fork"}`:         0,
+		`vxlet_forkscale_points{state="pinned"}`:              0,
+		`vxlet_forkscale_forks_total{outcome="failed"}`:       0,
+		`vxlet_forkscale_forks_total{outcome="no-point"}`:     0,
+		`vxlet_forkscale_prime_seconds_count{outcome="late"}`: 0,
+		`vxlet_gc_removed_total{kind="store"}`:                0,
 	})
 	m.PodReady(true, 125*time.Millisecond)
 	m.PodReady(true, 375*time.Millisecond)
@@ -119,22 +120,26 @@ func TestCounts(t *testing.T) {
 	m.Captured(3 * time.Second)
 	m.Forked(metrics.ForkOK)
 	m.Forked(metrics.ForkUnavailable)
+	m.Primed(metrics.PrimeOK, 3*time.Second)
+	m.Primed(metrics.PrimeSkipped, 30*time.Second)
 	m.Removed(metrics.KindPod)
 	m.Points([]report.Point{{State: "ready"}, {State: "pinned"}, {State: "pinned"}, {State: "invalid"}})
 	m.Points([]report.Point{{State: "pinned"}, {State: "capturing"}})
 	check(t, m, metricstest.Values{
-		`vxlet_pod_create_seconds_count{mode="fork"}`:        2,
-		`vxlet_pod_create_seconds_sum{mode="fork"}`:          .5,
-		`vxlet_pod_create_seconds_count{mode="cold"}`:        1,
-		"vxlet_forkscale_capture_seconds_sum":                3,
-		`vxlet_forkscale_forks_total{outcome="ok"}`:          1,
-		`vxlet_forkscale_forks_total{outcome="failed"}`:      0,
-		`vxlet_forkscale_forks_total{outcome="unavailable"}`: 1,
-		`vxlet_gc_removed_total{kind="pod"}`:                 1,
-		`vxlet_forkscale_points{state="capturing"}`:          1,
-		`vxlet_forkscale_points{state="ready"}`:              0,
-		`vxlet_forkscale_points{state="pinned"}`:             1,
-		`vxlet_forkscale_points{state="invalid"}`:            0,
+		`vxlet_pod_create_seconds_count{mode="fork"}`:            2,
+		`vxlet_pod_create_seconds_sum{mode="fork"}`:              .5,
+		`vxlet_pod_create_seconds_count{mode="cold"}`:            1,
+		"vxlet_forkscale_capture_seconds_sum":                    3,
+		`vxlet_forkscale_forks_total{outcome="ok"}`:              1,
+		`vxlet_forkscale_forks_total{outcome="failed"}`:          0,
+		`vxlet_forkscale_forks_total{outcome="unavailable"}`:     1,
+		`vxlet_forkscale_prime_seconds_sum{outcome="ok"}`:        3,
+		`vxlet_forkscale_prime_seconds_count{outcome="skipped"}`: 1,
+		`vxlet_gc_removed_total{kind="pod"}`:                     1,
+		`vxlet_forkscale_points{state="capturing"}`:              1,
+		`vxlet_forkscale_points{state="ready"}`:                  0,
+		`vxlet_forkscale_points{state="pinned"}`:                 1,
+		`vxlet_forkscale_points{state="invalid"}`:                0,
 	})
 }
 
