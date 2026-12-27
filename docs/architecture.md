@@ -207,7 +207,7 @@ What was measured on two workers is in [bench/README.md](../bench/README.md#load
 
 ## When a worker dies
 
-virtax calls a worker dead that has said nothing for 30 seconds (`dead_after`). Kubernetes does not see it, as all workers are one node, so vxlet does what Kubernetes does for a node ([dead.go](../internal/provider/dead.go)). What vxlet does here is tested against a fake virtax only; [deadworker.sh](../test/e2e/deadworker.sh) is the test for two servers.
+virtax calls a worker dead that has said nothing for 30 seconds (`dead_after`). Kubernetes does not see it, as all workers are one node, so vxlet does what Kubernetes does for a node ([dead.go](../internal/provider/dead.go)). [deadworker.sh](../test/e2e/deadworker.sh) tests it on two servers. It passed on 27 December 2026 with virtax 0.1.22, once with the second server frozen for 73 seconds and once with its power cut and the server started again 72 seconds later. Its pods were not ready 25 to 36 seconds after the server was gone. With a toleration of 40 seconds, a Deployment had its four replicas again after about 70. A worker that only loses its network has not been tested.
 
 **What virtax says, and what it does not.** The machines of a dead worker [stay assigned to it](https://docs.virtax.dev/setup/worker-failure), in the phase that it last told, and cannot be started on another worker. A disk is a block of one machine at a time, and stays so as long as that machine exists. virtax's documentation names nothing that stops the machines of a worker that is only cut off. They may run on, and vxlet never takes them for stopped.
 

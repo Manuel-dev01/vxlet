@@ -192,7 +192,7 @@ And these follow from the design:
 
 - **A pod needs its whole memory limit free on a worker at the moment it starts**, although it then uses only what it touches. That is virtax's rule for new machines. Until there is room the pod waits, and the event `NoRoom` says so. Give pods a realistic limit.
 - Forks repeat the random values of generators that the application seeded before the capture, OpenSSL's among them: [see above](#how-it-works).
-- When a worker dies, vxlet does not notice: its pods may go on being shown as ready, and nothing replaces them until they are deleted.
+- When a worker dies, its pods are not ready as soon as virtax says so, about half a minute later. Those of a Deployment without volumes are then replaced on another worker, after five minutes unless the pod says otherwise. Pods with a volume, and those of a StatefulSet, wait until the worker is back: nobody can say that the old one does not run any more. See [architecture.md](docs/architecture.md#when-a-worker-dies).
 - A pod with several containers always starts from its images, never by fork.
 - A fork shares memory only until it writes to it, so what a replica costs grows as it works.
 - Live migration needs two or more workers that share a storage pool. Sessions of `kubectl exec` and `logs -f` with the pod end when it moves; connections to the pod itself stay open.

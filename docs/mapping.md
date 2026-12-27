@@ -57,7 +57,8 @@ A machine has one size, so requests and limits become one number: the container'
 | a memory limit above the largest worker | Warning | The pod gets its request, or 1 GiB if it has none of its own. Event `MemoryLimitCapped`. |
 | `resizePolicy` | Applied in part | A machine whose first container has one can grow to twice its size, for `cpu` and `memory` each on its own. No container is started again for a resize, not even with `RestartContainer`. |
 | `resources` changed while the pod runs (`kubectl patch --subresource resize`) | Applied in part | The machine grows without a restart, within the room that it got when it was made. Its memory grows in steps of 128 MiB. **It never gets smaller**: the pod then keeps what it has, and its condition `PodResizePending` has the reason `Infeasible` and says why. So it does for more than twice the size, and for the limits of a container other than the first. While a worker has no room the reason is `Deferred`, and vxlet asks again every minute. A pod that sleeps gets its new size when it wakes. |
-| `resources` for `ephemeral-storage`, huge pages, devices, and `claims` | Warning for a limit | Not applied. |
+| `resources` for `ephemeral-storage` | Applied in part | The scheduler counts requests against the [size of the storage pool](architecture.md#the-node). A limit is not applied, with a warning. |
+| `resources` for huge pages, devices, and `claims` | Warning for a limit | Not applied. |
 | `runtimeClassName` | Warning | Not applied. |
 | `overhead` | No notice | |
 
@@ -155,7 +156,7 @@ A pod's boundary is the virtual machine. The security context is about the insid
 vxlet aims to refuse or to warn of what it does not do. For these fields it does neither yet:
 
 - `supplementalGroupsPolicy`;
-- `overhead`, `resources.claims`, and requests other than `cpu` and `memory`;
+- `overhead`, `resources.claims`, and requests other than `cpu`, `memory` and `ephemeral-storage`;
 - `recursiveReadOnly`;
 - a CPU limit above the largest worker, which is lowered.
 
