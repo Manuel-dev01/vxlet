@@ -20,6 +20,7 @@ type containers struct {
 	mu      sync.Mutex
 	running map[string]chan struct{} // closed when the run is over
 	ends    map[string][]int32
+	left    string // why the main command's runs are not over for good
 }
 
 func (c *containers) MakeCgroups() error                             { return nil }
@@ -95,6 +96,11 @@ func (c *containers) end(name string, code, signal int32) error {
 		}
 		runs.End(time.Now(), code, signal, "")
 		runs.Held = name == "" && guest.Ending(c.root, c.boot())
+		if name == "" {
+			c.mu.Lock()
+			runs.Left = c.left
+			c.mu.Unlock()
+		}
 	})
 	if over != nil { // only once it is written down, as a shim ends
 		c.mu.Lock()
@@ -113,6 +119,13 @@ func (m *Machine) ContainerEnds(container string, codes ...int32) {
 		m.kernel.ends = map[string][]int32{}
 	}
 	m.kernel.ends[container] = codes
+}
+
+// Leaves has the shim of the main command say why a run that has ended is not over for good.
+func (m *Machine) Leaves(why string) {
+	m.kernel.mu.Lock()
+	defer m.kernel.mu.Unlock()
+	m.kernel.left = why
 }
 
 // EndContainer ends the run of a container that goes on.
