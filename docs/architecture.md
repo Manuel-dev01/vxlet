@@ -118,8 +118,30 @@ A new pod does not become Ready before it has the table. Endpoints that are read
 | headless Services, `ExternalName` | Work through DNS alone |
 | `sessionAffinity` | Applied |
 | `internalTrafficPolicy: Local` | Not applied; vxlet's log says so |
-| node ports, external IPs, load balancers | Not applied; vxlet's log says so |
+| node ports, load balancers | Applied by virtax's public ports: [see below](#services-from-outside) |
+| `externalTrafficPolicy: Local` | Applied: one pod gets all, with the client's address |
+| `loadBalancerSourceRanges` | Applied, IPv4 only, to all ports of the Service |
+| `externalIPs`, `healthCheckNodePort` | Not applied; vxlet's log says so of the first |
 | SCTP, IPv6 | Not supported |
+
+### Services from outside
+
+This part is tested against a fake virtax, and its rules on a real kernel. [expose.sh](../test/e2e/expose.sh) is the test for a real cluster, and has not been run yet.
+
+A virtax public port is a TCP or UDP port of a public address that leads to one port of one machine. A Service of type NodePort or LoadBalancer gets one for each of its ports ([internal/expose](../internal/expose/expose.go)). One of the Service's ready pods is the **entry**: the public port leads to its machine, and its agent sends each new connection on to one of the endpoints, by the table that it has anyway. The port on the machine is the node port plus 32768, so a pod cannot listen on 62768 to 65535 itself.
+
+- **The entry stays** for as long as it can be one, since to lead a public port elsewhere breaks the connections that are open through it. That also goes for connections to other pods, when only the entry goes.
+- **When the entry is deleted, is not ready or falls asleep,** the port leads to another ready pod as soon as Kubernetes tells vxlet. When its worker dies, that is only after the 30 seconds that virtax takes to notice, and until then what comes in is dropped.
+- **An endpoint sees the entry's address** and not the client's, as with kube-proxy. With `externalTrafficPolicy: Local` the public port leads straight to the container's port of one pod, which sees the client and gets all of the connections.
+- **A public port is taken only once a pod can be the entry**, and released when the Service goes or changes its type, also when that happened while vxlet was away.
+- **Pods that sleep** are woken by a connection from outside too, over TCP. A pod that is awake has to be the entry then: another one of the namespace, or one of `kube-system`, such as CoreDNS. The port stays with it after the pods woke, as the first connection goes through it.
+- **Pods made before the agent could do this** cannot spread connections. One of them gets all, and the event `OnePodServes` says so.
+
+A **LoadBalancer** also gets the port of the Service itself, if a range in virtax's configuration gives out that number. `status.loadBalancer` has the address only while that port answers. With a range such as 30000 to 32767, port 80 cannot be had: the status stays empty, and the event `PublicPortNotGiven` names the address and node port that do answer. A Service with a `loadBalancerClass` other than `vxlet.dev/public-port` keeps its node ports and is otherwise left alone.
+
+`loadBalancerSourceRanges` holds for the node ports as well. When it names only IPv6, nobody is let in and the Service gets no public port (event `NoSourceRange`). A port that something else holds, such as that of the k3s API, is never touched, and the event `PublicPortTaken` says who has it.
+
+`--public-range` names the range to use, and `none` turns all of this off.
 
 **DNS** is the cluster's own CoreDNS, reached through its ClusterIP. The agent writes `resolv.conf` with the search domains of the pod's namespace.
 
@@ -215,7 +237,7 @@ With virtax 0.1.22 on two servers, one of them frozen for 83 seconds, a machine 
 
 | | What happens |
 |---|---|
-| At once | Each pod on the worker is not ready, so its Services send it nothing. The event `WorkerDead` and the message of the pod's `Ready` condition name the worker, and the event says whether the pod will be replaced. |
+| At once | Each pod on the worker is not ready, so its Services send it nothing, and a public port that led to it leads to another pod. The event `WorkerDead` and the message of the pod's `Ready` condition name the worker, and the event says whether the pod will be replaced. |
 | After the pod's toleration for `node.kubernetes.io/unreachable`, 300 seconds by default | A pod of a ReplicaSet without persistent volumes is deleted, with the event `ReplacedOnDeadWorker`, if there is another worker for the next one. The ReplicaSet makes another at once. As with a node that Kubernetes cannot reach, the old one may still run. |
 | Never | Pods of a StatefulSet, pods with a persistent volume, and pods that belong to no ReplicaSet, those of Jobs among them, are not replaced. |
 | A deleted pod | It stays in `Terminating` until the worker is back, and says why in an event every half hour. |
@@ -257,6 +279,7 @@ While the controller is away, pods run on, restarts included, and Services keep 
 
 ## What is known to be missing
 
+- An Ingress. A Service is reached by address and port only, over IPv4.
 - Two Kubernetes clusters with the same `--cluster` name on one virtax cluster would remove each other's machines.
 - The agent and the controller have to be the same version.
 - An on-fork command can run twice when the controller is killed at the wrong moment.

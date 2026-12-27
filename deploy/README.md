@@ -83,6 +83,16 @@ vxlet makes one virtax disk of each image. It removes such a disk when no pod an
 
 Docker Hub allows only so many downloads an hour from one address without an account. Rented servers can share an outgoing address with others, who may have used them up: the installation then stops with `TOOMANYREQUESTS`. Wait an hour, or take a server with another address.
 
+**Services of type NodePort and LoadBalancer** are reached from outside by virtax's public ports ([how](../docs/architecture.md#services-from-outside); tested against a fake virtax only). **They are then open to the internet**, unless the provider's firewall or `loadBalancerSourceRanges` says otherwise.
+
+- The range `ports` in `cluster.toml` has to give out Kubernetes' node ports, 30000 to 32767, as in the example. Open them in the provider's firewall too. A range that also gives out 80 and 443 lets a LoadBalancer have these, but not on an address where a range for hosts uses them. A range without `only` gives out every port, 22 among them.
+- `--public-range NAME` takes ports of that range alone, and `--public-range none` of none: no Service is reached from outside then.
+- `--public-address ADDRESS` is for servers whose public address is not on their card, as in many clouds. It is what `status.loadBalancer` and the events say. virtax knows only the address on the card.
+- `kubectl describe service` has the events that say which port was opened, or why not. `vx port list --label vxlet.dev/role=public-port` lists the ports.
+- On a cluster's only server, a public port does not answer from the server itself.
+
+If vxlet has a kubeconfig with fewer rights than that of `k3s-up.sh`, it now also needs `patch` on `services/status`.
+
 For PersistentVolumeClaims and snapshots, go on with [csi/README.md](csi/README.md).
 
 To have a Deployment scale by fork, put the annotation `vxlet.dev/scale: fork` on its pod template (`spec.template.metadata.annotations`). The first replica starts from the image, and the others from its memory. `kubectl describe pod` says which pod a replica was forked from, and the ReplicaSet's events say why when its pods cannot be forked.
@@ -125,7 +135,7 @@ curl -s http://127.0.0.1:9464/metrics | grep ^vxlet_
 | `vxlet_agent_call_errors_total` | counter | `rpc` | Calls of the agent in a pod's machine that failed, such as `Status` or `ApplyServices`. Some are usual: a machine that starts is asked before its agent is there. Those that vxlet cancelled are not in it |
 | `vxlet_service_table_version` | gauge | | The version of the newest table of Services. It is the time that the table was made, in milliseconds since 1970 |
 | `vxlet_service_table_push_seconds` | histogram | | How long it took to give one pod that table |
-| `vxlet_gc_removed_total` | counter | `kind` | What was removed because it belonged to nothing any more: `pod` (all that was left of a pod that Kubernetes no longer has), `store` (of a Secret or ConfigMap that is gone), `point` (a ready-point of no more use) or `image` (the disk of an image that nothing has needed for an hour, or for as long as `--unused-images` says). What goes with a pod that is deleted in the usual way is not in it |
+| `vxlet_gc_removed_total` | counter | `kind` | What was removed because it belonged to nothing any more: `pod` (all that was left of a pod that Kubernetes no longer has), `store` (of a Secret or ConfigMap that is gone), `point` (a ready-point of no more use), `port` (a public port that no Service asks for, or not any more) or `image` (the disk of an image that nothing has needed for an hour, or for as long as `--unused-images` says). What goes with a pod that is deleted in the usual way is not in it |
 | `vxlet_build_info` | gauge | `version` | Always 1, with the version of vxlet that runs |
 
 No label has the name of a pod, an object or an image, or the text of an error. The kubelet API is another listener and does not have these metrics; the CPU and memory of the pods are there, for metrics-server.

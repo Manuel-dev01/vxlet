@@ -89,7 +89,18 @@ A machine has one size, so requests and limits become one number: the container'
 | `hostPID`, `hostIPC` | Refused | `UnsupportedPodSpec` |
 | `shareProcessNamespace` | Warning | Not applied as such: all processes of a pod's machine are in one process namespace. |
 
-What becomes of the fields of a Service is in [architecture.md](architecture.md#networking).
+What becomes of the fields of a Service is in [architecture.md](architecture.md#networking). Of those that have it reached from outside:
+
+| Field | | |
+|---|---|---|
+| `type: NodePort`, `nodePort` | Applied | A virtax public port of the same number, which virtax's configuration has to give out. Tested against a fake virtax only, as all of this table. |
+| `type: LoadBalancer` | Applied | The node ports, and the Service's own port if virtax gives that number out. `status.loadBalancer` has an address only when it does. |
+| `externalTrafficPolicy` | Applied | `Local`: one pod gets all connections, and sees the client's address. |
+| `loadBalancerSourceRanges` | Applied | IPv4 only. The node ports are restricted too. |
+| `loadBalancerIP` | Applied | The public address to take the ports of. |
+| `loadBalancerClass` | Applied | None or `vxlet.dev/public-port`. Another class is left to others, but its node ports are served. |
+| `allocateLoadBalancerNodePorts: false` | In part | Without a node port one pod gets all connections. |
+| `externalIPs`, `healthCheckNodePort` | Not applied | |
 
 ## Volumes
 

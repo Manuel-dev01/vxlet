@@ -183,7 +183,7 @@ These do not work:
 
 - `kubectl attach`;
 - making a running pod smaller, or more than twice as large as it started. Growing it works without a restart, when its first container was made with a `resizePolicy`; the pod's status says why a change was not made;
-- reaching a Service from outside the cluster: node ports, external IPs and load balancers. `kubectl port-forward` works;
+- `externalIPs` of a Service, and an Ingress over virtax's own hosts. Services of type NodePort and LoadBalancer are reached [by virtax's public ports](docs/architecture.md#services-from-outside); that is tested against a fake virtax and not on a cluster yet;
 - `internalTrafficPolicy: Local` on a Service, and Services over SCTP or IPv6;
 - NetworkPolicies, which are not enforced;
 - a size limit of an `emptyDir` at `/run`, where virtax's init keeps files of its own.
