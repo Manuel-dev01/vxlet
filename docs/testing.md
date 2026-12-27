@@ -11,7 +11,24 @@ vxlet is tested at four levels: without a cluster, against a real Kubernetes API
 | [virtual-kubelet's suite](#virtual-kubelets-suite-for-providers) | real | real | a cluster with vxlet |
 | [Part of the conformance tests](#a-part-of-kubernetes-conformance-tests) | real | real | a cluster with vxlet, `e2e.test` |
 
-There is no workflow that runs the tests on each push. They are run by hand.
+## On GitHub, and on a server of your own
+
+Two workflows run the tests. Neither has run on GitHub yet.
+
+- [test.yml](../.github/workflows/test.yml), on each push and pull request: `make lint`, the unit tests of both Go modules, and the [crash suite](#crashes) with a real API server and a fake virtax.
+- [real.yml](../.github/workflows/real.yml), on each push to `main`, once a week and by hand: it installs virtax 0.1.22 on GitHub's runner itself, starts k3s and vxlet, and runs `forkscale.sh`, `parity.sh`, `containers.sh` and `restart.sh`, then `net.sh`, `relay.sh` and `guestbook.sh` while there is time. The run's summary has a table of the suites, and its artifact `logs` has the logs of vxlet, virtax and the pods, without keys.
+
+[hack/ci-real.sh](../hack/ci-real.sh) does all that `real.yml` does, and is made to work on any empty Ubuntu server with KVM, a kernel of 6.17 or later, 8 GB of memory and 45 GB of free disk:
+
+```sh
+hack/ci-real.sh                              # everything
+hack/ci-real.sh --no-tests                   # until the first pod has run, to try vxlet by hand
+hack/ci-real.sh --suites "parity restart"    # some of the scripts
+```
+
+Take a server that you can throw away: virtax has no uninstaller. The script checks virtax's files against the release's `SHA256SUMS`, and with `GH_TOKEN` set also that virtax's own workflow built them. It builds the images of the agent and the relay from the tree and serves them from a registry on the server's loopback, `127.0.0.1:5000`, so nothing is published. When a step fails, the last lines name it with its reason; run it again and it goes on with what is there.
+
+**What it does not prove:** speed. A runner is a small virtual machine, so its machines are virtual ones inside another. Moves need a second worker, and requests from outside need another computer: neither is tried.
 
 ## Unit tests
 

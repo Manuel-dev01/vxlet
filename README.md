@@ -154,6 +154,8 @@ A cold figure is the median of 5 runs. A fork's is the median over 16 *ready-poi
 ## Tests
 On 25 December 2026, all of them on commit `c891782` but those for live moves. The other suites on a real cluster ran on one small server, itself a virtual machine (4 processors, 8 GB), with virtax 0.1.21 and k3s v1.37.4. [docs/testing.md](docs/testing.md) says what each proves, what it does not, and how to run it.
 
+To see it on a real virtax: [a workflow](.github/workflows/real.yml) installs virtax on GitHub's runner and runs suites there, [another](.github/workflows/test.yml) runs those that need none, and `hack/ci-real.sh` does the first on an empty Ubuntu server of yours with one command.
+
 | Suite | Against | Passed | Failed | Notes |
 |---|---|---|---|---|
 | Unit | a fake virtax | all | 0 | `go test` in both Go modules |
