@@ -56,7 +56,7 @@ func sameStatus(a, b corev1.PodStatus) bool {
 			is.Conditions = append(is.Conditions, corev1.PodCondition{Type: c.Type, Status: c.Status, Reason: c.Reason, Message: c.Message})
 		}
 		slices.SortFunc(is.Conditions, func(a, b corev1.PodCondition) int { return cmp.Compare(a.Type, b.Type) })
-		for _, c := range slices.Concat(s.InitContainerStatuses, s.ContainerStatuses) {
+		for _, c := range slices.Concat(s.InitContainerStatuses, s.ContainerStatuses, s.EphemeralContainerStatuses) {
 			is.ContainerStatuses = append(is.ContainerStatuses, corev1.ContainerStatus{
 				Name: c.Name, State: c.State, LastTerminationState: c.LastTerminationState, Ready: c.Ready, RestartCount: c.RestartCount,
 				Image: c.Image, ImageID: c.ImageID, ContainerID: c.ContainerID, Started: c.Started,
@@ -106,6 +106,9 @@ type sight struct {
 	forked bool
 	// beside is the same for the containers besides the main one; nil when nothing is known of them.
 	beside map[string]besideSight
+	// ephemeral is the same for the ephemeral ones, and ephemerals what the agent does not know of them.
+	ephemeral  map[string]besideSight
+	ephemerals ephemeralSight
 	// restarts is how often the container was started again since the last sight, other than after one that
 	// said again.
 	restarts int32
@@ -284,6 +287,7 @@ func podStatus(pod *corev1.Pod, hostIP string, now metav1.Time, seen sight) core
 		container = status.ContainerStatuses[0]
 		container.Ready = len(unready) == 0
 	}
+	status.EphemeralContainerStatuses = ephemeralStatuses(pod, now, up, seen)
 	if seen.expired {
 		status.Phase, status.Reason, status.Message = corev1.PodFailed, reasonExpired, seen.why
 	}

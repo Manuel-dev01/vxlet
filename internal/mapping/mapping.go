@@ -368,7 +368,6 @@ func leftOut(pod *corev1.Pod) (fields []string) {
 	note(spec.ShareProcessNamespace != nil && *spec.ShareProcessNamespace, "shareProcessNamespace")
 	note(spec.SetHostnameAsFQDN != nil && *spec.SetHostnameAsFQDN, "setHostnameAsFQDN")
 	note(spec.RuntimeClassName != nil, "runtimeClassName")
-	note(len(spec.EphemeralContainers) > 0, "ephemeralContainers")
 	for _, container := range slices.Concat(spec.InitContainers, spec.Containers) {
 		if s := container.SecurityContext; s != nil {
 			note(s.SELinuxOptions != nil, "%s: securityContext.seLinuxOptions", container.Name)
@@ -376,7 +375,6 @@ func leftOut(pod *corev1.Pod) (fields []string) {
 			note(s.AppArmorProfile != nil, "%s: securityContext.appArmorProfile", container.Name)
 			note(s.ProcMount != nil && *s.ProcMount != corev1.DefaultProcMount, "%s: securityContext.procMount", container.Name)
 		}
-		note(container.TTY || container.Stdin, "%s: stdin and tty", container.Name)
 		for _, mount := range container.VolumeMounts {
 			note(mount.MountPropagation != nil && *mount.MountPropagation != corev1.MountPropagationNone, "%s: mountPropagation of %s", container.Name, mount.Name)
 		}

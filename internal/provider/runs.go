@@ -179,7 +179,7 @@ type follower struct {
 // their runs apart.
 func (w *worker) await(agent agentv1.AgentClient, run *agentv1.Run, digest string) {
 	started, ended := run.GetStartedUnixMs(), run.GetEndedUnixMs()
-	if !several(w.pod()) {
+	if pod := w.pod(); !several(pod) && len(pod.Spec.EphemeralContainers) == 0 {
 		digest = ""
 	}
 	if f := w.follower; f != nil {

@@ -24,6 +24,7 @@ import (
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
 	"github.com/Manuel-dev01/vxlet/internal/chaos"
 	"github.com/Manuel-dev01/vxlet/internal/forkscale"
+	sleeping "github.com/Manuel-dev01/vxlet/internal/idle"
 	"github.com/Manuel-dev01/vxlet/internal/inside"
 	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/internal/state"
@@ -131,18 +132,19 @@ type worker struct {
 	prober    *inside.Prober
 	endProber func()
 
-	runsAnew bool             // this controller saw the container run, and dropped the log of a run before
-	logged   bool             // the log was kept
-	logTries time.Time        // when it was first tried to keep it
-	quoted   map[int64]string // the ends of the logs of the last runs that failed, by when they began
-	farewell runs             // what the agent said last of a container that is being stopped
-	silent   bool             // the agent did not answer while the container was being stopped
-	halt     halt
-	inPlace  bool  // the container can be started again without its machine, by the agent's last word
-	kill     *kill // set while the container is stopped to be started again
-	down     bool  // the machine was seen stopped, and not since to be on its way up
-	several  others
-	sizing   sizing
+	runsAnew   bool             // this controller saw the container run, and dropped the log of a run before
+	logged     bool             // the log was kept
+	logTries   time.Time        // when it was first tried to keep it
+	quoted     map[int64]string // the ends of the logs of the last runs that failed, by when they began
+	farewell   runs             // what the agent said last of a container that is being stopped
+	silent     bool             // the agent did not answer while the container was being stopped
+	halt       halt
+	inPlace    bool  // the container can be started again without its machine, by the agent's last word
+	kill       *kill // set while the container is stopped to be started again
+	down       bool  // the machine was seen stopped, and not since to be on its way up
+	several    others
+	ephemerals ephemerals
+	sizing     sizing
 	// ended is when it ended, while it waits to be started again.
 	ended     time.Time
 	crashes   crashes
@@ -226,12 +228,16 @@ func (w *worker) seen(pod *corev1.Pod) {
 	news := !equality.Semantic.DeepEqual(conditions(pod.Status, false), conditions(w.latest.Status, false)) ||
 		pod.Annotations[state.AnnotationMoveTo] != w.latest.Annotations[state.AnnotationMoveTo] ||
 		!resourcesOf(pod).equal(resourcesOf(w.latest))
+	more := len(pod.Spec.EphemeralContainers) != len(w.latest.Spec.EphemeralContainers)
 	differs := !sameStatus(pod.Status, w.latest.Status)
 	if pod.Annotations[state.AnnotationMoveTo] == "" {
 		w.unaskedAt = time.Now()
 	}
 	w.mu.Unlock()
-	if news {
+	if more && sleeping.Sleeps(pod) {
+		w.toWake() // sleep.go
+	}
+	if news || more {
 		w.wake()
 	}
 	if differs { // most often because the last status is still on its way
@@ -300,6 +306,7 @@ func (w *worker) tell(seen sight) {
 		w.mu.Unlock()
 		return
 	}
+	seen.ephemerals = w.ephemerals.sight()
 	seen.image, seen.images, seen.sizing = w.image, w.several.images, &w.sizing
 	status := podStatus(w.latest, w.p.Cluster.HostIP, metav1.Now().Rfc3339Copy(), seen) // as exact as Kubernetes keeps it
 	if w.told && !drifted && equality.Semantic.DeepEqual(status, w.latest.Status) {
@@ -402,6 +409,7 @@ func (w *worker) step(ctx context.Context) (time.Duration, error) {
 	}
 	if removing {
 		w.drop() // or a store could be made after the look for what is left
+		w.settles()
 	}
 	if unformed && (removing || w.doomed == nil && expired(pod)) {
 		// Whatever is in it is still the pod it was forked from. No hook and no signal may have it say goodbye.
@@ -816,6 +824,8 @@ func (w *worker) imageOf(ctx context.Context, pod *corev1.Pod, container *corev1
 	path := "spec.containers{" + container.Name + "}"
 	if slices.ContainsFunc(pod.Spec.InitContainers, func(c corev1.Container) bool { return c.Name == container.Name }) {
 		path = "spec.initContainers{" + container.Name + "}"
+	} else if slices.ContainsFunc(pod.Spec.EphemeralContainers, func(c corev1.EphemeralContainer) bool { return c.Name == container.Name }) {
+		path = "spec.ephemeralContainers{" + container.Name + "}"
 	}
 	began, told := time.Now(), make(chan struct{})
 	timer := time.AfterFunc(w.p.pullTime, func() {
@@ -1080,6 +1090,7 @@ func (w *worker) serve(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 		w.quote(call, pod, machine, seen.runs.last)
 		w.await(agent, seen.runs.now(), status.GetRunsDigest())
 		w.tend(call, agent, config.Token, pod, machine, status, seen)
+		w.debugs(call, pod, machine, status, seen)
 	}
 	seen.unstarted = seen.runs.now() == nil
 	w.inPlace = err == nil && restartsInPlace(status, config, machine)

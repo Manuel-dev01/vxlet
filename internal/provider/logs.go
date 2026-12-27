@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -57,11 +58,10 @@ func (w *worker) keepLog(ctx context.Context, machine *clusterpb.Placed, most ti
 		w.log.Warn("the container's log could not be kept", "error", err)
 		return false
 	}
-	if pod := w.pod(); several(pod) {
-		for _, container := range mapping.Besides(pod) {
-			if err := w.p.streams.Of(container.Name).KeepLog(ctx, machine.GetId(), w.p.logPath(w.uid, container.Name)); err != nil {
-				w.log.Warn("a container's log could not be kept", "container", container.Name, "error", err) // it may never have run
-			}
+	pod := w.pod()
+	for _, container := range slices.Concat(mapping.Besides(pod), mapping.Ephemerals(pod)) {
+		if err := w.p.streams.Of(container.Name).KeepLog(ctx, machine.GetId(), w.p.logPath(w.uid, container.Name)); err != nil {
+			w.log.Warn("a container's log could not be kept", "container", container.Name, "error", err) // it may never have run
 		}
 	}
 	w.logged = true

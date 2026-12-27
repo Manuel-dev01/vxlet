@@ -199,6 +199,8 @@ func TestManagedMain(t *testing.T) {
 		{"groups", func(p *corev1.Pod, _ *corev1.Container) {
 			p.Spec.SecurityContext = &corev1.PodSecurityContext{SupplementalGroups: []int64{9}, FSGroup: ptr(int64(8))}
 		}, &agentv1.ConfigContainer{Name: "web", Workdir: "/", Groups: []int64{9, 8}}},
+		{"an input and a terminal", func(_ *corev1.Pod, k *corev1.Container) { k.Stdin, k.StdinOnce, k.TTY = true, true, true },
+			&agentv1.ConfigContainer{Name: "web", Workdir: "/", Stdin: true, StdinOnce: true, TTY: true}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			plan := mustPlan(t, input(c.change))
@@ -267,7 +269,7 @@ func TestWhatIsLeftOutIsTold(t *testing.T) {
 		}}},
 	}}
 	want := []string{
-		"securityContext.seccompProfile", "shareProcessNamespace", "first: securityContext.seLinuxOptions", "main: stdin and tty",
+		"securityContext.seccompProfile", "shareProcessNamespace", "first: securityContext.seLinuxOptions",
 	}
 	if got := leftOut(pod); !slices.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
