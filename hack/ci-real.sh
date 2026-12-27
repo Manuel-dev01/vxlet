@@ -537,6 +537,7 @@ finish() {
     find "$LOGS" -mindepth 1 ! -name summary.md -delete
     echo "the logs could not be searched for keys, and were removed"
   fi
+  touch "$LOGS/.searched" # the workflow publishes no logs without it
   echo
   cat "$LOGS/summary.md"
   echo

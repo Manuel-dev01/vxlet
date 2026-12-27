@@ -1,0 +1,79 @@
+# What needs no virtax: the checks of the code, the unit tests, and the crash suite against a real Kubernetes API
+# server with a fake virtax. real.yml runs vxlet on a real one.
+name: test
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: test-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  lint:
+    name: gofmt, vet, staticcheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          # The Makefile is in it so that each job has a cache of its own: what they build differs.
+          cache-dependency-path: |
+            go.sum
+            virtax-go/go.sum
+            Makefile
+      - name: Install staticcheck, in the Makefile's version
+        run: go install "honnef.co/go/tools/cmd/staticcheck@$(sed -n 's/^STATICCHECK_VERSION := //p' Makefile)"
+      - run: make lint
+
+  unit:
+    name: go test, both modules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            virtax-go/go.sum
+      - run: make test
+
+  chaos:
+    name: crashes, on a real API server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ENVTEST: v1.37.0
+      # From envtest-releases.yaml of kubernetes-sigs/controller-tools.
+      ENVTEST_SHA512: 1d1c453633b72c161a5d5a886cde7ac850be1a2ac796a9e1d4ffacacc64868295bdd2d57aa66cd0c158f5ce510f5dfe3fbc61ac21bd3dcfb875bd70658aa663a
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            test/chaos/*.go
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/envtest.tar.gz
+          key: envtest-${{ env.ENVTEST }}-linux-amd64
+      - name: etcd and kube-apiserver
+        run: |
+          [ -f ~/envtest.tar.gz ] || curl -fsSL --retry 5 -o ~/envtest.tar.gz \
+            "https://github.com/kubernetes-sigs/controller-tools/releases/download/envtest-$ENVTEST/envtest-$ENVTEST-linux-amd64.tar.gz"
+          echo "$ENVTEST_SHA512  $HOME/envtest.tar.gz" | sha512sum -c -
+          mkdir -p "$RUNNER_TEMP/envtest"
+          tar -xzf ~/envtest.tar.gz -C "$RUNNER_TEMP/envtest" --strip-components=2
+          echo "KUBEBUILDER_ASSETS=$RUNNER_TEMP/envtest" >> "$GITHUB_ENV"
+      - run: go test ./test/chaos -v -count=1 -timeout 25m
