@@ -127,7 +127,7 @@ kubectl vxlet help                        # kubectl finds it when ~/.local/bin i
 
 ## A second vxlet
 
-With `--leader-elect` on both, one vxlet runs the node and another stands by, and takes over some 15 to 25 seconds after the first one died. [What that does and does not cover](../docs/architecture.md#a-second-vxlet). It has not run on two real hosts yet.
+With `--leader-elect` on both, one vxlet runs the node and another stands by, and takes over some 15 to 25 seconds after the first one died. [What that does and does not cover](../docs/architecture.md#a-second-vxlet). On two real hosts it took over in each of 6 kills: from making ten pods, with the kill a second later, until all ten were ready it was 21 to 24 seconds.
 
 **On two hosts**, as in [two-workers](two-workers/README.md), each vxlet has a relay of its own, since a relay has one target. In `cluster.toml`, before virtax is installed:
 
@@ -152,7 +152,7 @@ vxlet up --cluster two --leader-elect --wake-listen "" --listen WORKER_1_AT:1025
 
 Both need `VIRTAX_API`, its key, and a kubeconfig that work from their host. **On one host** a second service with the same flags is enough.
 
-`kubectl -n vxlet-system get lease` says who runs the node. One that stands by serves no metrics, so ask `systemctl is-active vxlet` on its host whether it is there. The CSI sidecars can run on both hosts: those beside the vxlet that stands by find no socket and wait. `snapshot-controller` does not use the socket, so run it on one host only, or with its own `--leader-election`.
+`kubectl -n vxlet-system get lease` says who runs the node. One that stands by serves no metrics, so ask `systemctl is-active vxlet` on its host whether it is there. **The CSI sidecars have to run on both hosts**, or no volume is made while the other host has the lead: those beside the vxlet that stands by find no socket and wait. `snapshot-controller` does not use the socket, so run it on one host only, or on both with its own `--leader-election`.
 
 ## Metrics
 

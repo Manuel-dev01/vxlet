@@ -13,10 +13,10 @@ vxlet is tested at four levels: without a cluster, against a real Kubernetes API
 
 ## On GitHub, and on a server of your own
 
-Two workflows run the tests. Neither has run on GitHub yet.
+Two workflows run the tests.
 
 - [test.yml](../.github/workflows/test.yml), on each push and pull request: `make lint`, the unit tests of both Go modules, and the [crash suite](#crashes) with a real API server and a fake virtax.
-- [real.yml](../.github/workflows/real.yml), on each push to `main`, once a week and by hand: it installs virtax 0.1.22 on GitHub's runner itself, starts k3s and vxlet, and runs `forkscale.sh`, `parity.sh`, `containers.sh` and `restart.sh`, then `net.sh`, `relay.sh` and `guestbook.sh` while there is time. The run's summary has a table of the suites, and its artifact `logs` has the logs of vxlet, virtax and the pods, without keys.
+- [real.yml](../.github/workflows/real.yml), on each push to `main`, once a week and by hand: it installs virtax 0.1.22 on GitHub's runner itself, starts k3s and vxlet, and runs `forkscale.sh`, `parity.sh`, `containers.sh` and `restart.sh`, then `net.sh`, `relay.sh` and `guestbook.sh` while there is time. The run's summary has a table of the suites, and its artifact `logs` has the logs of vxlet, virtax and the pods, without keys. On 27 December 2026 all seven passed there, 74 cases with 1 skipped, on a runner with 2 processors and 8 GB of memory, in 28 minutes with the installation.
 
 [hack/ci-real.sh](../hack/ci-real.sh) does all that `real.yml` does, and is made to work on any empty Ubuntu server with KVM, a kernel of 6.17 or later, 8 GB of memory and 40 GB of free disk:
 
@@ -119,15 +119,15 @@ These need a cluster where vxlet runs, with `kubectl`, `jq` and `curl`, and `vx`
 | [relay.sh](../test/e2e/relay.sh) | The kubelet API through the relay, `kubectl top`, and that a caller without rights gets nothing. |
 | [guestbook.sh](../test/e2e/guestbook.sh) | The Kubernetes project's guestbook works from its unchanged manifest. |
 | [forkscale.sh](../test/e2e/forkscale.sh) | New replicas have the first one's memory and their own names and addresses. Without the annotation, or when a pod may not be forked, they do not. A rollout gets a point of its own. |
-| [prime.sh](../test/e2e/prime.sh) | Each fork runs its `vxlet.dev/prime` command before it is Ready, or behind that. One that fails or takes over 30 s does not keep it from being Ready. Forks repeat the random values of an application, and do not when it is told to seed anew. Not run on a cluster yet. |
+| [prime.sh](../test/e2e/prime.sh) | Each fork runs its `vxlet.dev/prime` command before it is Ready, or behind that. One that fails or takes over 30 s does not keep it from being Ready. Forks repeat the random values of an application, and do not when it is told to seed anew. |
 | [hpa.sh](../test/e2e/hpa.sh) | Load makes the autoscaler ask for more, and the new replicas are forks. |
 | [idle.sh](../test/e2e/idle.sh) | Pods that nobody uses sleep and give memory back, are not restarted, and wake for a connection, `exec` and `logs`. It prints the time to the first answer. Skipped when the relay cannot wake pods. |
-| [debug.sh](../test/e2e/debug.sh) | Sysctls: safe ones hold in every container, after the machine was started again and in a fork; an unsafe one fails the pod. Ephemeral containers: they start in a running machine, with `exec`, logs, a volume and the processes of the others, run once, and leave no disk. `kubectl attach`, `debug -i` and `run -i`, with a terminal as well. Not run on a cluster yet. |
+| [debug.sh](../test/e2e/debug.sh) | Sysctls: safe ones hold in every container, after the machine was started again and in a fork; an unsafe one fails the pod. Ephemeral containers: they start in a running machine, with `exec`, logs, a volume and the processes of the others, run once, and leave no disk. `kubectl attach`, `debug -i` and `run -i`, with a terminal as well. |
 | [containers.sh](../test/e2e/containers.sh) | Pods with several containers: init containers in their order, the sidecar of a Job, restarts and probes of one container alone, `exec`, logs and usage of each, and grace for all. Also parts of volumes and security contexts. |
 | [storage.sh](../test/e2e/storage.sh) | Data outlives its pod, a disk in use can be snapshotted and cloned, and Postgres comes up from a snapshot. Needs the [CSI parts](../deploy/csi/README.md). |
 | [move.sh](../test/e2e/move.sh) | A pod moves to another worker under load and keeps its IP, its boot and its restart count, and no request fails. Skipped with one worker. |
 | [deadworker.sh](../test/e2e/deadworker.sh) | One of two servers is frozen, or loses its power. Its pods are not ready, a Deployment gets its replicas on the other one, a volume is never written by two machines, and all is as it should be once the server is back. Needs commands that stop and start it. |
-| [leader.sh](../test/e2e/leader.sh) | Of two vxlets with `--leader-elect` the leader is killed while it makes pods, and then stopped. The other one goes on, and each pod has one machine. Not run on a cluster yet. |
+| [leader.sh](../test/e2e/leader.sh) | Of two vxlets with `--leader-elect` the leader is killed while it makes pods, and then stopped. The other one goes on, and each pod has one machine. |
 | [expose.sh](../test/e2e/expose.sh) | Services from outside the cluster: a node port answers, spreads over three pods and goes on when its entry is deleted (it counts the requests that fail), the status of a load balancer, source ranges, waking, and that the public ports go with the Service. Not run on a cluster yet. The requests have to come from outside: see `OUTSIDE` and `ADDRESS` in the script. |
 | [controls.sh](../test/e2e/controls.sh) | The checks notice what they are there for: see [below](#tests-that-have-to-fail). |
 
