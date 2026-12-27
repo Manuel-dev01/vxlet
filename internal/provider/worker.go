@@ -124,6 +124,7 @@ type worker struct {
 
 	// The run of the container, as far as this controller knows it.
 	boot      string         // the guest's boot, and
+	unheard   bool           // nothing was told of a run in it, though an earlier controller saw the container run
 	waited    int64          // when the last run began after which an event told of a wait
 	runAt     int64          // when the run of its command began that was seen last, 0 before one was, and
 	follower  *follower      // what waits for its end
@@ -1016,7 +1017,7 @@ func (w *worker) watch(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 	case modelpb.Phase_PHASE_STOPPED:
 		w.stopProber()
 		w.unprimed(&seen)
-		w.boot, w.runAt, w.anew, w.resume = "", 0, time.Time{}, nil
+		w.boot, w.unheard, w.runAt, w.anew, w.resume = "", false, 0, time.Time{}, nil
 		if w.kill != nil {
 			seen.why = w.kill.why
 		}
@@ -1197,7 +1198,14 @@ func (w *worker) look(pod *corev1.Pod, status *agentv1.PodStatus, seen *sight) {
 		return // the pod removed what is known of it, and that says nothing of the command
 	}
 	again := w.runAt != 0 && last.GetStartedUnixMs() != w.runAt
-	if w.boot == "" && last != nil && len(pod.Status.ContainerStatuses) > 0 { // with no controller there
+	first := w.boot == "" || w.unheard
+	if w.unheard = first && last == nil && known(pod) != nil; w.unheard && !booted {
+		// An earlier controller saw it run, and this one knows of no run yet: the machine may have booted just now, and the
+		// command begins in a moment. Whether that is another run is seen then.
+		w.boot = status.GetBootId()
+		return
+	}
+	if first && last != nil && len(pod.Status.ContainerStatuses) > 0 { // with no controller there
 		before := pod.Status.ContainerStatuses[0]
 		booted = !seen.forked && seen.runs.rebooted(before)
 		again = before.State.Running != nil && seen.runs.since(before.State.Running.StartedAt, before.RestartCount) > 0

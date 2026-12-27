@@ -16,6 +16,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	clienttesting "k8s.io/client-go/testing"
 
+	"github.com/Manuel-dev01/vxlet/agent/guest"
+	"github.com/Manuel-dev01/vxlet/agent/guest/guesttest"
 	"github.com/Manuel-dev01/vxlet/internal/csi"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
@@ -171,6 +173,47 @@ func TestDeadWorker(t *testing.T) {
 			r.happened("Normal WorkerBack")
 			if n := r.status(web).ContainerStatuses[0].RestartCount; n != c.restarts {
 				t.Errorf("%d restarts, want %d", n, c.restarts)
+			}
+		})
+	}
+}
+
+// The leader's server dies, and another controller begins before virtax knows of the death. The machine starts again with
+// its worker, and its agent answers before the command has begun. That is a restart that the new controller has to count,
+// though it never saw the first run.
+func TestLeaderDiesWithTheWorker(t *testing.T) {
+	for name, change := range map[string]func(*corev1.Pod){
+		"without a probe": func(*corev1.Pod) {},
+		"with a probe":    func(pod *corev1.Pod) { pod.Spec.Containers[0].ReadinessProbe = probeBy("ready") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, fakecontrol.Workers("worker-1", "worker-2"))
+			r.commands("ready")
+			r.boots = func(m *guesttest.Machine) { m.Runs(func(*guest.Runs) {}) } // no command has begun yet
+			pod := podOf("db", change)
+			r.create(pod)
+			r.runs(func(runs *guest.Runs) { runs.Begin(time.Now()) })
+			r.ready(pod)
+			on := r.on("db")
+			time.Sleep(1100 * time.Millisecond) // two runs never begin in one second
+
+			r.cluster.Override("Inside.Call", func(context.Context, proto.Message) (proto.Message, error) {
+				return nil, fakecontrol.OutcomeUnknown("the worker does not answer")
+			})
+			r.restart()
+			time.Sleep(300 * time.Millisecond)
+			r.cluster.LoseWorker(on)
+			r.cluster.Override("Inside.Call", nil)
+			r.notReady(pod, on)
+			r.cluster.RebootWorker(on)
+			r.happened("Normal WorkerBack")
+			time.Sleep(500 * time.Millisecond) // the controller has asked the agent by now
+			r.runs(func(runs *guest.Runs) { runs.Begin(time.Now()) })
+			r.until("the restart is counted", func() bool { return r.container(pod).RestartCount == 1 })
+			r.ready(pod)
+			if n := r.container(pod).RestartCount; n != 1 {
+				t.Errorf("%d restarts, want 1", n)
 			}
 		})
 	}
