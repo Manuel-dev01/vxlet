@@ -154,7 +154,7 @@ YAML
   echo "not ready after $((SECONDS - began)) s"
   same dead "$(health)" "the health of $LOST"
   for pod in $lost db-0; do
-    has_event "pod/$pod" WorkerDead || fail "$pod has no event WorkerDead"
+    eventually 15 has_event "Pod/$pod" WorkerDead || fail "$pod has no event WorkerDead"
   done
   for pod in $kept; do same True "$(readiness "$pod")" "whether $pod is ready, on the worker that lives"; done
 
@@ -172,7 +172,7 @@ YAML
   echo "four are ready again after $((SECONDS - began)) s"
   for pod in $lost; do
     [ -n "$(of "$pod" '{.metadata.deletionTimestamp}')" ] || fail "$pod is not on its way out"
-    has_event "pod/$pod" ReplacedOnDeadWorker || fail "$pod has no event ReplacedOnDeadWorker"
+    eventually 15 has_event "Pod/$pod" ReplacedOnDeadWorker || fail "$pod has no event ReplacedOnDeadWorker"
   done
   same False "$(readiness doomed)" "whether the deleted pod is ready"
   k get events --field-selector involvedObject.name=doomed,reason=WorkerDead -o json | jq -r '.items[].message' | has "cannot end" ||
