@@ -75,12 +75,12 @@ Add these to `cluster.toml` and apply it with `virtax-install up`. On a single s
 [[cluster.host_services]]                      # carries kubelet connections to vxlet
 name   = "vxlet-kubelet"
 at     = "10.64.255.250"
-image  = "ghcr.io/manuel-dev01/vxlet-kubelet-relay:v0.1.3"
+image  = "ghcr.io/manuel-dev01/vxlet-kubelet-relay:v0.1.4"
 config = { target = "127.0.0.1:10250" }
 
 [[cluster.guest_services]]                     # runs in every pod's machine
 name    = "vxlet-agent"
-image   = "ghcr.io/manuel-dev01/vxlet-agent:v0.1.3"
+image   = "ghcr.io/manuel-dev01/vxlet-agent:v0.1.4"
 command = ["/agent"]
 hooks   = ["before-capture", "after-start-from-point", "after-wake"]
 ```

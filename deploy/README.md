@@ -14,10 +14,10 @@ git clone https://github.com/Manuel-dev01/vxlet ~/vxlet && cd ~/vxlet
 deploy/preflight.sh                       # goes on only when nothing is missing
 ```
 
-**2. The images of the relay and the agent.** `cluster.toml.example` names the published ones, `v0.1.3`: go on with step 3. Only with changes of your own to the agent or the relay do you need images of your own, and before virtax, because adding them later means stopping every machine. In a fork of this repository GitHub builds and pushes both:
+**2. The images of the relay and the agent.** `cluster.toml.example` names the published ones, `v0.1.4`: go on with step 3. Only with changes of your own to the agent or the relay do you need images of your own, and before virtax, because adding them later means stopping every machine. In a fork of this repository GitHub builds and pushes both:
 
 ```bash
-TAG=v0.1.3                                # never reuse a tag; the workflow refuses to
+TAG=v0.1.4                                # never reuse a tag; the workflow refuses to
 gh workflow run images.yml -f tag=$TAG && sleep 5 && gh run watch
 ```
 
@@ -31,7 +31,7 @@ cat ~/.ssh/id_ed25519.pub >> ~/.ssh/authorized_keys
 IP=$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p'); CARD=$(ip -4 route get 1.1.1.1 | sed -n 's/.* dev \([^ ]*\).*/\1/p')
 ssh -o StrictHostKeyChecking=accept-new $USER@$IP sudo -n true
 mkdir -p ~/virtax-one && cd ~/virtax-one
-R=https://storage.googleapis.com/virtax-releases/releases/0.1.21
+R=https://storage.googleapis.com/virtax-releases/releases/0.1.22
 curl -fsSLO $R/virtax-install-linux-x86_64 && curl -fsSL $R/SHA256SUMS | grep ' virtax-install-linux-x86_64$' | sha256sum -c -
 mv virtax-install-linux-x86_64 virtax-install && chmod +x virtax-install
 sed "s/SSH_USER/$USER/; s/SERVER_IP/$IP/g; s/OUTSIDE_CARD/$CARD/" ~/vxlet/deploy/cluster.toml.example > cluster.toml
@@ -45,7 +45,7 @@ Copy `~/virtax-one/.virtax-state` somewhere safe and private: it holds the clust
 **4. vx**
 
 ```bash
-curl -fsSL https://storage.googleapis.com/virtax-releases/install-vx.sh | VIRTAX_VERSION=0.1.21 sh
+curl -fsSL https://storage.googleapis.com/virtax-releases/install-vx.sh | VIRTAX_VERSION=0.1.22 sh
 echo "export VIRTAX_API=$IP; export VIRTAX_API_KEY=\"\$(cat ~/virtax-one/.virtax-state/api-key)\"" >> ~/.bashrc && . ~/.bashrc
 vx node list && vx host-service list
 ```
