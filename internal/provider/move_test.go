@@ -222,6 +222,7 @@ func TestMoveAcrossRestart(t *testing.T) {
 				r.cluster.HoldMoves(fakecontrol.MoveGoes)
 				r.cluster.Idle()
 			}
+			before := len(r.cluster.Calls("Machine.Moving")) // none, if it was stopped at once
 			r.restart()
 			now, err := r.kube.CoreV1().Pods("default").Get(t.Context(), "web", metav1.GetOptions{})
 			if err != nil {
@@ -229,7 +230,7 @@ func TestMoveAcrossRestart(t *testing.T) {
 			}
 			_ = r.CreatePod(t.Context(), now)
 			if !at.goes {
-				r.until("it is followed", func() bool { return len(r.cluster.Calls("Machine.Moving")) > 1 })
+				r.until("it is followed", func() bool { return len(r.cluster.Calls("Machine.Moving")) > before })
 				r.cluster.HoldMoves(fakecontrol.MoveGoes)
 			}
 			if all := r.said(at.says); len(all) != 1 {
