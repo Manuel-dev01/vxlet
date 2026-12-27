@@ -125,7 +125,7 @@ spec:
       containers:
       - name: main
         image: $BUSYBOX
-        command: [sh, -c, 'echo started >>/data/starts; while :; do date +%s >>/data/ticks; sleep 0.2; done']
+        command: [sh, -c, 'echo started >>/data/starts; sync; while :; do date +%s >>/data/ticks; sleep 0.2; done']
         volumeMounts: [{name: data, mountPath: /data}]
   volumeClaimTemplates:
   - metadata: {name: data}
@@ -133,6 +133,7 @@ spec:
 YAML
     eventually 60 k get pod vol-0 >/dev/null 2>&1
     ready vol-0
+    eventually 20 k exec vol-0 -- grep -q . /data/ticks # so it has written what it does not want to lose
     to_lost vol-0
     uid=$(of vol-0 '{.metadata.uid}')
   else
