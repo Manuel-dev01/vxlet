@@ -411,7 +411,7 @@ case_liveness() {
 }
 
 case_resources() {
-  sleeper sized "    resources: {limits: {cpu: '2', memory: 768Mi}}"
+  sleeper sized "    resources: {requests: {cpu: 100m}, limits: {cpu: '2', memory: 768Mi}}" # a server of two has less than two to give
   ready sized
   same 2 "$(k exec sized -- nproc)" "the processors"
   local kib

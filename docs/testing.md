@@ -18,7 +18,7 @@ Two workflows run the tests. Neither has run on GitHub yet.
 - [test.yml](../.github/workflows/test.yml), on each push and pull request: `make lint`, the unit tests of both Go modules, and the [crash suite](#crashes) with a real API server and a fake virtax.
 - [real.yml](../.github/workflows/real.yml), on each push to `main`, once a week and by hand: it installs virtax 0.1.22 on GitHub's runner itself, starts k3s and vxlet, and runs `forkscale.sh`, `parity.sh`, `containers.sh` and `restart.sh`, then `net.sh`, `relay.sh` and `guestbook.sh` while there is time. The run's summary has a table of the suites, and its artifact `logs` has the logs of vxlet, virtax and the pods, without keys.
 
-[hack/ci-real.sh](../hack/ci-real.sh) does all that `real.yml` does, and is made to work on any empty Ubuntu server with KVM, a kernel of 6.17 or later, 8 GB of memory and 45 GB of free disk:
+[hack/ci-real.sh](../hack/ci-real.sh) does all that `real.yml` does, and is made to work on any empty Ubuntu server with KVM, a kernel of 6.17 or later, 8 GB of memory and 40 GB of free disk:
 
 ```sh
 hack/ci-real.sh                              # everything
