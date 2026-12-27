@@ -1,0 +1,164 @@
+# What `vxlet up` may do in Kubernetes, with all of its features. deploy/rbac-up.sh applies this and writes a kubeconfig
+# for it. TestRights in test/chaos runs vxlet with exactly these rights, and fails when the API server refuses it
+# anything, and when a right here is not used.
+#
+# It is a role of its own and not that of a node (system:node:virtax-amd64), which may read only the Secrets of its own
+# pods. That is the better limit, but such an identity can neither list Secrets and ConfigMaps, as vxlet's caches do, nor
+# read ReplicaSets, change Services or a pod's annotations, or approve its own certificate, and vxlet needs all of these.
+#
+# So this is not a harmless account. Who has its kubeconfig can read every Secret and ask for a token of every service
+# account, and so gets the rights of the mightiest of those. Keep it like the admin's. What is won: a mistake of vxlet's
+# cannot make workloads, change Secrets or roles, or remove anything but pods; the API server's audit log tells it from the
+# admin; and it can be taken away alone.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: vxlet-system
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: vxlet
+  namespace: vxlet-system
+# No pod uses it: vxlet runs on a host.
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: vxlet
+rules:
+  # The pods of its node. RBAC cannot tell them from those of others. patch is for annotations: what a pod was forked
+  # from, a move that is done, what it used before it slept. delete is for pods that have ended, and those of a dead worker.
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch, patch, delete]
+  - apiGroups: [""]
+    resources: [pods/status]
+    verbs: [patch]
+  # Variables, files and pull secrets of pods, in every namespace that has one.
+  - apiGroups: [""]
+    resources: [configmaps, secrets]
+    verbs: [list, watch]
+  # The token that each pod has as a file.
+  - apiGroups: [""]
+    resources: [serviceaccounts/token]
+    verbs: [create]
+  # The disks of a pod's volumes.
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims, persistentvolumes]
+    verbs: [list, watch]
+  # The table of Services in each machine. patch is for the annotation vxlet.dev/wake-ports of Services whose pods sleep.
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [list, watch, patch]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [list, watch]
+  # The address of a load balancer.
+  - apiGroups: [""]
+    resources: [services/status]
+    verbs: [patch]
+  # Scale-out by fork, and sleep: how many replicas there are to be.
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [list, watch]
+  # An event that repeats is patched.
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+  # Its own node. create cannot be limited to a name.
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [nodes]
+    resourceNames: [virtax-amd64, virtax-arm64]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [nodes/status]
+    resourceNames: [virtax-amd64, virtax-arm64]
+    verbs: [patch]
+  # The certificate of its kubelet API, which it asks for and approves itself. The signer signs for kubelets and nothing
+  # else, but for any of them.
+  - apiGroups: [certificates.k8s.io]
+    resources: [certificatesigningrequests]
+    verbs: [create, get]
+  - apiGroups: [certificates.k8s.io]
+    resources: [certificatesigningrequests/approval]
+    verbs: [update]
+  - apiGroups: [certificates.k8s.io]
+    resources: [signers]
+    resourceNames: [kubernetes.io/kubelet-serving]
+    verbs: [approve]
+  # Who calls the kubelet API, and whether they may: as in the ClusterRole system:auth-delegator.
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
+    verbs: [create]
+  - apiGroups: [authorization.k8s.io]
+    resources: [subjectaccessreviews]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: vxlet
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: vxlet}
+subjects:
+  - {kind: ServiceAccount, name: vxlet, namespace: vxlet-system}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: vxlet
+  namespace: vxlet-system
+rules:
+  # What kubectl vxlet shows. create cannot be limited to a name, here and below.
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [vxlet-status]
+    verbs: [patch]
+  # Which vxlet runs the node, with --leader-elect.
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [vxlet-virtax-amd64, vxlet-virtax-arm64]
+    verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: vxlet
+  namespace: vxlet-system
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: vxlet}
+subjects:
+  - {kind: ServiceAccount, name: vxlet, namespace: vxlet-system}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: vxlet
+  namespace: kube-node-lease
+rules:
+  # The sign of life of its node.
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [virtax-amd64, virtax-arm64]
+    verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: vxlet
+  namespace: kube-node-lease
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: vxlet}
+subjects:
+  - {kind: ServiceAccount, name: vxlet, namespace: vxlet-system}
