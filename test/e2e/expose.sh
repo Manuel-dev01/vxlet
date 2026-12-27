@@ -197,8 +197,11 @@ case_source_ranges() {
   k delete service few >/dev/null
 }
 
+lazy_is_off() { vx machine list --label "vxlet.dev/namespace=$NS" --json | jq -e '[.machines[] | select((.labels["vxlet.dev/pod"] // "") | startswith("lazy-")) | .phase] == ["hibernated"]' >/dev/null; }
+
 # A connection from outside wakes pods, by way of a pod that is awake: CoreDNS, when the namespace has none.
 case_wakes() {
+  need_vx
   servers lazy 1 "vxlet.dev/idle-after: ${AFTER}s"
   service lazy lazy NodePort
   local at took
@@ -209,7 +212,8 @@ case_wakes() {
     [ $SECONDS -lt $end ] || fail "the pod does not sleep"
     sleep 1
   done
-  sleep 2
+  # The condition is there before the machine is off, and a request in between keeps the pod awake.
+  eventually 60 lazy_is_off
   took=$(from_outside "curl -sS -m 60 -o /dev/null -w '%{time_total}' http://$at/") || fail "no answer from pods that sleep"
   result "measured first answer from outside after sleep: $took s"
   k delete deployment,service lazy >/dev/null
