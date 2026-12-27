@@ -197,6 +197,23 @@ func TestMoves(t *testing.T) {
 	w.left(t)
 }
 
+func TestMovesThatAreCalledOff(t *testing.T) {
+	n := 0
+	w := movable(t, func(m *report.Move) {
+		if n++; n == 2 {
+			m.Error, m.To = "worker-2 did not take the last of the machine", m.From
+		}
+	})
+	if err := w.moves(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if of := w.samplesOf(t); len(of[figureMoved]) != 2 || len(of[figureStayed]) != 1 || len(of[figureRequests]) != 3 {
+		t.Errorf("samples %v", of)
+	}
+	w.prints(t, "| 2 | 12 ms | 12 ms |", "| 3 of 3000 | 31 ms | 2 of 2 |", "going on where it was: 1 more moves")
+	w.left(t)
+}
+
 func TestMovesThatFail(t *testing.T) {
 	for name, c := range map[string]struct {
 		end  func(*report.Move)

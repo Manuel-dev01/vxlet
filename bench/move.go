@@ -26,8 +26,17 @@ const (
 	figureFailed   = "move.failed_requests" // of these
 	figureWorst    = "move.worst_request"   // the slowest of these
 	figureSame     = "move.same"            // 1 when the pod, its address and its restarts are what they were
+	figureStayed   = "move.called_off"      // 1 for a move that virtax called off: the pod went on where it was
 	modeMove       = "move"
 )
+
+// maxCalledOff is how many moves in a row may be called off before something is taken to be wrong.
+const maxCalledOff = 3
+
+// calledOff is why a move did not take place.
+type calledOff string
+
+func (c calledOff) Error() string { return "vxlet did not move it: " + string(c) }
 
 // moves has the one pod of the Deployment move from worker to worker, while requests go to it.
 func (b *bench) moves(ctx context.Context) error {
@@ -55,10 +64,17 @@ func (b *bench) moves(ctx context.Context) error {
 		return err
 	}
 	defer remove()
-	for i := range b.runs {
-		if err := b.move(ctx, out, pods, from, i); err != nil {
+	for i, stayed := 0, 0; i < b.runs; i++ {
+		err := b.move(ctx, out, pods, from, i)
+		if _, off := errors.AsType[calledOff](err); off && stayed+1 < maxCalledOff {
+			b.log.Warn("not moved", "run", i, "error", err)
+			stayed++
+			continue
+		}
+		if err != nil {
 			return fmt.Errorf("move %d: %w", i, err)
 		}
+		stayed = 0
 	}
 	return nil
 }
@@ -88,7 +104,8 @@ func (b *bench) move(ctx context.Context, out *results, pods *watched, from *cor
 
 	stop := b.loads(ctx, from)
 	moved, err := b.askMove(ctx, before, to)
-	if err == nil {
+	off, stayed := errors.AsType[calledOff](err)
+	if err == nil || stayed {
 		err = wait(ctx, b.around)
 	}
 	sent, failed := stop()
@@ -103,18 +120,25 @@ func (b *bench) move(ctx context.Context, out *results, pods *watched, from *cor
 	if now.UID == before.UID && now.Status.PodIP == before.Status.PodIP && restarts(now) == restarts(before) && isReady(now) {
 		same = 1
 	}
-	b.log.Info("moved", "run", run, "from", moved.From, "to", moved.To, "failed", sent.Failed, "sent", sent.Sent, "same", same == 1)
 	sample := func(figure string, value float64, unit string) error {
 		return out.sample(sample{Figure: figure, Mode: modeMove, From: 1, N: 1, Run: run, Value: value, Unit: unit, Pod: before.Name, T: time.Now().UTC()})
 	}
+	requests := func() error {
+		return errors.Join(sample(figureRequests, float64(sent.Sent), "requests"), sample(figureFailed, float64(sent.Failed), "requests"),
+			sample(figureWorst, sent.WorstMS, "ms"))
+	}
+	if stayed {
+		if err := errors.Join(sample(figureStayed, 1, "moves"), requests()); err != nil || same == 0 {
+			return errors.Join(err, errors.New("the pod is not what it was, after "+off.Error()))
+		}
+		return off
+	}
+	b.log.Info("moved", "run", run, "from", moved.From, "to", moved.To, "failed", sent.Failed, "sent", sent.Sent, "same", same == 1)
 	var paused error
 	if moved.HeldStillMS != nil { // or else nobody heard, and the table says of how many moves it was
 		paused = sample(figurePause, float64(*moved.HeldStillMS), "ms")
 	}
-	return errors.Join(paused, sample(figureMoved, moved.took.Seconds(), "s"),
-		sample(figureRequests, float64(sent.Sent), "requests"), sample(figureFailed, float64(sent.Failed), "requests"),
-		sample(figureWorst, sent.WorstMS, "ms"), sample(figureSame, same, "pods"),
-	)
+	return errors.Join(paused, sample(figureMoved, moved.took.Seconds(), "s"), requests(), sample(figureSame, same, "pods"))
 }
 
 func restarts(pod *corev1.Pod) int32 {
@@ -163,7 +187,7 @@ func (b *bench) askMove(ctx context.Context, pod *corev1.Pod, to string) (moved,
 	case err != nil:
 		return moved{}, err
 	case is.Error != "":
-		return moved{}, fmt.Errorf("vxlet did not move it: %s", is.Error)
+		return moved{}, calledOff(is.Error)
 	case is.To != to:
 		return moved{}, fmt.Errorf("it went to %s and not to %s", is.To, to)
 	}
