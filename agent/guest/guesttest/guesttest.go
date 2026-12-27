@@ -189,6 +189,9 @@ func (m *Machine) Register(to grpc.ServiceRegistrar) {
 	agentv1.RegisterAgentServer(to, m.Server)
 }
 
+// Awaits says whether the shim still has the main command wait for other containers.
+func (m *Machine) Awaits() bool { return guest.AwaitsContainers(m.root, m.kernel.Boot) }
+
 // Runs has the shim say something of the machine's main command. The first time it begins with no run at all.
 // Until then the command runs since the boot.
 func (m *Machine) Runs(change func(*guest.Runs)) {

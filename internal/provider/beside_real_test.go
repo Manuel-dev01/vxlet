@@ -41,7 +41,7 @@ func newRealRig(t *testing.T, ready ...func(*guesttest.Machine)) *rig {
 		shims.Go(func() {
 			for sleep(t.Context(), 2*time.Millisecond) {
 				status, err := m.Status(t.Context(), &agentv1.StatusRequest{})
-				if err != nil || len(status.GetRuns()) > 0 {
+				if err != nil || len(status.GetRuns()) > 0 || m.Awaits() {
 					continue
 				}
 				if why := status.GetNotReady(); why == "" || why == "the main command has not started" {
