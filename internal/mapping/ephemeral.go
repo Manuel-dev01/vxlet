@@ -70,7 +70,8 @@ func Ephemeral(in Input, container *corev1.Container, machine *clusterpb.Placed)
 func volumeIn(pod *corev1.Pod, volume *corev1.Volume, machine *clusterpb.Placed) (bind agentv1.ConfigBind, found bool) {
 	config, _ := AgentConfig(machine)
 	claimed := ClaimName(pod, volume) != ""
-	files := volume.EmptyDir == nil && !claimed // which can only be read, and of which a container can have a part alone
+	image := volume.Image != nil
+	files := volume.EmptyDir == nil && !claimed && !image // which can only be read, and of which a container can have a part alone
 	look := func(container *corev1.Container, binds []agentv1.ConfigBind) bool {
 		for _, mount := range container.VolumeMounts {
 			if mount.Name != volume.Name || files && mount.SubPath+mount.SubPathExpr != "" {
@@ -78,7 +79,7 @@ func volumeIn(pod *corev1.Pod, volume *corev1.Volume, machine *clusterpb.Placed)
 			}
 			for _, one := range binds {
 				if one.Path == path.Clean(mount.MountPath) {
-					bind = agentv1.ConfigBind{From: one.From, Disk: one.Disk, ReadOnly: files || volume.PersistentVolumeClaim != nil && volume.PersistentVolumeClaim.ReadOnly}
+					bind = agentv1.ConfigBind{From: one.From, Disk: one.Disk, Image: image, ReadOnly: files || image || volume.PersistentVolumeClaim != nil && volume.PersistentVolumeClaim.ReadOnly}
 					return true
 				}
 			}

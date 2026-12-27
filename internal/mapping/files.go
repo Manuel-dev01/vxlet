@@ -22,6 +22,10 @@ func Files(in Input) ([]*modelpb.SecretFile, []Store, error) {
 			in.ClaimDisks[claim] = "-" // which disk it is does not matter here
 		}
 	}
+	in.Beside = map[string]Beside{}
+	for _, volume := range ImageVolumes(in.Pod) {
+		in.Beside[volume.Name] = Beside{Disk: "-"}
+	}
 	b := &builder{in: in, pod: in.Pod, stores: map[string]*Store{}, plan: &Plan{PodStore: OwnStore(in.Pod)}}
 	of := func(container *corev1.Container) (builder, error) {
 		one := builder{in: in, pod: in.Pod, container: container, stores: map[string]*Store{}, plan: &Plan{PodStore: b.plan.PodStore}}

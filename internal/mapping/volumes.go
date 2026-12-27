@@ -3,6 +3,7 @@ package mapping
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"maps"
 	"path"
 	"slices"
@@ -116,6 +117,11 @@ func (b *builder) volumes(others []*beside) (*mounts, error) {
 		}
 		if volumes[mount.Name].EmptyDir != nil || ClaimName(b.pod, volumes[mount.Name]) != "" {
 			overlaid = append(overlaid, mount.MountPath)
+		} else if volumes[mount.Name].Image != nil {
+			if mount.MountPath != "/etc/hosts" && m.hides(mount.MountPath) {
+				return nil, unsupported("the image volume %q at %s would hide what the pod's machine needs itself", mount.Name, mount.MountPath)
+			}
+			overlaid, files = append(overlaid, mount.MountPath), append(files, mount.MountPath)
 		} else if m.binds(mount) {
 			overlaid, files = append(overlaid, mount.MountPath), append(files, mount.MountPath)
 		}
@@ -123,22 +129,22 @@ func (b *builder) volumes(others []*beside) (*mounts, error) {
 
 	for _, name := range names {
 		volume, at := volumes[name], of[name]
-		claim := ClaimName(b.pod, volume)
-		if volume.EmptyDir == nil && claim == "" {
+		claim, image := ClaimName(b.pod, volume), volume.Image != nil
+		if volume.EmptyDir == nil && claim == "" && !image {
 			if err := m.placeAll(name, contents[name], at, overlaid); err != nil {
 				return nil, err
 			}
 			continue
 		}
 
-		readOnly := volume.PersistentVolumeClaim != nil && volume.PersistentVolumeClaim.ReadOnly
+		readOnly := image || volume.PersistentVolumeClaim != nil && volume.PersistentVolumeClaim.ReadOnly
 		where := at[0].MountPath
 		grouped := claim != "" && b.pod.Spec.SecurityContext != nil && b.pod.Spec.SecurityContext.FSGroup != nil // by the agent, who knows binds alone
 		if len(at) > 1 || at[0].in != nil || at[0].sub != "" || at[0].ReadOnly || readOnly || grouped || m.within(files, where) {
 			where = agentv1.VolumesDir + "/" + name
 			for _, mount := range at {
 				if err := m.bind(mount.in, agentv1.ConfigBind{
-					Path: mount.MountPath, From: where, SubPath: mount.sub, Disk: claim != "", ReadOnly: readOnly || mount.ReadOnly,
+					Path: mount.MountPath, From: where, SubPath: mount.sub, Disk: claim != "" || image, Image: image, ReadOnly: readOnly || mount.ReadOnly,
 				}); err != nil {
 					return nil, err
 				}
@@ -151,6 +157,17 @@ func (b *builder) volumes(others []*beside) (*mounts, error) {
 			}
 			m.devices = append(m.devices, &modelpb.Device{Kind: &modelpb.Device_Block{Block: &modelpb.BlockDevice{
 				Name: "vol-" + name, Disk: disk, MountAt: proto.String(where),
+			}}})
+			continue
+		}
+		if image {
+			disk := b.in.Beside[imageVolume+name].Disk
+			if disk == "" {
+				return nil, fmt.Errorf("the image volume %s has no disk", name)
+			}
+			nth := slices.IndexFunc(ImageVolumes(b.pod), func(one *corev1.Container) bool { return one.Name == imageVolume+name })
+			m.devices = append(m.devices, &modelpb.Device{Kind: &modelpb.Device_Block{Block: &modelpb.BlockDevice{
+				Name: fmt.Sprint(ImageBlock, nth), Disk: disk, MountAt: proto.String(where),
 			}}})
 			continue
 		}
@@ -201,11 +218,13 @@ func Loose(machine *clusterpb.Placed) bool {
 // binds says whether the main container has a volume of files as a mount, as it does in Kubernetes. A part of one
 // (subPath) is written right there, and so is a volume over what init and the agent need themselves.
 func (m *mounts) binds(mount placed) bool {
-	if m.loose || mount.sub != "" {
-		return false
-	}
-	return !slices.ContainsFunc([]string{"/etc/hosts", "/run/vxlet", agentv1.VolumesDir, AgentPath, "/dev/null", "/proc/self", "/sys/fs"}, func(needed string) bool {
-		return mount.MountPath == needed || m.within([]string{mount.MountPath}, needed)
+	return !m.loose && mount.sub == "" && !m.hides(mount.MountPath)
+}
+
+// hides says whether a mount of the main container would be over what init and the agent need themselves.
+func (m *mounts) hides(at string) bool {
+	return slices.ContainsFunc([]string{"/etc/hosts", "/run/vxlet", agentv1.VolumesDir, AgentPath, "/dev/null", "/proc/self", "/sys/fs"}, func(needed string) bool {
+		return at == needed || m.within([]string{at}, needed)
 	})
 }
 
@@ -368,7 +387,7 @@ func place(contents []content, mount corev1.VolumeMount, subPath string) ([]*mod
 // contents are the files of a volume; none for a volume that is a disk or a directory.
 func (b *builder) contents(volume *corev1.Volume) ([]content, error) {
 	switch {
-	case volume.EmptyDir != nil, volume.PersistentVolumeClaim != nil, volume.Ephemeral != nil:
+	case volume.EmptyDir != nil, volume.PersistentVolumeClaim != nil, volume.Ephemeral != nil, volume.Image != nil:
 		return nil, nil
 	case volume.HostPath != nil:
 		return nil, &Error{Reason: ReasonHostPath, Event: ReasonHostPath, Message: "volume " + volume.Name + " is a hostPath, and a pod is a machine of its own with no host to share"}

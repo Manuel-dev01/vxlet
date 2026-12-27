@@ -40,7 +40,7 @@ func several(pod *corev1.Pod) bool {
 
 // others is what a worker keeps of the containers besides the main one.
 type others struct {
-	disks      map[string]*modelpb.Disk // of their images, by the container's name
+	disks      map[string]*modelpb.Disk // of their images, and of those of image volumes, by the names of withDisks
 	images     map[string]string        // by digest, when this controller fetched them
 	companions map[string]*companion
 	// farewell is what the agent said last of them while the pod is being stopped.
@@ -102,9 +102,15 @@ func (p *Provider) besideName(namespace, pod, container string) string {
 	return container
 }
 
-// fetchBeside waits for the images of the containers besides the main one.
+// withDisks are what has a disk besides the pod's root disk, made from an image: the containers besides the main one,
+// and the image volumes. The disks have their places in this list in their names, so it always is the same for a pod.
+func withDisks(pod *corev1.Pod) []*corev1.Container {
+	return append(mapping.Besides(pod), mapping.ImageVolumes(pod)...)
+}
+
+// fetchBeside waits for the images of the containers besides the main one, and of the image volumes.
 func (w *worker) fetchBeside(ctx context.Context, pod *corev1.Pod) (map[string]*modelpb.Disk, error) {
-	all := mapping.Besides(pod)
+	all := withDisks(pod)
 	if len(all) == 0 {
 		return nil, nil
 	}
@@ -123,7 +129,7 @@ func (w *worker) fetchBeside(ctx context.Context, pod *corev1.Pod) (map[string]*
 			if context.Cause(ctx) == errUnwanted {
 				return nil, errUnwanted
 			}
-			return nil, ofContainer{container.Name, err}
+			return nil, ofContainer{mapping.UserOf(pod, container.Name), err}
 		}
 		found[container.Name] = disks[i]
 		if labels := disks[i].GetLabels(); labels[state.LabelImageDigest] != "" {
@@ -134,7 +140,7 @@ func (w *worker) fetchBeside(ctx context.Context, pod *corev1.Pod) (map[string]*
 }
 
 // besideInput is what the mapping needs of them. The disks are made while the secrets are stored, so for now each has
-// its container's name.
+// its container's name, or its volume's.
 func besideInput(images map[string]*modelpb.Disk) map[string]mapping.Beside {
 	beside := map[string]mapping.Beside{}
 	for name, image := range images {
@@ -143,8 +149,8 @@ func besideInput(images map[string]*modelpb.Disk) map[string]mapping.Beside {
 	return beside
 }
 
-// besideDisks makes a disk from the image of each container besides the main one, or finds the one that was made
-// before, and gives their ids by the container's name. They go with the pod's root disk.
+// besideDisks makes a disk from the image of each container besides the main one and of each image volume, or finds the
+// one that was made before, and gives their ids by the names of withDisks. They go with the pod's root disk.
 func (w *worker) besideDisks(ctx context.Context, pod *corev1.Pod) (map[string]string, error) {
 	if len(w.several.disks) == 0 {
 		return nil, nil
@@ -157,7 +163,7 @@ func (w *worker) besideDisks(ctx context.Context, pod *corev1.Pod) (map[string]s
 		return nil, err
 	}
 	w.tried = true
-	all := mapping.Besides(pod)
+	all := withDisks(pod)
 	ids, failed := make([]string, len(all)), make([]error, len(all))
 	var wait sync.WaitGroup
 	for i, container := range all {
@@ -190,7 +196,7 @@ func (w *worker) besideDisks(ctx context.Context, pod *corev1.Pod) (map[string]s
 	found := map[string]string{}
 	for i, container := range all {
 		if failed[i] != nil {
-			return nil, ofContainer{container.Name, fmt.Errorf("its disk: %w", failed[i])}
+			return nil, ofContainer{mapping.UserOf(pod, container.Name), fmt.Errorf("the disk of the image %s: %w", container.Image, failed[i])}
 		}
 		found[container.Name] = ids[i]
 	}

@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
 
+	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/internal/metrics"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
@@ -193,6 +194,9 @@ func (c *Cache) needed(ctx context.Context, disks []*modelpb.Disk) (map[string]b
 		all := slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers)
 		for _, one := range pod.Spec.EphemeralContainers {
 			all = append(all, corev1.Container(one.EphemeralContainerCommon))
+		}
+		for _, volume := range mapping.ImageVolumes(pod) {
+			all = append(all, *volume)
 		}
 		for _, container := range all {
 			needed[digestIn(container.Image)] = true

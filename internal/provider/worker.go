@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -735,7 +734,7 @@ func (w *worker) start(
 		}
 		request.GetStart().GetOci().Disk = root
 		for _, device := range request.GetDevices() {
-			if block := device.GetBlock(); strings.HasPrefix(block.GetName(), mapping.BesideBlock) {
+			if block := device.GetBlock(); beside[block.GetDisk()] != "" { // it has a name of withDisks until here
 				block.Disk = beside[block.GetDisk()]
 			}
 		}
@@ -826,7 +825,9 @@ func (w *worker) fetch(ctx context.Context, pod *corev1.Pod) (*modelpb.Disk, err
 // kubelet's do. Otherwise the pod would wait for minutes without a word.
 func (w *worker) imageOf(ctx context.Context, pod *corev1.Pod, container *corev1.Container) (*modelpb.Disk, error) {
 	path := "spec.containers{" + container.Name + "}"
-	if slices.ContainsFunc(pod.Spec.InitContainers, func(c corev1.Container) bool { return c.Name == container.Name }) {
+	if mapping.IsImageVolume(container.Name) {
+		path = "" // it is the pod's, as with the kubelet
+	} else if slices.ContainsFunc(pod.Spec.InitContainers, func(c corev1.Container) bool { return c.Name == container.Name }) {
 		path = "spec.initContainers{" + container.Name + "}"
 	} else if slices.ContainsFunc(pod.Spec.EphemeralContainers, func(c corev1.EphemeralContainer) bool { return c.Name == container.Name }) {
 		path = "spec.ephemeralContainers{" + container.Name + "}"

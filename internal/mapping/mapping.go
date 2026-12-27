@@ -109,7 +109,7 @@ type Input struct {
 	Image *modelpb.ImageSays
 	// RootDisk is the id of the pod's own boot disk.
 	RootDisk string
-	// Beside has the image and the disk of each container besides the main one, by its name.
+	// Beside has the image and the disk of each container besides the main one, by its name, and those of ImageVolumes.
 	Beside map[string]Beside
 	// ClaimDisks are the ids of the disks of the pod's PersistentVolumeClaims, by claim name.
 	ClaimDisks map[string]string
@@ -435,6 +435,8 @@ func (b *builder) agentConfig(volumes *mounts) {
 	}
 	config.Sysctls = sysctls(b.pod)
 	switch {
+	case len(ImageVolumes(b.pod)) > 0:
+		config.Version = agentv1.ConfigVersionImages
 	case len(config.Sysctls) > 0:
 		config.Version = agentv1.ConfigVersionSysctls
 	case len(config.Containers) > 0 || config.Main != nil || config.FSGroup != nil:

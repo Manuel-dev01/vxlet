@@ -111,6 +111,12 @@ func TestCleanWhatIsUsed(t *testing.T) {
 			pod.Spec.EphemeralContainers = []corev1.EphemeralContainer{{EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: "debug", Image: "app:1"}}}
 			_ = pods.Add(pod)
 		}},
+		{"an image volume of a pod that waits has it", true, func(_ *bench, pods cache.Indexer, _ *modelpb.Disk, _ string) {
+			pod := podWith("app:2", "")
+			pod.Spec.Volumes = []corev1.Volume{{Name: "files", VolumeSource: corev1.VolumeSource{Image: &corev1.ImageVolumeSource{Reference: "app:1"}}}}
+			pod.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "files", MountPath: "/files"}}
+			_ = pods.Add(pod)
+		}},
 		{"a pod of another image", false, func(_ *bench, pods cache.Indexer, _ *modelpb.Disk, _ string) {
 			_ = pods.Add(podWith("app:2", image+"sha256:"+strings.Repeat("a", 64)))
 		}},
