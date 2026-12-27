@@ -84,10 +84,10 @@ func (r *replicaSets) look(ctx context.Context) {
 }
 
 // deploy makes the ReplicaSet that a Deployment would, whose pods scale by fork.
-func (w *world) deploy(name string, replicas int32) *appsv1.ReplicaSet {
+func (w *world) deploy(name string, replicas int32, change ...func(*appsv1.ReplicaSet)) *appsv1.ReplicaSet {
 	w.Helper()
 	labels := map[string]string{"app": name, appsv1.DefaultDeploymentUniqueLabelKey: "5d4"}
-	set, err := w.kube.AppsV1().ReplicaSets(w.namespace).Create(w.Context(), &appsv1.ReplicaSet{
+	set := &appsv1.ReplicaSet{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels},
 		Spec: appsv1.ReplicaSetSpec{
 			Replicas: &replicas, Selector: &metav1.LabelSelector{MatchLabels: labels},
@@ -96,7 +96,11 @@ func (w *world) deploy(name string, replicas int32) *appsv1.ReplicaSet {
 				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: shared.image}}},
 			},
 		},
-	}, metav1.CreateOptions{})
+	}
+	for _, one := range change {
+		one(set)
+	}
+	set, err := w.kube.AppsV1().ReplicaSets(w.namespace).Create(w.Context(), set, metav1.CreateOptions{})
 	if err != nil {
 		w.Fatal(err)
 	}
