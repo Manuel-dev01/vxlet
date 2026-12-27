@@ -99,11 +99,12 @@ type Provider struct {
 	// The kubelet's own, and shorter in tests.
 	crashFirst, crashMost time.Duration
 	// The constants, and shorter in tests.
-	formTime, arriveTime, pullTime time.Duration
+	formTime, arriveTime, pullTime, primeTime, primeWait time.Duration
 
 	workers   sync.WaitGroup // those that run
 	largest   largest
 	spreading spreading
+	primes    primes
 	keeping   chan struct{} // has one for each log that is being kept
 
 	mu       sync.Mutex
@@ -128,6 +129,7 @@ func New(ctx context.Context, config Config) *Provider {
 	return &Provider{
 		Config: config, ctx: ctx, began: time.Now(), streams: inside.NewStreams(config.Virtax),
 		creating: make(chan struct{}, createsAtOnce), look: make(chan struct{}, 1), crashFirst: crashFirst, crashMost: crashMost, formTime: formTime, arriveTime: arriveTime, pullTime: pullTime,
+		primeTime: primeTime, primeWait: primeWait,
 		keeping: make(chan struct{}, maxKeeping),
 		pods:    map[types.UID]*worker{}, names: map[types.NamespacedName]types.UID{}, machines: map[string]*worker{}, draining: map[string]context.CancelFunc{},
 		workersChanged: make(chan struct{}, 1), dead: map[string]time.Time{}, stuck: map[types.UID]time.Time{},

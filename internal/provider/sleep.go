@@ -216,7 +216,7 @@ func (w *worker) hibernate(ctx context.Context, machine *clusterpb.Placed, seen 
 
 // settledDown says that nobody else is at work with the machine. With w.mu held, so that nobody lends it meanwhile.
 func (w *worker) settledDown(machine *clusterpb.Placed) bool {
-	return w.lent.Load() == 0 && w.mover == nil && machine.Moving == nil && machine.Arriving == nil && !w.sizing.underway()
+	return w.lent.Load() == 0 && w.mover == nil && machine.Moving == nil && machine.Arriving == nil && !w.sizing.underway() && w.priming.run == nil
 }
 
 // stays says that a machine which was to hibernate runs again, and may be captured.

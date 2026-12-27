@@ -29,6 +29,12 @@ type Start struct {
 	Identified time.Time `json:"identified"` // a fork has its own variables, files and identity
 	Ready      time.Time `json:"ready"`      // its probes say so
 	Told       time.Time `json:"told"`       // the status that says so was passed on
+
+	// Of a fork with a vxlet.dev/prime command: when it began, which is after its turn came, when it was over, and how it
+	// went (a metrics.PrimeOutcome). It is over before Ready, or after Told when the pod is primed behind that.
+	Priming time.Time `json:"priming,omitzero"`
+	Primed  time.Time `json:"primed,omitzero"`
+	Prime   string    `json:"prime,omitempty"`
 }
 
 // Starts gives the last starts, the oldest first.
@@ -53,6 +59,20 @@ func (p *Provider) ServeStarts(to http.ResponseWriter, _ *http.Request) {
 func (w *worker) begun() {
 	if w.times.Running.IsZero() {
 		w.times.Running = time.Now()
+	}
+}
+
+// wasPrimed adds what came of its prime command to the times of a pod that was ready before that.
+func (w *worker) wasPrimed() {
+	if !w.kept {
+		return
+	}
+	w.p.mu.Lock()
+	defer w.p.mu.Unlock()
+	for i := range w.p.starts {
+		if s := &w.p.starts[i]; s.UID == string(w.uid) {
+			s.Priming, s.Primed, s.Prime = w.times.Priming, w.times.Primed, w.times.Prime
+		}
 	}
 }
 
