@@ -75,7 +75,7 @@ gone() { ! k get "$1" >/dev/null 2>&1; }
 # leaks: what virtax still has of the namespace. Without vx nobody can say.
 leaks() {
   local kind answer
-  for kind in machine disk point; do
+  for kind in machine disk point port; do
     answer=$(vx "$kind" list --label "vxlet.dev/namespace=$NS" --json) || return 1
     jq -r --arg kind "$kind" --arg ns "$NS" '.[$kind + "s"][] | select(.labels["vxlet.dev/namespace"] == $ns) | "\($kind) \(.name) \(.id)"' <<<"$answer" || return 1
   done
