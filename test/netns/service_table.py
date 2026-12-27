@@ -60,10 +60,10 @@ def normal(block):
     head, _, rest = block.partition("elements = {")
     return head.split("{")[0] + "|".join(sorted(" ".join(e.split()) for e in rest.replace("}", "").split(",") if e.strip()))
 updates = sorted(f[:-4] for f in os.listdir(rules) if ".to." in f)
-for u in updates:
-    old, new = u.split(".to.")
-    apply(new); want = listing(); apply(old); before = listing(); apply(u)
-    check(f"update {u}", listing() == want and before != want)
+for update in updates:
+    old, new = update.split(".to.")
+    apply(new); want = listing(); apply(old); before = listing(); apply(update)
+    check(f"update {update}", listing() == want and before != want)
 apply("swap-1")
 errors, done, seen = [], False, 0
 def load():
