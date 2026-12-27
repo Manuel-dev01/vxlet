@@ -40,7 +40,10 @@ jobs:
           free() { df -BG --output=avail "$1" | tail -n 1 | tr -dc 0-9; }
           df -h
           if [ "$(free /)" -lt 90 ]; then
-            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL \
+              /opt/hostedtoolcache/{PyPy,Python,Ruby,node,Java_Temurin-Hotspot_jdk} /usr/share/miniconda /usr/local/julia* \
+              /usr/local/share/{powershell,chromium,vcpkg} /usr/local/aws-* /usr/lib/{google-cloud-sdk,jvm} \
+              /opt/{az,google,microsoft}
           fi
           # Some runners have a second disk with more room.
           if [ "$(free /)" -lt 60 ] && mountpoint -q /mnt && [ "$(free /mnt)" -gt "$(free /)" ]; then

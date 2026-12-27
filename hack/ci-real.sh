@@ -4,7 +4,7 @@
 #   hack/ci-real.sh [--no-tests] [--suites "parity restart"]
 #
 # For Ubuntu 24.04 or 26.04 on x86-64 with KVM, a kernel of 6.17 or later, passwordless sudo, 2 processors, 8 GB of
-# memory and 45 GB of free disk. .github/workflows/real.yml runs it on GitHub's runners. Take a server that you can
+# memory and 40 GB of free disk. .github/workflows/real.yml runs it on GitHub's runners. Take a server that you can
 # throw away: it installs virtax, for which there is no uninstaller, and packages, and lets the server log in to itself
 # over SSH.
 #
@@ -123,7 +123,7 @@ server() {
   [ "$cores" -ge 2 ] || die "there is one processor: the machine of k3s needs two"
   [ "$memory" -ge 7 ] || die "there are $memory GiB of memory: 8 at least"
   if [ -z "$(sudo ls -A /var/lib/virtax 2>/dev/null)" ]; then
-    [ "$free" -ge 45 ] || die "$free GiB are free for /var/lib/virtax: 45 at least, of which virtax's worker leaves 20 alone"
+    [ "$free" -ge 37 ] || die "$free GiB are free for /var/lib/virtax: 37 at least, of which virtax's worker leaves 20 alone"
   elif [ ! -d "$STATE" ]; then
     die "virtax is installed here, and not by this script ($STATE is missing). This is for an empty server"
   fi
@@ -299,7 +299,7 @@ install_virtax() {
     pool=$(sed -n 's/^size = "\(.*\)"/\1/p' "$TRIAL/cluster.toml") # it keeps the size that it was made with
   elif [ -z "$pool" ]; then
     free=$(($(free_gib) - 25))
-    pool=$((free < 20 ? 20 : free > 100 ? 100 : free))GiB
+    pool=$((free < 12 ? 12 : free > 100 ? 100 : free))GiB
   fi
   cluster_toml "$(server_address)" "$card" "$tag" "$pool" >"$TRIAL/cluster.toml"
   for line in 'version = "'"$VIRTAX_VERSION"'"' 'size = "'"$pool"'"' \
