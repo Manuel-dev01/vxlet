@@ -73,6 +73,14 @@ func (p *Provider) sharedStore(ctx context.Context, want mapping.Store) (string,
 	entry := p.stores.get(want.Name, true)
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
+	// The object may have changed since it was read, and somebody else have put the newer one in the store meanwhile.
+	latest, _, err := p.content(&modelpb.SecretStore{Name: want.Name, Labels: want.Labels})
+	if err != nil {
+		return "", err
+	}
+	if latest != nil {
+		want = *latest
+	}
 	now := sum(want.Data)
 	if entry.id != "" && entry.sum == now {
 		return entry.id, nil
