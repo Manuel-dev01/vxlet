@@ -127,7 +127,7 @@ kubectl vxlet help                        # kubectl finds it when ~/.local/bin i
 
 ## A second vxlet
 
-With `--leader-elect` on both, one vxlet runs the node and another stands by, and takes over some 15 to 25 seconds after the first one died. [What that does and does not cover](../docs/architecture.md#a-second-vxlet). On two real hosts it took over in each of 6 kills: from making ten pods, with the kill a second later, until all ten were ready it was 21 to 24 seconds.
+With `--leader-elect` on both, one vxlet runs the node and another stands by, and takes over some 15 to 25 seconds after the first one died. [What that does and does not cover](../docs/architecture.md#a-second-vxlet). On two real hosts it took over in each of 7 kills: from making ten pods, with the kill a second later, until all ten were ready it was 21 to 31 seconds.
 
 **On two hosts**, as in [two-workers](two-workers/README.md), each vxlet has a relay of its own, since a relay has one target. In `cluster.toml`, before virtax is installed:
 

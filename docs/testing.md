@@ -166,6 +166,19 @@ E2E_TEST=~/e2e.test test/e2e/conformance.sh
 - `KubeletManagedEtcHosts` fails: it mounts a file of the host, and a pod on vxlet has no host to share.
 - With virtax 0.1.18 it was the same one of the 160. With vxlet v0.1.1 it was 127 that passed.
 
+### The areas beside these
+
+On 27 December 2026 the conformance tests of six more areas ran on two servers with virtax 0.1.22, with the builds that became v0.1.4. Left out are again those marked serial, disruptive or slow, and those named after node ports, host ports or the host's network. 135 of 145 passed:
+
+| Area | Passed | What fails |
+|---|---|---|
+| Deployments, ReplicaSets, StatefulSets, Jobs, CronJobs and others | 45 of 48 | Two Job tests keep a file on the host (`hostPath`), and a StatefulSet test asks for a host port |
+| Init and ephemeral containers, security contexts, sysctls, RuntimeClass | 22 of 23 | A container that is not privileged is to have no right to make a network device. Each pod has a kernel of its own here, and its containers all of the rights in it unless they are dropped |
+| Service accounts, certificates, trust bundles | 23 of 27 | Four want certificates for pods (`podCertificate`), which vxlet does not make |
+| Endpoints, ingress objects, traffic between pods | 14 of 16 | Two ask from a pod on the host's network |
+| `kubectl` | 17 of 17 | |
+| Subpaths, CSI objects, persistent volumes | 14 of 14 | |
+
 ## Tests that have to fail
 
 A check that cannot fail proves nothing. So the important ones have a counterpart in which it must:
