@@ -20,7 +20,7 @@ vxlet is a [virtual-kubelet](https://github.com/virtual-kubelet/virtual-kubelet)
 On top of that, vxlet uses virtax's copy-on-write memory and points for what a normal node does not do:
 
 - **Scale-out by fork.** With `vxlet.dev/scale: "fork"` on a Deployment, new replicas start from a point of the ReplicaSet's first Ready replica. They are warm at once and share its memory until they write to it. On a server with 16 processors nine more replicas of a model server were ready in 2.33 s instead of 68.74 s, and each took 33 MiB instead of 1,433. Its first request is slow: [the figures](#figures).
-- **Live pod migration.** `kubectl vxlet move pod/x --to <worker>` moves a running pod to another worker. It keeps its memory, its IP and its open connections. In 100 moves of an nginx with 256 MiB under 200 requests a second, none of 143,522 requests failed, and the pod stood still for 40 ms (median; 57 ms at most). In 5 of the moves one request took about a second. [How it was measured](bench/README.md#load).
+- **Live pod migration.** `kubectl vxlet move pod/x --to <worker>` moves a running pod to another worker. It keeps its memory, its IP and its open connections. In 100 moves of an nginx with 256 MiB under 200 requests a second, none of 144,061 requests failed, and the pod stood still for 34 ms (median; 47 ms at most but for one move, with 530 ms). In 10 of the moves the slowest request took one to two seconds. [How it was measured](bench/README.md#load).
 - **Pod fork.** `kubectl vxlet fork pod/x` makes a copy of a running pod with the same memory, for debugging. No Service selects it.
 - **Fast volume snapshots.** CSI snapshots and clones are copy-on-write disk copies. A snapshot could be used after 0.86 s (median of 5; 2.88 s at most).
 - **Scale to zero that keeps memory.** With `vxlet.dev/idle-after: "10m"` on a pod template, a Deployment that nobody uses hibernates and gives its memory back. The next connection to its Service wakes it as it was, without a cold start. [How it works](docs/scale-to-zero.md). The first answer after sleep took 0.81 s (median of 10; 0.91 s at most).
@@ -216,6 +216,13 @@ Pods in virtual machines, copies of running machines and live migration all exis
 | [Modal memory snapshots](https://modal.com/docs/guide/memory-snapshots) | New containers start from the saved memory of an earlier one. | Functions on Modal's own platform, without Kubernetes. |
 | [Mitos](https://pkg.go.dev/github.com/paperclipinc/mitos) | Forks running Firecracker VMs copy-on-write, on Kubernetes. | Sandboxes for agents, as custom resources and by its own words not pods. |
 | [CodeSandbox](https://dev.to/codesandboxio/how-we-clone-a-running-vm-in-2-seconds-39m3) | Clones running Firecracker VMs whose memory is shared copy-on-write. | Development environments on its own platform, without Kubernetes. |
+
+Other entries to the same hackathon bring virtax and Kubernetes together the other way round: their Kubernetes nodes are virtax machines with ordinary containers inside, where vxlet makes each pod a machine. We read their repositories in December 2026 and ran none of them.
+
+- [virtax-csi](https://github.com/Alafedoyinsola/virtax-csi): a CSI driver for k3s nodes in virtax machines, with fenced failover of a node.
+- [warmfork](https://github.com/bejenaru1/warmfork): the Cluster Autoscaler gets new k3s nodes by fork.
+- [labfork](https://github.com/lucab85/labfork): captures and forks whole Kubernetes clusters, for teaching.
+- [vxdock](https://github.com/lutimize/vxdock) has no Kubernetes, but the same idea one level down: the Docker Engine API with one virtax machine for each container.
 
 ## License
 Apache-2.0. See `LICENSE`.
