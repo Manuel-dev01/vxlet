@@ -14,6 +14,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -66,7 +67,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	kubeconfig := flags.String("kubeconfig", "", "the `file` that opens the Kubernetes API ($KUBECONFIG, or ~/.kube/config)")
 	flags.StringVar(&b.namespace, "namespace", "default", "the Deployment's `namespace`")
 	flags.StringVar(&b.deployment, "deploy", "", "the `name` of the Deployment")
-	flags.StringVar(&b.cluster, "cluster", "dev", "the vxlet cluster's `name`, as given to vxlet up")
+	flags.StringVar(&b.cluster, "cluster", cmp.Or(os.Getenv("CLUSTER"), "dev"), "the vxlet cluster's `name`, as given to vxlet up ($CLUSTER, or dev)")
 	samples := func(runs int) {
 		flags.IntVar(&b.runs, "runs", runs, "how `often`")
 		flags.StringVar(&b.out, "out", "", "the `directory` for the samples; those of an earlier run in it stay")

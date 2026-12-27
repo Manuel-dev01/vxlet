@@ -306,6 +306,11 @@ func (w *worker) severed(machine *clusterpb.Placed) bool {
 		}
 		return !known // it stays as the last controller left it until this one has asked
 	}
+	if pod.DeletionTimestamp != nil {
+		// tendDead looks for the machines on a dead worker. virtax does not list this one there when it was told to stop
+		// before anybody knew of the death.
+		w.p.cannotEnd(pod, on, since)
+	}
 	why := "the virtax worker " + on + isDead + since.UTC().Format(time.RFC3339)
 	if !strings.Contains(before, why) && !removing && pod.DeletionTimestamp == nil { // or else cannotEnd says it
 		next := ""

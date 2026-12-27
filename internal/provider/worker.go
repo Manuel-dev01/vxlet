@@ -345,6 +345,7 @@ func (w *worker) send(again bool) {
 
 func (w *worker) run(ctx context.Context) {
 	defer w.stopProber()
+	defer w.stopBeside()
 	defer w.unawait()
 	defer w.unprime()
 	retry := firstRetry
@@ -1284,6 +1285,7 @@ func (w *worker) clear(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 			return w.stop(ctx, pod, machine, grace)
 		}
 		w.stopProber()
+		w.stopBeside()
 		_, err := w.p.Virtax.Machine.Remove(ctx, &machinepb.RemoveRequest{Machine: machine.GetId()})
 		if err != nil && !client.Is(err, "no-such-machine") {
 			return 0, fmt.Errorf("remove the machine: %w", err)

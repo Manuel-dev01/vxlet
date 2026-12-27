@@ -445,3 +445,35 @@ func TestKillIsForTheRunWhoseProbeFailed(t *testing.T) {
 		})
 	}
 }
+
+// A pod is deleted while a container besides its main one is probed. Nobody asks for that container once the pod is gone.
+func TestProbesEndWithThePod(t *testing.T) {
+	t.Parallel()
+	r := newRealRig(t, ends("migrate", 0))
+	var asked atomic.Int64
+	r.cluster.OnExec(func(_ context.Context, command fakecontrol.Command) (fakecontrol.Ran, error) {
+		if slices.Contains(command.Args, "alive") {
+			asked.Add(1)
+		}
+		return fakecontrol.Ran{}, nil
+	})
+	pod := podOf("web", withOthers, func(p *corev1.Pod) {
+		for i := range p.Spec.Containers {
+			if one := &p.Spec.Containers[i]; one.Name == "log" {
+				one.LivenessProbe = probeBy("alive")
+			}
+		}
+	})
+	r.create(pod)
+	r.until("the container is probed", func() bool { return asked.Load() > 0 })
+	if err := r.DeletePod(t.Context(), pod); err != nil {
+		t.Fatal(err)
+	}
+	r.nothingLeft()
+	r.until("the pod's worker is done", func() bool { r.Provider.mu.Lock(); defer r.Provider.mu.Unlock(); return len(r.Provider.pods) == 0 })
+	calls := len(r.cluster.Calls("Inside.Exec"))
+	time.Sleep(2500 * time.Millisecond) // it was probed every second
+	if more := len(r.cluster.Calls("Inside.Exec")) - calls; more > 0 {
+		t.Errorf("%d more calls for a pod that is gone", more)
+	}
+}
