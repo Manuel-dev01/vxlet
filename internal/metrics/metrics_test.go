@@ -143,6 +143,20 @@ func TestCounts(t *testing.T) {
 	})
 }
 
+// The time of the Lease is there only with a Lease.
+func TestLeads(t *testing.T) {
+	const at = "vxlet_leader_renewed_timestamp_seconds"
+	m := metrics.New("v1")
+	check(t, m, metricstest.Values{"vxlet_leader": 0})
+	m.Leads(time.Time{})
+	check(t, m, metricstest.Values{"vxlet_leader": 1})
+	if _, there := metricstest.Read(t, m)[at]; there {
+		t.Error("a Lease is told of, and there is none")
+	}
+	m.Leads(time.UnixMilli(1766534400500))
+	check(t, m, metricstest.Values{"vxlet_leader": 1, at: 1766534400.5})
+}
+
 func TestNode(t *testing.T) {
 	m := metrics.New("v1")
 	if _, there := metricstest.Read(t, m)["vxlet_service_table_version"]; there {
@@ -210,6 +224,7 @@ func TestRegistriesAreApart(t *testing.T) {
 func TestNone(t *testing.T) {
 	var m *metrics.Metrics
 	m.Call(client.Call{})
+	m.Leads(time.Now())
 	m.PodReady(true, time.Second)
 	m.Points(nil)
 	m.Captured(time.Second)

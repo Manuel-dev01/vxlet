@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	corev1listers "k8s.io/client-go/listers/core/v1"
 	"k8s.io/client-go/tools/cache"
@@ -29,6 +30,7 @@ type described struct {
 func all(t *testing.T) map[string]described {
 	m := metrics.New("v1")
 	m.Watch(corev1listers.NewPodLister(cache.NewIndexer(cache.MetaNamespaceKeyFunc, nil)), func() *agentv1.ServiceTable { return nil })
+	m.Leads(time.Now())
 	m.Call(client.Call{Method: machinepb.Machine_Get_FullMethodName})
 	m.Call(client.Call{Method: agentv1.Agent_Status_FullMethodName, Guest: agentv1.ServiceName, Err: &client.Failure{Code: "x"}})
 	found := map[string]described{}

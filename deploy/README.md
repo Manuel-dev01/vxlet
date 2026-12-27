@@ -138,6 +138,8 @@ curl -s http://127.0.0.1:9464/metrics | grep ^vxlet_
 | `vxlet_service_table_version` | gauge | | The version of the newest table of Services. It is the time that the table was made, in milliseconds since 1970 |
 | `vxlet_service_table_push_seconds` | histogram | | How long it took to give one pod that table |
 | `vxlet_gc_removed_total` | counter | `kind` | What was removed because it belonged to nothing any more: `pod` (all that was left of a pod that Kubernetes no longer has), `store` (of a Secret or ConfigMap that is gone), `point` (a ready-point of no more use), `port` (a public port that no Service asks for, or not any more) or `image` (the disk of an image that nothing has needed for an hour, or for as long as `--unused-images` says). What goes with a pod that is deleted in the usual way is not in it |
+| `vxlet_leader` | gauge | | 1 while this vxlet runs the node. With `--leader-elect`, one that stands by serves no metrics at all, so of two hosts one answers |
+| `vxlet_leader_renewed_timestamp_seconds` | gauge | | When this vxlet renewed its Lease last, in seconds since 1970. It ends itself when that is 10 s ago. Only with `--leader-elect` |
 | `vxlet_build_info` | gauge | `version` | Always 1, with the version of vxlet that runs |
 
 No label has the name of a pod, an object or an image, or the text of an error. The kubelet API is another listener and does not have these metrics; the CPU and memory of the pods are there, for metrics-server.

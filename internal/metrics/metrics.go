@@ -101,6 +101,8 @@ type Metrics struct {
 	forks       *prometheus.CounterVec
 	primes      *prometheus.HistogramVec
 	removed     *prometheus.CounterVec
+	leader      prometheus.Gauge
+	renewed     atomic.Int64 // when the Lease was renewed last, in ms since 1970; 0 without one
 }
 
 // New makes the metrics of a controller, in a registry of their own.
@@ -137,12 +139,15 @@ func New(version string) *Metrics {
 		removed: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "vxlet_gc_removed_total", Help: "What was removed from virtax because it belonged to nothing any more, by kind.",
 		}, []string{"kind"}),
+		leader: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "vxlet_leader", Help: "1 while this vxlet runs the node. One that stands by serves no metrics.",
+		}),
 	}
 	build := prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "vxlet_build_info", Help: "Always 1, with the version of vxlet that runs.", ConstLabels: prometheus.Labels{"version": version},
 	})
 	build.Set(1)
-	m.registry.MustRegister(build, m.calls, m.agentErrors, m.pushes, m.creates, m.points, m.captures, m.forks, m.primes, m.removed, nodeCollector{m})
+	m.registry.MustRegister(build, m.calls, m.agentErrors, m.pushes, m.creates, m.points, m.captures, m.forks, m.primes, m.removed, m.leader, nodeCollector{m}, leaseCollector{m})
 
 	for _, mode := range []bool{false, true} {
 		m.creates.WithLabelValues(modeOf(mode))
@@ -267,6 +272,32 @@ func (m *Metrics) Primed(outcome PrimeOutcome, took time.Duration) {
 func (m *Metrics) Removed(kind string) {
 	if m != nil {
 		m.removed.WithLabelValues(kind).Inc()
+	}
+}
+
+// Leads is for a vxlet that runs the node from now on, and for each renewal of its Lease, with the time of that. The time
+// is zero when there is no Lease.
+func (m *Metrics) Leads(renewed time.Time) {
+	if m == nil {
+		return
+	}
+	m.leader.Set(1)
+	if !renewed.IsZero() {
+		m.renewed.Store(renewed.UnixMilli())
+	}
+}
+
+var renewedDesc = prometheus.NewDesc("vxlet_leader_renewed_timestamp_seconds",
+	"When this vxlet renewed its Lease last, in seconds since 1970. It ends itself 10 s after that. Only with --leader-elect.", nil, nil)
+
+// leaseCollector tells of the Lease when there is one, so that nobody takes a 0 for one that was never renewed.
+type leaseCollector struct{ of *Metrics }
+
+func (leaseCollector) Describe(to chan<- *prometheus.Desc) { to <- renewedDesc }
+
+func (c leaseCollector) Collect(to chan<- prometheus.Metric) {
+	if at := c.of.renewed.Load(); at != 0 {
+		to <- prometheus.MustNewConstMetric(renewedDesc, prometheus.GaugeValue, float64(at)/1000)
 	}
 }
 

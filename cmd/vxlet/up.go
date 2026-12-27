@@ -25,7 +25,9 @@ import (
 	"github.com/Manuel-dev01/vxlet/internal/chaos"
 	"github.com/Manuel-dev01/vxlet/internal/controller"
 	"github.com/Manuel-dev01/vxlet/internal/metrics"
+	"github.com/Manuel-dev01/vxlet/internal/node"
 	"github.com/Manuel-dev01/vxlet/internal/relay"
+	"github.com/Manuel-dev01/vxlet/internal/report"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 )
@@ -45,7 +47,7 @@ var architectures = map[string]modelpb.Architecture{
 }
 
 // readUp makes the controller's configuration of the command line, without its two clients.
-func readUp(args []string, stderr io.Writer) (cfg controller.Config, kubeconfig string, err error) {
+func readUp(args []string, stderr io.Writer) (cfg controller.Config, kubeconfig string, elect bool, err error) {
 	flags := flag.NewFlagSet("up", flag.ContinueOnError)
 	flags.StringVar(&cfg.Cluster, "cluster", "dev", "the vxlet cluster's `name`: all that vxlet makes in virtax is labelled with it. Give each Kubernetes cluster its own")
 	flags.StringVar(&kubeconfig, "kubeconfig", "", "the `file` that opens the Kubernetes API ($KUBECONFIG, or ~/.kube/config)")
@@ -65,13 +67,14 @@ func readUp(args []string, stderr io.Writer) (cfg controller.Config, kubeconfig 
 	wake := flags.String("wake-ports", "20000-20511", "the `ports` that the relay takes them on: its wake_ports")
 	flags.StringVar(&cfg.PublicRange, "public-range", "", "the `range` in virtax's configuration that gives out the public ports of Services of type NodePort and LoadBalancer (every range for ports when empty; \"none\": no Service is reached from outside)")
 	public := flags.String("public-address", "", "the `address` that clients use for those ports, when it is not the one that virtax has: behind a cloud's translation of addresses (virtax's own when empty)")
+	flags.BoolVar(&elect, "leader-elect", false, "run the node only while this process holds its Lease in Kubernetes, and stand by until then. Every vxlet of the node needs it")
 	debug := flags.Bool("debug", false, "log every step")
 	if err := parse(flags, args, stderr); err != nil {
-		return cfg, "", err
+		return cfg, "", false, err
 	}
-	bad := func(format string, args ...any) (controller.Config, string, error) {
+	bad := func(format string, args ...any) (controller.Config, string, bool, error) {
 		fmt.Fprintf(stderr, "vxlet up: "+format+"\n", args...)
-		return cfg, "", errUsage
+		return cfg, "", false, errUsage
 	}
 
 	var known bool
@@ -139,11 +142,11 @@ func readUp(args []string, stderr io.Writer) (cfg controller.Config, kubeconfig 
 	}
 	cfg.Log = slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: level}))
 	cfg.Version = kubernetesVersion + "+vxlet." + version
-	return cfg, kubeconfig, nil
+	return cfg, kubeconfig, elect, nil
 }
 
 func runUp(args []string, _, stderr io.Writer) error {
-	cfg, kubeconfig, err := readUp(args, stderr)
+	cfg, kubeconfig, elect, err := readUp(args, stderr)
 	if err != nil {
 		return err
 	}
@@ -161,12 +164,34 @@ func runUp(args []string, _, stderr io.Writer) error {
 	klog.SetSlogLogger(cfg.Log.With("part", "client-go"))
 
 	cfg.Log.Info("starting", "version", version, "cluster", cfg.Cluster, "kubernetes", kube.Host, "relay", cfg.Address)
-	err = controller.Run(ctx, cfg)
+	if elect {
+		err = lead(ctx, cfg, kube)
+	} else {
+		cfg.Metrics.Leads(time.Time{})
+		err = controller.Run(ctx, cfg)
+	}
 	if err != nil && !errors.Is(err, context.Canceled) {
 		return err
 	}
 	cfg.Log.Info("stopped; the pods go on")
 	return nil
+}
+
+// lead runs the controller for as long as this process holds the node's Lease. Losing it ends the process there and
+// then, with nothing put in order: another vxlet begins some seconds later, and does what it finds half done.
+func lead(ctx context.Context, cfg controller.Config, kube *rest.Config) error {
+	client, err := kubernetes.NewForConfig(rest.AddUserAgent(rest.CopyConfig(kube), "leader-election"))
+	if err != nil {
+		return err
+	}
+	return node.Lead(ctx, node.LeaderConfig{
+		Client: client, NodeName: node.Name(cfg.Architecture), Namespace: report.Namespace, Identity: node.Identity(),
+		Renewed: cfg.Metrics.Leads, Log: cfg.Log,
+		Lost: func(why error) {
+			cfg.Log.Error("this vxlet does not run the node any more, and ends at once", "why", why)
+			os.Exit(1)
+		},
+	}, func(ctx context.Context) error { return controller.Run(ctx, cfg) })
 }
 
 // connect gives the configuration its two clients. It returns how the Kubernetes API is reached.
