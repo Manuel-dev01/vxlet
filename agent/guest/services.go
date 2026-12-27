@@ -30,6 +30,25 @@ type services struct {
 	table *agentv1.ServiceTable
 	// version is table's, to be read without the lock.
 	version atomic.Uint64
+	// tried says that it was found out whether the machine can be the entry of Services, and entries that it can. The
+	// second is to be read without the lock too.
+	tried   bool
+	entries atomic.Bool
+}
+
+// passOn readies the machine to be the entry of Services, once. When it cannot be one, the controller chooses another.
+func (s *Server) passOn(ctx context.Context) {
+	if s.services.tried {
+		return
+	}
+	s.services.tried = true
+	ctx, cancel := context.WithTimeout(ctx, nftTime)
+	defer cancel()
+	if err := s.system.PassOn(ctx); err != nil {
+		s.warn("connections from outside to Services cannot come in through this pod", err)
+		return
+	}
+	s.services.entries.Store(true)
 }
 
 func (v *services) set(table *agentv1.ServiceTable) {
@@ -61,6 +80,9 @@ func (s *Server) ApplyServices(ctx context.Context, table *agentv1.ServiceTable)
 	// The token is not kept: what is on file is for this agent alone, and it does not need it.
 	table = proto.CloneOf(table)
 	table.Token = ""
+	if s.passOn(ctx); !s.services.entries.Load() {
+		table = nft.WithoutEntries(table)
+	}
 	if err := s.enforce(ctx, old, table, cidr); err != nil {
 		if errors.Is(err, nft.ErrRefused) {
 			return nil, status.Error(codes.InvalidArgument, err.Error())
@@ -81,7 +103,8 @@ func (s *Server) ApplyServices(ctx context.Context, table *agentv1.ServiceTable)
 			gone[flow] = true
 		}
 		_, err := s.system.ForgetFlows(func(flow Flow) bool {
-			return flow.Protocol == 17 && gone[nft.StaleFlow{Service: flow.To, Endpoint: flow.Answers}]
+			return flow.Protocol == 17 && (gone[nft.StaleFlow{Service: flow.To, Endpoint: flow.Answers}] ||
+				gone[nft.StaleFlow{Entry: flow.To.Port(), Endpoint: flow.Answers}])
 		})
 		if err != nil {
 			s.log.Warn("flows to endpoints that are gone may live on", "error", err)
@@ -149,6 +172,7 @@ func (s *Server) keepTable(table *agentv1.ServiceTable) {
 func (s *Server) takeUpServices(ctx context.Context, config *agentv1.Config) bool {
 	s.services.mu.Lock()
 	defer s.services.mu.Unlock()
+	s.passOn(ctx) // here already, so that Status can say it before the first table
 	if s.services.table != nil {
 		return true
 	}
@@ -167,6 +191,9 @@ func (s *Server) takeUpServices(ctx context.Context, config *agentv1.Config) boo
 	cidr, err := netip.ParsePrefix(config.Cluster.ServiceCIDR)
 	if err != nil {
 		return false
+	}
+	if !s.services.entries.Load() {
+		table = nft.WithoutEntries(table)
 	}
 	if err := s.enforce(ctx, nil, table, cidr); err != nil {
 		s.log.Warn("the Service table on file could not be applied", "error", err)

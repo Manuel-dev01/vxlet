@@ -37,6 +37,8 @@ func (c *Control) register() {
 	insidepb.RegisterInsideServer(s, insideServer{Control: c})
 	clusterapi.RegisterClusterServer(s, clusterServer{Control: c})
 	secretpb.RegisterSecretServer(s, secretServer{Control: c})
+	portpb.RegisterPortServer(s, portServer{Control: c})
+	rangepb.RegisterRangeServer(s, rangeServer{Control: c})
 
 	accesspb.RegisterAccessServer(s, accesspb.UnimplementedAccessServer{})
 	certificatepb.RegisterCertificateServer(s, certificatepb.UnimplementedCertificateServer{})
@@ -47,8 +49,6 @@ func (c *Control) register() {
 	hostservicepb.RegisterHostServiceServer(s, hostservicepb.UnimplementedHostServiceServer{})
 	issuerpb.RegisterIssuerServer(s, issuerpb.UnimplementedIssuerServer{})
 	licensepb.RegisterLicenseServer(s, licensepb.UnimplementedLicenseServer{})
-	portpb.RegisterPortServer(s, portpb.UnimplementedPortServer{})
-	rangepb.RegisterRangeServer(s, rangepb.UnimplementedRangeServer{})
 	registrypb.RegisterRegistryCredentialServer(s, registrypb.UnimplementedRegistryCredentialServer{})
 	usagereportspb.RegisterUsageReportsServer(s, usagereportspb.UnimplementedUsageReportsServer{})
 	zonepb.RegisterZoneServer(s, zonepb.UnimplementedZoneServer{})

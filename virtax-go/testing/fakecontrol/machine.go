@@ -389,6 +389,7 @@ func (s machineServer) Remove(_ context.Context, r *machinepb.RemoveRequest) (*m
 	m.cutOff()
 	s.failPoints(m, "its machine was removed before all of it was in the pool")
 	s.machines.remove(m.Id)
+	s.letPortsGo(m.Id)
 	s.happen(&clusterapi.Event{What: &clusterapi.Event_MachineRemoved{MachineRemoved: &clusterapi.MachineRemoved{Machine: m.Id}}})
 	s.kickAll()
 	return answer, nil

@@ -63,6 +63,12 @@ func TestNamesRoundTrip(t *testing.T) {
 	}
 }
 
+func TestPublicPortName(t *testing.T) {
+	if got := PublicPortName(uid, "tcp", 30080); got != "svc-6f1c2d3e4a5b-tcp-30080" {
+		t.Errorf("the name is %q", got)
+	}
+}
+
 func TestParseNameRefuses(t *testing.T) {
 	for _, name := range []string{
 		"", "p-", "p-short", "p-6f1c2d3e4a5bff", "p-6f1c2d3e4a5z", "web-6f1c2d3e4a5b",
@@ -100,6 +106,10 @@ func TestLabelSets(t *testing.T) {
 		{"ready-point", ForReadyPoint("dev", "default", uid, "5d9c7", "aa11"), Labels{
 			"vxlet.dev/cluster": "dev", "vxlet.dev/role": "ready-point", "vxlet.dev/namespace": "default",
 			"vxlet.dev/rs-uid": uid, "vxlet.dev/template-hash": "5d9c7", "vxlet.dev/inputs-hash": "aa11",
+		}},
+		{"public port", ForPublicPort("dev", "vxlet", "default", "web", uid), Labels{
+			"vxlet.dev/cluster": "dev", "vxlet.dev/role": "public-port", "vxlet.dev/node": "vxlet",
+			"vxlet.dev/namespace": "default", "vxlet.dev/service": "web", "vxlet.dev/service-uid": uid,
 		}},
 		{"object", ForObject("dev", "default", "ConfigMap", "app"), Labels{
 			"vxlet.dev/cluster": "dev", "vxlet.dev/role": "secret", "vxlet.dev/namespace": "default",

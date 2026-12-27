@@ -36,6 +36,7 @@ import (
 	"k8s.io/client-go/util/workqueue"
 
 	"github.com/Manuel-dev01/vxlet/internal/csi"
+	"github.com/Manuel-dev01/vxlet/internal/expose"
 	"github.com/Manuel-dev01/vxlet/internal/forkscale"
 	"github.com/Manuel-dev01/vxlet/internal/idle"
 	"github.com/Manuel-dev01/vxlet/internal/images"
@@ -80,6 +81,12 @@ type Config struct {
 	// that it takes them on. No pod sleeps when one of them is empty.
 	WakeListen string
 	WakePorts  relay.PortRange
+
+	// PublicRange is the range in virtax's configuration that gives out the public ports of Services: any that does
+	// when it is empty, and expose.Nothing for none. PublicAddress is the address that clients use for them, when that
+	// is another than virtax has.
+	PublicRange   string
+	PublicAddress netip.Addr
 
 	// Domain, DNS and ServiceCIDR are the Kubernetes cluster's.
 	Domain      string
@@ -152,7 +159,8 @@ func Run(ctx context.Context, cfg Config) error {
 	pods, core := mine.Core().V1().Pods(), all.Core().V1()
 
 	var p *provider.Provider
-	services, err := netsvc.NewWatcher(all, cfg.ServiceCIDR, func() { p.ServicesChanged() }, cfg.Log)
+	var public *expose.Manager
+	services, err := netsvc.NewWatcher(all, cfg.ServiceCIDR, func() { p.ServicesChanged(); public.Look() }, cfg.Log)
 	if err != nil {
 		return err
 	}
@@ -177,6 +185,9 @@ func Run(ctx context.Context, cfg Config) error {
 	})
 	sleeper, err := scaleToZero(ctx, cfg, p, forks, network, services, mine, all, events)
 	if err != nil {
+		return err
+	}
+	if public, err = publicPorts(cfg, p, services, mine, all, events); err != nil {
 		return err
 	}
 	cfg.Metrics.Watch(pods.Lister(), services.Table)
@@ -273,6 +284,7 @@ func Run(ctx context.Context, cfg Config) error {
 	start("the ready-points", forks.Run)
 	start("the image disks", disks.Run)
 	start("the pods that sleep", sleeper.Run)
+	start("the public ports", public.Run)
 	if sleeper.Listener != nil {
 		start("the connections to pods that sleep", sleeper.Serve)
 	}

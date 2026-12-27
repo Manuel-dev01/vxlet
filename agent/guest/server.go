@@ -721,6 +721,7 @@ func (s *Server) Status(context.Context, *agentv1.StatusRequest) (*agentv1.PodSt
 		BootId:       s.system.BootID(),
 		Warnings:     warnings,
 		NotReady:     s.notReady(),
+		Entries:      s.services.entries.Load(),
 	}
 	s.tellRuns(answer)
 	s.tellContainers(answer)

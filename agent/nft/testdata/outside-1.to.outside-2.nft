@@ -1,0 +1,18 @@
+flush chain ip vxlet svc-default-web-76337f45
+add rule ip vxlet svc-default-web-76337f45 numgen random mod 2 == 0 goto ep-tcp-10-64-0-21-8080
+add rule ip vxlet svc-default-web-76337f45 goto ep-tcp-10-64-0-22-8080
+add chain ip vxlet svc-default-nobody-02a31ede
+add rule ip vxlet svc-default-nobody-02a31ede goto ep-tcp-10-64-0-21-8080
+add chain ip vxlet svc-default-nobody-u-4e6212a0
+add rule ip vxlet svc-default-nobody-u-4e6212a0 goto ep-udp-10-64-0-21-5353
+add element ip vxlet service-ips { 10.43.0.53 . tcp . 80 : goto svc-default-nobody-02a31ede }
+add element ip vxlet service-ips { 10.43.0.53 . udp . 80 : goto svc-default-nobody-u-4e6212a0 }
+add chain ip vxlet entry-tcp-62850
+add rule ip vxlet entry-tcp-62850 meta mark set meta mark | 0x4000
+add rule ip vxlet entry-tcp-62850 goto svc-default-nobody-02a31ede
+add chain ip vxlet entry-udp-62850
+add rule ip vxlet entry-udp-62850 meta mark set meta mark | 0x4000
+add rule ip vxlet entry-udp-62850 goto svc-default-nobody-u-4e6212a0
+delete element ip vxlet entries { udp . 62850 }
+add element ip vxlet entries { tcp . 62850 : goto entry-tcp-62850 }
+add element ip vxlet entries { udp . 62850 : goto entry-udp-62850 }

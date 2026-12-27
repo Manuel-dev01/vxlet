@@ -18,7 +18,9 @@ at = "SERVER_IP"
 name_servers = ["1.1.1.1", "8.8.8.8"]
 
 # Public ports. The span lies below the ports the server uses for its own
-# connections out. The k3s API takes 30643 of it (deploy/k3s-up.sh).
+# connections out. The k3s API takes 30643 of it (deploy/k3s-up.sh). vxlet takes
+# the node port of each Service of type NodePort or LoadBalancer, and Kubernetes
+# gives those out from this span.
 [[cluster.ranges]]
 name = "ports"
 use = "ports"

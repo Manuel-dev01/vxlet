@@ -41,6 +41,7 @@ type fake struct {
 	hostname string
 	lowPorts bool
 	tracks   bool
+	passOn   error
 }
 
 func (f *fake) note(what string) { f.mu.Lock(); f.did = append(f.did, what); f.mu.Unlock() }
@@ -56,8 +57,9 @@ func (f *fake) SetHostname(name string) error {
 	f.note("hostname " + name)
 	return nil
 }
-func (f *fake) OpenLowPorts() error { f.lowPorts = true; return nil }
-func (f *fake) TrackFlows() error   { f.tracks = true; return nil }
+func (f *fake) OpenLowPorts() error          { f.lowPorts = true; return nil }
+func (f *fake) TrackFlows() error            { f.tracks = true; return nil }
+func (f *fake) PassOn(context.Context) error { return f.passOn }
 func (f *fake) NFT(_ context.Context, script string) error {
 	f.scripts = append(f.scripts, script)
 	if strings.Contains(script, "fib saddr") {
@@ -639,6 +641,29 @@ func TestApplyServices(t *testing.T) {
 	}
 	_, err = p.ApplyServices(t.Context(), table(9, "a", "not an address"))
 	wantCode(t, err, codes.InvalidArgument)
+}
+
+// The pod says that it is the entry of Services only when it is, also to a controller that sent it the table before.
+func TestEntries(t *testing.T) {
+	for name, cannot := range map[string]error{"a kernel that takes them": nil, "a kernel that does not": errors.New("no such rule")} {
+		t.Run(name, func(t *testing.T) {
+			p := newPod(t)
+			p.kernel.passOn = cannot
+			p.configure(configOf("source", sourceUID, "a", 1))
+			sent := table(5, "a", "10.64.0.9")
+			sent.Services[0].Ports[0].EntryPort = 62848
+			if _, err := p.ApplyServices(t.Context(), sent); err != nil {
+				t.Fatal(err)
+			}
+			script, is := p.kernel.scripts[len(p.kernel.scripts)-1], p.status()
+			if want := cannot == nil; is.Entries != want || strings.Contains(script, "62848") != want || is.TableVersion != 5 {
+				t.Errorf("status %v, and the rules are:\n%s", is, script)
+			}
+			if (cannot != nil) != (len(is.Warnings) == 1) {
+				t.Errorf("warnings %q", is.Warnings)
+			}
+		})
+	}
 }
 
 func TestEmptyDirs(t *testing.T) {

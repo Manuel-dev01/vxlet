@@ -76,6 +76,7 @@ type worker struct {
 	unwanted chan struct{} // closed once removing is true
 	grace    time.Duration
 	machine  string         // virtax's id, once known
+	entry    Entry          // entry.go
 	unformed bool           // the machine still has the identity of the pod it was forked from
 	forked   bool           // what runs in it came out of the memory of another pod's
 	failed   *inside.Failed // what the prober says of a container that has to be killed
@@ -1069,6 +1070,7 @@ func (w *worker) serve(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 	defer cancel()
 	status, err := agent.Status(call, &agentv1.StatusRequest{})
 	if err == nil {
+		w.enters(status.GetTableVersion(), status.GetEntries())
 		w.look(pod, status, seen)
 		w.quote(call, pod, machine, seen.runs.last)
 		w.await(agent, seen.runs.now(), status.GetRunsDigest())
@@ -1095,9 +1097,11 @@ func (w *worker) serve(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 		if status.GetTableVersion() < table.GetVersion() {
 			table = proto.CloneOf(table)
 			table.Token = config.Token
-			if _, err := agent.ApplyServices(call, table); err != nil {
+			applied, err := agent.ApplyServices(call, table)
+			if err != nil {
 				return soon("the Services could not be applied: %v", err)
 			}
+			w.enters(applied.GetVersion(), status.GetEntries())
 			chaos.At("table.mid-push")
 		}
 	}

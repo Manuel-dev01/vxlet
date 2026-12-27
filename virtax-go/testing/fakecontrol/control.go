@@ -15,7 +15,7 @@
 //	placed, err := api.Machine.Create(ctx, request)
 //
 // It is a real gRPC server with the cluster's rules and typed errors, so client.Is and the rest work as
-// they do on a cluster. It serves Machine, Disk, Point, Network, Secret, and the parts of Inside and
+// they do on a cluster. It serves Machine, Disk, Point, Network, Secret, Port, Range, and the parts of Inside and
 // Cluster that vxlet calls. Every other call answers Unimplemented unless a test overrides it.
 //
 // An answer means that the change was agreed on, and the work comes after it. Follow the events, use
@@ -39,6 +39,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
+	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
 	clusterapi "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/cluster"
 	insidepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/inside"
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
@@ -82,6 +83,8 @@ type Control struct {
 	points       table[*point]
 	networks     table[*modelpb.Network]
 	stores       table[*store]
+	ports        table[*clusterpb.PublicPort]
+	ranges       []*clusterpb.Range
 	held         map[string]string // the dead worker that has not let a disk go, by disk
 	addresses    map[string]uint32 // the last address given out, by network
 	images       map[string]image
@@ -153,6 +156,7 @@ func New(t testing.TB, opts ...Option) *Control {
 		ring:      50000, // what a control node is said to keep; unverified
 		streaming: make(chan struct{}),
 		pool:      1024 * gib,
+		ranges:    ranges(),
 	}
 	for _, opt := range opts {
 		opt(c)

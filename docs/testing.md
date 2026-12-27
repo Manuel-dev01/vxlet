@@ -66,12 +66,15 @@ It starts a real API server, the real `vxlet up` as a process of its own, and th
 
 ```sh
 sudo unshare -n python3 test/netns/service_table.py "$(command -v nft)" agent/nft/testdata
+sudo unshare -n python3 test/netns/entry.py
 sudo test/netns/agent.sh DIR
 ```
 
 The first loads the rules that the agent generates into a network namespace and makes real connections through them. It checks that connections spread over the endpoints, that a pod reaches itself through its own Service, that a Service without endpoints refuses, that `sessionAffinity` holds, and that updates end in the same rules as a fresh start. While clients connect without pause it changes the endpoints 150 times, and no connection may fail. The same connections without the rules have to fail.
 
-The second runs the agent's own tests that need a kernel: closing inherited sockets, the rule against the old address, mounts, and the start of the pod's command. `DIR` holds the agent, its test program and `nft`; the [script's first lines](../test/netns/agent.sh) say how to make them.
+The second is about connections from outside the cluster, which come in through one pod. They spread over three endpoints; the entry sees the client's address, and the others see the entry's; without endpoints they are refused; and while 4500 connections were made during 86 changes of the table, none failed.
+
+The third runs the agent's own tests that need a kernel: closing inherited sockets, the rule against the old address, mounts, and the start of the pod's command. `DIR` holds the agent, its test program and `nft`; the [script's first lines](../test/netns/agent.sh) say how to make them.
 
 **What it does not prove:** that the kernel inside a virtax machine behaves the same as the host's.
 
@@ -79,7 +82,7 @@ The second runs the agent's own tests that need a kernel: closing inherited sock
 
 ```sh
 export KUBECONFIG=~/.kube/config-vxlet-dev
-make e2e                       # all but hpa.sh and idle.sh
+make e2e                       # all but hpa.sh, idle.sh and expose.sh
 test/e2e/net.sh                # one script
 ONLY="logs exec" test/e2e/parity.sh
 ```
@@ -101,6 +104,7 @@ These need a cluster where vxlet runs, with `kubectl`, `jq` and `curl`, and `vx`
 | [storage.sh](../test/e2e/storage.sh) | Data outlives its pod, a disk in use can be snapshotted and cloned, and Postgres comes up from a snapshot. Needs the [CSI parts](../deploy/csi/README.md). |
 | [move.sh](../test/e2e/move.sh) | A pod moves to another worker under load and keeps its IP, its boot and its restart count, and no request fails. Skipped with one worker. |
 | [deadworker.sh](../test/e2e/deadworker.sh) | One of two servers is frozen, or loses its power. Its pods are not ready, a Deployment gets its replicas on the other one, a volume is never written by two machines, and all is as it should be once the server is back. Needs commands that stop and start it. |
+| [expose.sh](../test/e2e/expose.sh) | Services from outside the cluster: a node port answers, spreads over three pods and goes on when its entry is deleted (it counts the requests that fail), the status of a load balancer, source ranges, waking, and that the public ports go with the Service. Not run on a cluster yet. The requests have to come from outside: see `OUTSIDE` and `ADDRESS` in the script. |
 | [controls.sh](../test/e2e/controls.sh) | The checks notice what they are there for: see [below](#tests-that-have-to-fail). |
 
 **Where it stands.** On 25 December 2026 all scripts but `move.sh` passed on one small server, in one round with vxlet v0.1.3 (commit `c891782`) and virtax 0.1.21. The case `private_image` was skipped, since it needs a registry with a password. `move.sh` needs two workers. It passed on 26 December on [two servers with 16 processors](../deploy/two-workers/README.md), with commit `06a0b19` and virtax 0.1.21, and the day before on two small ones with virtax 0.1.18. `forkscale.sh` passed on the two larger servers as well, with the ready-point on both. `restart.sh` is newer than that round, and has not run on a real cluster yet.

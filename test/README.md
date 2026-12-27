@@ -12,6 +12,7 @@
 
 - `parity.sh`: logs, exec, copy, port-forward, variables, files, restarts, probes, grace, Jobs, StatefulSets.
 - `net.sh`: Services, DNS, readiness, refusal without endpoints, a request as a pod's first command.
+- `expose.sh`: node ports and load balancers, asked from outside. On a cluster's only server give `OUTSIDE="ssh user@host"`, since a server does not reach its own public ports.
 - `relay.sh`: what the API server asks of the kubelet API, and `kubectl top`.
 - `hpa.sh`: Kubernetes' autoscaler, from requests to replicas that start by fork, and back.
 - `containers.sh`: init containers, sidecars and several containers in a pod.

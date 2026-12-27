@@ -11,4 +11,4 @@ kubectl -n guestbook port-forward service/frontend 8080:80   # then open http://
 
 [scene.sh](scene.sh) does this in the default namespace, with a few looks around. The first time takes a minute or two longer, for the images.
 
-The front end's Service is a NodePort. vxlet opens no port on its nodes, so the way in from outside is `port-forward`. `test/e2e/guestbook.sh` writes an entry, deletes every front end, and reads the entry from the new ones.
+The front end's Service is a NodePort. vxlet takes a [public port](../../docs/architecture.md#services-from-outside) of virtax for it, when virtax's configuration gives that number out, so the guestbook is then open to everybody who reaches the server. `kubectl get service frontend` shows the number. This was tested against a fake virtax only; `port-forward` works in any case. `test/e2e/guestbook.sh` writes an entry, deletes every front end, and reads the entry from the new ones.

@@ -528,3 +528,20 @@ func TestKernelShell(t *testing.T) {
 		t.Errorf("still running: %s", out)
 	}
 }
+
+// TestKernelPassOn: the kernel forwards, takes the rules of an entry, and keeps nothing of the trial.
+func TestKernelPassOn(t *testing.T) {
+	system, _ := rig(t)
+	if err := system.PassOn(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"ip_forward": "1", "conf/all/send_redirects": "0", "conf/default/send_redirects": "0"} {
+		if text, err := os.ReadFile("/proc/sys/net/ipv4/" + name); err != nil || strings.TrimSpace(string(text)) != want {
+			t.Errorf("%s is %q (%v), want %s", name, text, err, want)
+		}
+	}
+	tables, err := exec.Command(system.Nft[0], append(system.Nft[1:], "list", "tables")...).CombinedOutput()
+	if err != nil || strings.Contains(string(tables), "trial") {
+		t.Errorf("tables: %s (%v)", tables, err)
+	}
+}

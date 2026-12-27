@@ -348,6 +348,12 @@ func TestColdPod(t *testing.T) {
 	if got, err := agent.Status(t.Context(), &agentv1.StatusRequest{}); err != nil || got.TableVersion != 9 {
 		t.Errorf("the agent: %v, %v", got, err)
 	}
+	if entry, ok := r.Entry(pod.UID); !ok || entry != (Entry{Machine: machine.Id, Table: 9, Entries: true}) {
+		t.Errorf("as an entry for Services it is %+v, %v", entry, ok)
+	}
+	if entry, ok := r.Entry("another"); ok {
+		t.Errorf("a pod that is not here is %+v", entry)
+	}
 	stores, _ := r.api.Secret.ListStores(t.Context(), &secretpb.ListStoresRequest{})
 	if token, _ := r.cluster.SecretValue(stores.Stores[0].Id, mapping.Tokens(pod)[0].Entry); string(token) != "token for web" {
 		t.Errorf("the pod's token is %q", token)
