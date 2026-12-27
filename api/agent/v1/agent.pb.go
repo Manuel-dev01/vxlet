@@ -138,9 +138,13 @@ type PodStatus struct {
 	// The containers of the configuration that are not the main one, in its order.
 	Containers []*Container `protobuf:"bytes,11,rep,name=containers,proto3" json:"containers,omitempty"`
 	// Another one after each start and each end of any container's run, the main one's too. For AwaitRun.
-	RunsDigest    string `protobuf:"bytes,12,opt,name=runs_digest,json=runsDigest,proto3" json:"runs_digest,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	RunsDigest string `protobuf:"bytes,12,opt,name=runs_digest,json=runsDigest,proto3" json:"runs_digest,omitempty"`
+	// The main command can be ended with Kill and start again in the machine as it would in a new one: whoever runs it
+	// ends what the run before left and empties what was that run's alone. False from an agent, or for a command, of
+	// before that was so.
+	RestartsInPlace bool `protobuf:"varint,13,opt,name=restarts_in_place,json=restartsInPlace,proto3" json:"restarts_in_place,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *PodStatus) Reset() {
@@ -255,6 +259,13 @@ func (x *PodStatus) GetRunsDigest() string {
 		return x.RunsDigest
 	}
 	return ""
+}
+
+func (x *PodStatus) GetRestartsInPlace() bool {
+	if x != nil {
+		return x.RestartsInPlace
+	}
+	return false
 }
 
 // Container is what is known of a container that is not the main one.
@@ -392,7 +403,10 @@ func (x *ContainerRequest) GetName() string {
 }
 
 type ContainerAnswer struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// After a Kill of the main command: why the run is not over for good, such as a process that does not end. The machine
+	// is to be started anew then. The command waits for that for a while before it starts again.
+	Left          string `protobuf:"bytes,1,opt,name=left,proto3" json:"left,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -427,6 +441,13 @@ func (*ContainerAnswer) Descriptor() ([]byte, []int) {
 	return file_agent_v1_agent_proto_rawDescGZIP(), []int{4}
 }
 
+func (x *ContainerAnswer) GetLeft() string {
+	if x != nil {
+		return x.Left
+	}
+	return ""
+}
+
 type KillRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Token string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
@@ -435,6 +456,9 @@ type KillRequest struct {
 	GraceMs uint32 `protobuf:"varint,3,opt,name=grace_ms,json=graceMs,proto3" json:"grace_ms,omitempty"`
 	// The run that is to end, by its start. When another one goes on by now nothing is done. 0 is for any.
 	StartedUnixMs int64 `protobuf:"varint,4,opt,name=started_unix_ms,json=startedUnixMs,proto3" json:"started_unix_ms,omitempty"`
+	// The container is started again also when it ends well and would not be by its policy (OnFailure), as the kubelet does
+	// it after a probe that failed. One that is never started again is not by this either.
+	Again         bool `protobuf:"varint,5,opt,name=again,proto3" json:"again,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -495,6 +519,13 @@ func (x *KillRequest) GetStartedUnixMs() int64 {
 		return x.StartedUnixMs
 	}
 	return 0
+}
+
+func (x *KillRequest) GetAgain() bool {
+	if x != nil {
+		return x.Again
+	}
+	return false
 }
 
 type EndRequest struct {
@@ -2215,7 +2246,7 @@ var File_agent_v1_agent_proto protoreflect.FileDescriptor
 const file_agent_v1_agent_proto_rawDesc = "" +
 	"\n" +
 	"\x14agent/v1/agent.proto\x12\x0evxlet.agent.v1\"\x0f\n" +
-	"\rStatusRequest\"\xa7\x03\n" +
+	"\rStatusRequest\"\xd3\x03\n" +
 	"\tPodStatus\x12\x1e\n" +
 	"\n" +
 	"generation\x18\x01 \x01(\x04R\n" +
@@ -2234,7 +2265,8 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"containers\x18\v \x03(\v2\x19.vxlet.agent.v1.ContainerR\n" +
 	"containers\x12\x1f\n" +
 	"\vruns_digest\x18\f \x01(\tR\n" +
-	"runsDigest\"\x92\x01\n" +
+	"runsDigest\x12*\n" +
+	"\x11restarts_in_place\x18\r \x01(\bR\x0frestartsInPlace\"\x92\x01\n" +
 	"\tContainer\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1a\n" +
 	"\brestarts\x18\x02 \x01(\rR\brestarts\x12'\n" +
@@ -2243,13 +2275,15 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\aproblem\x18\x05 \x01(\tR\aproblem\"<\n" +
 	"\x10ContainerRequest\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\"\x11\n" +
-	"\x0fContainerAnswer\"z\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\"%\n" +
+	"\x0fContainerAnswer\x12\x12\n" +
+	"\x04left\x18\x01 \x01(\tR\x04left\"\x90\x01\n" +
 	"\vKillRequest\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x19\n" +
 	"\bgrace_ms\x18\x03 \x01(\rR\agraceMs\x12&\n" +
-	"\x0fstarted_unix_ms\x18\x04 \x01(\x03R\rstartedUnixMs\"=\n" +
+	"\x0fstarted_unix_ms\x18\x04 \x01(\x03R\rstartedUnixMs\x12\x14\n" +
+	"\x05again\x18\x05 \x01(\bR\x05again\"=\n" +
 	"\n" +
 	"EndRequest\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12\x19\n" +

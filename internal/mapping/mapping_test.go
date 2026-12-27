@@ -847,3 +847,52 @@ func TestCreateRequestGolden(t *testing.T) {
 		})
 	}
 }
+
+// The agent ends the container's run when a probe fails, so it is told the stop signal also in a pod with one container,
+// and what in /tmp and /run is a volume's although nothing is mounted there.
+func TestWhatARestartInTheMachineNeeds(t *testing.T) {
+	file := func(name string) corev1.Volume {
+		return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{DownwardAPI: &corev1.DownwardAPIVolumeSource{
+			Items: []corev1.DownwardAPIVolumeFile{{Path: "labels", FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.labels"}}}}}}
+	}
+	for _, c := range []struct {
+		name   string
+		change func(*corev1.Pod)
+		signal string
+	}{
+		{"the image's", nil, "SIGWINCH"},
+		{"the container's", func(p *corev1.Pod) {
+			p.Spec.OS = &corev1.PodOS{Name: corev1.Linux}
+			p.Spec.Containers[0].Lifecycle = &corev1.Lifecycle{StopSignal: ptr(corev1.SIGQUIT)}
+		}, "SIGQUIT"},
+	} {
+		in := input(func(p *corev1.Pod, k *corev1.Container) {
+			p.Spec.Volumes = []corev1.Volume{file("about")}
+			for _, at := range []string{"/tmp/labels", "/var/run/labels", "/etc/labels"} {
+				k.VolumeMounts = append(k.VolumeMounts, corev1.VolumeMount{Name: "about", MountPath: at, SubPath: "labels"})
+			}
+			if c.change != nil {
+				c.change(p)
+			}
+		})
+		in.Image.StopSignal = ptr("SIGWINCH")
+		plan := mustPlan(t, in)
+		if plan.Agent.StopSignal != c.signal {
+			t.Errorf("%s: the agent is told %q", c.name, plan.Agent.StopSignal)
+		}
+		if want := []string{"/tmp/labels", "/var/run/labels"}; !slices.Equal(plan.Agent.Loose, want) {
+			t.Errorf("the agent is told that %q are volumes', want %q", plan.Agent.Loose, want)
+		}
+	}
+}
+
+// A volume over all of /run is written there as well, among what the machine needs.
+func TestAVolumeOverRunIsNotEmptied(t *testing.T) {
+	plan := mustPlan(t, input(func(p *corev1.Pod, k *corev1.Container) {
+		p.Spec.Volumes = []corev1.Volume{{Name: "app", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "app"}}}}}
+		k.VolumeMounts = []corev1.VolumeMount{{Name: "app", MountPath: "/run"}}
+	}))
+	if !slices.Equal(plan.Agent.Loose, []string{"/run"}) {
+		t.Errorf("the agent is told of %q", plan.Agent.Loose)
+	}
+}

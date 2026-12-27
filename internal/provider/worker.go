@@ -120,6 +120,7 @@ type worker struct {
 
 	// The run of the container, as far as this controller knows it.
 	boot      string         // the guest's boot, and
+	waited    int64          // when the last run began after which an event told of a wait
 	runAt     int64          // when the run of its command began that was seen last, 0 before one was, and
 	follower  *follower      // what waits for its end
 	anew      time.Time      // when the container was seen to run anew, if it was
@@ -135,6 +136,7 @@ type worker struct {
 	farewell runs             // what the agent said last of a container that is being stopped
 	silent   bool             // the agent did not answer while the container was being stopped
 	halt     halt
+	inPlace  bool  // the container can be started again without its machine, by the agent's last word
 	kill     *kill // set while the container is stopped to be started again
 	down     bool  // the machine was seen stopped, and not since to be on its way up
 	several  others
@@ -1003,6 +1005,7 @@ func (w *worker) startedAgain(machine *clusterpb.Placed) {
 	w.farewell, w.silent = runs{}, false
 	w.several.farewell, w.several.parted = nil, false
 	w.several.killing.Store(0)
+	w.several.instead.Store(nil)
 	w.logAnew()
 	if w.p.Forks != nil {
 		w.p.Forks.Stays(machine.GetId())
@@ -1057,6 +1060,10 @@ func (w *worker) serve(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 		w.tend(call, agent, config.Token, pod, machine, status, seen)
 	}
 	seen.unstarted = seen.runs.now() == nil
+	w.inPlace = err == nil && restartsInPlace(status, config, machine)
+	if handled, after, err := w.insteadOf(ctx, pod, machine, seen.runs, err); handled {
+		return after, err
+	}
 	if handled, after, err := w.ailing(ctx, pod, machine, err); handled {
 		w.serves(seen)
 		return after, err
@@ -1109,7 +1116,11 @@ func (w *worker) serve(ctx context.Context, pod *corev1.Pod, machine *clusterpb.
 		if seen.runs.held {
 			return 0, nil // the machine is to be stopped
 		}
+		w.waitsAgain(pod, seen.runs)
 		return w.renew(ctx, pod, machine)
+	}
+	if last != nil && last.GetStartedUnixMs() == w.several.killing.Load() {
+		return w.renew(ctx, pod, machine) // it ends, and is neither probed nor has a postStart hook until it runs anew
 	}
 	if w.prober == nil {
 		done, err := w.postStart(pod, machine)

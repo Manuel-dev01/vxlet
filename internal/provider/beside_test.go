@@ -125,6 +125,9 @@ func (g inGuest) Started(ctx context.Context, r *agentv1.ContainerRequest) (*age
 }
 
 func (g inGuest) Kill(ctx context.Context, r *agentv1.KillRequest) (*agentv1.ContainerAnswer, error) {
+	if g.r.killFails.Add(-1) >= 0 {
+		return nil, status.Error(codes.Unavailable, "the machine is on its way")
+	}
 	if g.r.script == nil {
 		return g.Machine.Kill(ctx, r)
 	}

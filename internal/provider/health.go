@@ -246,8 +246,8 @@ func (w *worker) postStart(pod *corev1.Pod, machine *clusterpb.Placed) (done boo
 
 // killed has the container stopped and, when the pod's policy says so, started again.
 func (w *worker) killed(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed, why string, grace *int64) (time.Duration, error) {
-	if several(pod) {
-		return w.killMain(pod, machine, why, grace) // the others are not to end with it
+	if several(pod) || w.inPlace && pod.Spec.RestartPolicy != corev1.RestartPolicyNever {
+		return w.killMain(pod, machine, why, grace) // the others are not to end with it, nor what is in memory
 	}
 	name := pod.Spec.Containers[0].Name
 	if pod.Spec.RestartPolicy == corev1.RestartPolicyNever {
@@ -255,14 +255,19 @@ func (w *worker) killed(ctx context.Context, pod *corev1.Pod, machine *clusterpb
 	} else {
 		w.event(corev1.EventTypeNormal, eventKilling, "Container %s will be restarted: %s", name, why)
 	}
-	w.log.Info("the container is stopped", "why", why)
 	if grace == nil {
 		grace = pod.Spec.TerminationGracePeriodSeconds
 	}
+	return w.stops(ctx, pod, machine, why, graceOf(grace))
+}
+
+// stops has the machine stopped, to be started again when the pod's policy says so.
+func (w *worker) stops(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed, why string, grace time.Duration) (time.Duration, error) {
+	w.log.Info("the container is stopped", "why", why)
 	w.keepLog(ctx, machine, killLogTime) // without what it writes while it stops
 	w.lastWords(ctx, machine)
-	w.kill = &kill{why: why, grace: graceOf(grace)}
-	return w.stop(ctx, pod, machine, w.kill.grace)
+	w.kill = &kill{why: why, grace: grace}
+	return w.stop(ctx, pod, machine, grace)
 }
 
 func graceOf(seconds *int64) time.Duration {

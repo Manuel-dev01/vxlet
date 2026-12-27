@@ -29,6 +29,8 @@ type crewKernel struct {
 	ends     map[string][]int32       // how the next runs end by themselves; those after them go on
 	deaf     map[string]bool          // containers that take no notice of their stop signal
 	unready  map[string]error
+	code     map[string]int32 // how containers end that take their stop signal well
+	left     string           // of the main command
 	lockless error
 }
 
@@ -98,6 +100,7 @@ func (k *crewKernel) end(name string, code, signal int32) {
 		runs := ReadRuns(k.root, k.boot())
 		runs.End(time.Now(), code, signal, "")
 		runs.Held = Ending(k.root, k.boot())
+		k.locked(func() { runs.Left = k.left })
 		_ = runs.Keep(k.root)
 		return
 	}
@@ -112,9 +115,15 @@ func (k *crewKernel) end(name string, code, signal int32) {
 }
 
 func (k *crewKernel) SignalContainer(name, signal string) error {
-	deaf := false
-	k.locked(func() { k.did = append(k.did, strings.TrimSpace("signal "+name+" "+signal)); deaf = k.deaf[name] })
-	if !deaf {
+	deaf, code, well := false, int32(0), false
+	k.locked(func() {
+		k.did = append(k.did, strings.TrimSpace("signal "+name+" "+signal))
+		deaf = k.deaf[name]
+		code, well = k.code[name]
+	})
+	if well {
+		k.end(name, code, 0)
+	} else if !deaf {
 		k.end(name, 143, 15)
 	}
 	return nil
@@ -497,6 +506,57 @@ func TestKill(t *testing.T) {
 	}
 	if did := p.kernel.events(); !slices.Contains(did, "signal") || !slices.Contains(did, "signal  SIGINT") {
 		t.Errorf("did %q", did)
+	}
+}
+
+// After a probe that failed, a container is started again also when it ends well and its policy is OnFailure.
+func TestKillHasItStartedAgain(t *testing.T) {
+	p := newPod(t)
+	p.configure(containersConfig(agentv1.ConfigContainer{Name: "web", Kind: app, Restart: agentv1.RestartOnFailure},
+		agentv1.ConfigContainer{Name: "job", Kind: app, Restart: agentv1.RestartNever}, agentv1.ConfigContainer{Name: "well", Kind: app, Restart: agentv1.RestartOnFailure}))
+	p.until("started", func() bool { return p.starts("web") == 1 && p.starts("job") == 1 && p.starts("well") == 1 })
+	p.kernel.locked(func() { p.kernel.code = map[string]int32{"web": 0, "job": 0, "well": 0} })
+	for name, again := range map[string]bool{"web": true, "job": true, "well": false} {
+		if _, err := p.Kill(t.Context(), &agentv1.KillRequest{Token: "a", Name: name, GraceMs: 60_000, Again: again}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.until("started again", func() bool { return p.starts("web") == 2 })
+	p.until("held", p.held("job", "well"))
+	if run := p.container("web").GetRuns()[0]; run.GetExitCode() != 0 || p.starts("job") != 1 || p.starts("well") != 1 {
+		t.Errorf("%v; did %q", run, p.kernel.events())
+	}
+	// It goes for that run alone.
+	p.kernel.end("web", 0, 0)
+	p.until("held", p.held("web"))
+}
+
+// The answer says when the main command's run is not over for good.
+func TestKillSaysWhatIsLeft(t *testing.T) {
+	p := newPod(t)
+	p.configure(containersConfig())
+	p.mainRuns()
+	if got := p.status(); got.GetRestartsInPlace() {
+		t.Error("a shim that says nothing of it is taken for one that can start the command again in place")
+	}
+	runs := p.runs()
+	runs.InPlace = true
+	if err := runs.Keep(p.root); err != nil {
+		t.Fatal(err)
+	}
+	if !p.status().GetRestartsInPlace() {
+		t.Error("the status does not say that it can be started again in place")
+	}
+	p.kernel.locked(func() { p.kernel.left = "2 processes" })
+	run := runs.Last[len(runs.Last)-1]
+	for range 2 { // asked again, it says the same
+		answer, err := p.Kill(t.Context(), &agentv1.KillRequest{Token: "a", GraceMs: 60_000, Again: true, StartedUnixMs: run.Started})
+		if err != nil || answer.GetLeft() != "2 processes" {
+			t.Errorf("%v, %v", answer, err)
+		}
+	}
+	if boot := p.kernel.boot; !Again(p.root, boot, "", run) || Again(p.root, boot, "", Run{Started: run.Started + 1}) || Again(p.root, "other", "", run) {
+		t.Error("the shim is not told which run is followed by another")
 	}
 }
 

@@ -49,6 +49,11 @@ type Runs struct {
 	Last  []Run  `json:"last"`
 	// Held says that the command has ended for good, and that the shim holds the machine until it is stopped.
 	Held bool `json:"held,omitempty"`
+	// InPlace says that the main command began its last run as in a new machine, and can do so again: see Fresh. A shim
+	// of before that was so does not say it.
+	InPlace bool `json:"inPlace,omitempty"`
+	// Left is why the last run is not over for good, although it has ended.
+	Left string `json:"left,omitempty"`
 }
 
 // ReadRuns gives the main command's runs of this boot, and none when nothing is known of them.
@@ -223,6 +228,7 @@ func (s *Server) tellRuns(status *agentv1.PodStatus) {
 	}
 	status.MainRestarts = max(runs.Total, 1) - 1
 	status.MainHeld = runs.Held
+	status.RestartsInPlace = runs.InPlace
 	status.Runs = told(runs)
 }
 

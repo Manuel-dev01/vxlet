@@ -39,6 +39,8 @@ type mounts struct {
 	devices []*modelpb.Device
 	dirs    []agentv1.ConfigEmptyDir
 	bound   []agentv1.ConfigBind
+	// inMemory is where the files of volumes are in directories that are the main container's own otherwise.
+	inMemory []string
 }
 
 // placed is a mount of a container with its subPath worked out.
@@ -217,6 +219,11 @@ func (m *mounts) within(dirs []string, at string) bool {
 	return slices.ContainsFunc(dirs, func(dir string) bool { return real(at) != real(dir) && strings.HasPrefix(real(at), real(dir)) })
 }
 
+// isIn says whether a path is one of some directories or in it.
+func isIn(dirs []string, at string) bool {
+	return slices.ContainsFunc(dirs, func(dir string) bool { return at == dir || strings.HasPrefix(at, dir+"/") })
+}
+
 // filesOf is the directory in FilesDir of what the main container has at a path. It does not go by the volume's name:
 // the API server gives the volume of the token another one in each pod, and a fork has its source's mounts.
 func filesOf(at string) string {
@@ -289,6 +296,8 @@ func (m *mounts) place(contents []content, mount placed, nth int, overlaid []str
 		if err := m.bind(nil, bind); err != nil {
 			return err
 		}
+	} else if at := path.Clean(mount.MountPath); isIn([]string{"/tmp", "/run", "/var/run"}, at) && !slices.Contains(m.inMemory, at) {
+		m.inMemory = append(m.inMemory, at)
 	}
 	files, err := place(contents, mount.VolumeMount, mount.sub)
 	m.files = append(m.files, files...)

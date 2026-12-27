@@ -410,6 +410,7 @@ func (b *builder) agentConfig(volumes *mounts) {
 		DNS:       DNS(b.pod, b.in.Cluster),
 		EmptyDirs: volumes.dirs,
 		Binds:     volumes.bound,
+		Loose:     volumes.inMemory,
 		OnFork:    b.pod.Annotations[AnnotationOnFork],
 
 		Containers: was.Containers,
@@ -429,8 +430,8 @@ func (b *builder) agentConfig(volumes *mounts) {
 			config.OwnFiles = append(config.OwnFiles, at)
 		}
 	}
-	if len(config.Containers) > 0 && config.Main == nil {
-		config.StopSignal = b.stopSignal()
+	if config.Main == nil {
+		config.StopSignal = b.stopSignal() // the agent ends the container's run when a probe fails
 	}
 	switch {
 	case len(config.Containers) > 0 || config.Main != nil || config.FSGroup != nil:

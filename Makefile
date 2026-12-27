@@ -48,7 +48,7 @@ relay-image:
 	podman build --platform linux/amd64 -f deploy/relay.Containerfile -t $(REGISTRY)/vxlet-kubelet-relay:$(VERSION) bin/relay-image
 
 # On a cluster where vxlet runs, with KUBECONFIG set. All of it runs, and it fails when one part did.
-E2E ?= parity containers net relay guestbook forkscale storage move controls
+E2E ?= parity containers restart net relay guestbook forkscale storage move controls
 e2e: build
 	@export RUN=$$(date +%m%d-%H%M%S) PATH="$(CURDIR)/bin:$$PATH"; failed=; \
 	  for s in $(E2E); do echo "== $$s"; test/e2e/$$s.sh || failed="$$failed $$s"; done; test -z "$$failed" || { echo "failed:$$failed"; exit 1; }

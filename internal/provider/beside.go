@@ -47,6 +47,8 @@ type others struct {
 	farewell map[string]besideSight
 	// killing is when the main container's run began that is being killed.
 	killing atomic.Int64
+	// instead is set when that did not end the run for good, and its machine is to be started again: restart.go.
+	instead atomic.Pointer[instead]
 	// ended is closed once the sidecars have ended after all others; nil before they are told to.
 	ended chan struct{}
 	// parted says that their preStop hooks have run for that, or do.
@@ -394,18 +396,24 @@ func (c *companion) probe(w *worker, machine *clusterpb.Placed, since time.Time)
 // killTime is what the way to the agent may take besides the grace.
 const killTime = 5 * time.Second
 
+// killAgain is how long after a call that failed the agent is told again. It then says how the same end went.
+const killAgain = time.Second
+
 // killOne ends the run of a container. The agent starts it again when its policy says so.
 func (w *worker) killOne(
 	c *companion, agent agentv1.AgentClient, token string, pod *corev1.Pod, machine *clusterpb.Placed, why string, grace *int64,
 ) {
 	c.stop()
 	c.killing.Store(c.run)
-	w.kills(agent, token, c.container.Name, c.run, c.container, c.path, pod, machine, why, grace, inside.In(c.container.Name), func() {
-		c.killing.Store(0) // it is probed again, and fails again
+	w.kills(agent, token, c.container.Name, c.run, c.container, c.path, pod, machine, why, grace, inside.In(c.container.Name), func(_ string, err error) {
+		if err != nil {
+			c.killing.Store(0) // it is probed again, and fails again
+		}
 	})
 }
 
-// killMain is killOne for the main container of a pod that has others, which are not to end with it.
+// killMain is killOne for the main container. In a pod that has others these are not to end with it, and in one without
+// it is for a container that can be started again in its machine: see restart.go.
 func (w *worker) killMain(pod *corev1.Pod, machine *clusterpb.Placed, why string, grace *int64) (time.Duration, error) {
 	config, ok := mapping.AgentConfig(machine)
 	if !ok {
@@ -416,21 +424,41 @@ func (w *worker) killMain(pod *corev1.Pod, machine *clusterpb.Placed, why string
 	w.several.killing.Store(run)
 	container := &pod.Spec.Containers[0]
 	agent := agentv1.NewAgentClient(w.p.Virtax.GuestConn(machine.GetId(), agentv1.ServiceName))
-	w.kills(agent, config.Token, "", run, container, "spec.containers{"+container.Name+"}", pod, machine, why, grace, execOptions(machine), func() { w.several.killing.Store(0) })
+	w.kills(agent, config.Token, "", run, container, "spec.containers{"+container.Name+"}", pod, machine, why, grace, execOptions(machine), func(left string, err error) {
+		switch {
+		case !several(pod) && (err != nil || left != ""):
+			if err != nil {
+				left = err.Error()
+			}
+			w.several.instead.Store(&instead{run: run, why: why, left: left, until: time.Now().Add(leastGrace)})
+		case err != nil:
+			w.several.killing.Store(0)
+		case left != "":
+			w.log.Warn("the container is not over for good", "container", container.Name, "left", left)
+		}
+	})
 	return idle, nil
 }
 
 // kills ends one run of a container, and not the one that may have followed it by then.
 func (w *worker) kills(
 	agent agentv1.AgentClient, token, name string, run int64, container *corev1.Container, path string, pod *corev1.Pod, machine *clusterpb.Placed,
-	why string, given *int64, options inside.ExecOptions, failed func(),
+	why string, given *int64, options inside.ExecOptions, ended func(left string, err error),
 ) {
-	w.eventOf(path, corev1.EventTypeNormal, eventKilling, "Container %s failed: %s", container.Name, why)
+	alone := !several(pod)
+	if alone {
+		w.eventOf(path, corev1.EventTypeNormal, eventKilling, "Container %s will be restarted: %s", container.Name, why)
+	} else {
+		w.eventOf(path, corev1.EventTypeNormal, eventKilling, "Container %s failed: %s", container.Name, why)
+	}
 	w.log.Info("the container is stopped", "container", container.Name, "why", why)
 	grace := graceOf(cmp.Or(given, pod.Spec.TerminationGracePeriodSeconds))
 	go func() {
 		defer w.wake()
 		until := time.Now().Add(grace)
+		if alone {
+			defer w.released(machine, grace/2)()
+		}
 		if before := container.Lifecycle; before != nil && before.PreStop != nil && grace > 0 {
 			ctx, cancel := context.WithDeadline(w.p.ctx, until)
 			if err := inside.Hook(ctx, w.p.Virtax, machine.GetId(), container, before.PreStop, options); err != nil {
@@ -440,13 +468,18 @@ func (w *worker) kills(
 			until = later(until, time.Now().Add(leastGrace))
 		}
 		left := max(0, time.Until(until))
-		ctx, cancel := context.WithTimeout(w.p.ctx, left+killTime)
+		ctx, cancel := context.WithTimeout(w.p.ctx, left+2*killTime) // what is left of the run may take a while to end too
 		defer cancel()
-		request := &agentv1.KillRequest{Token: token, Name: name, GraceMs: uint32(left.Milliseconds()), StartedUnixMs: run}
-		if _, err := agent.Kill(ctx, request); err != nil {
-			w.log.Warn("a container could not be ended", "container", container.Name, "error", err)
-			failed()
+		request := &agentv1.KillRequest{Token: token, Name: name, GraceMs: uint32(left.Milliseconds()), StartedUnixMs: run, Again: pod.Spec.RestartPolicy != corev1.RestartPolicyNever}
+		answer, err := agent.Kill(ctx, request)
+		for err != nil && sleep(ctx, killAgain) { // the way to the agent can be cut for a moment, as by a move
+			request.GraceMs = uint32(max(0, time.Until(until)).Milliseconds())
+			answer, err = agent.Kill(ctx, request)
 		}
+		if err != nil {
+			w.log.Warn("a container could not be ended", "container", container.Name, "error", err)
+		}
+		ended(answer.GetLeft(), err)
 	}()
 }
 
