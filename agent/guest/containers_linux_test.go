@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -1100,3 +1101,147 @@ func TestKernelGiveToGroup(t *testing.T) {
 		t.Errorf("always is always: %s, %v", look(dir+"/later"), err)
 	}
 }
+
+// terminal gives a command a terminal, and what types on it and what it shows.
+func terminal(t *testing.T, command *exec.Cmd) (keys *os.File, shown func() string) {
+	t.Helper()
+	keys, err := os.OpenFile("/dev/ptmx", os.O_RDWR|unix.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := unix.IoctlGetInt(int(keys.Fd()), unix.TIOCGPTN)
+	if err := errors.Join(err, unix.IoctlSetPointerInt(int(keys.Fd()), unix.TIOCSPTLCK, 0), unix.IoctlSetWinsize(int(keys.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Col: 91, Row: 17})); err != nil {
+		t.Fatal(err)
+	}
+	screen, err := os.OpenFile(fmt.Sprintf("/dev/pts/%d", n), os.O_RDWR|unix.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command.Stdin, command.Stdout, command.Stderr = screen, screen, screen
+	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+	var mu sync.Mutex
+	var all []byte
+	go func() {
+		buffer := make([]byte, 4096)
+		for {
+			n, err := keys.Read(buffer)
+			mu.Lock()
+			all = append(all, buffer[:n]...)
+			mu.Unlock()
+			if err != nil {
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() { screen.Close(); keys.Close() })
+	return keys, func() string { mu.Lock(); defer mu.Unlock(); return string(all) }
+}
+
+// What kubectl debug -it does: a container that comes to a machine with one container only, with a terminal, to which
+// somebody attaches.
+func TestKernelEphemeral(t *testing.T) {
+	m := newMachine(t, nil)
+	busybox, _ := exec.LookPath("busybox")
+	add := func(one agentv1.ConfigContainer) {
+		m.disk(one.Name, busybox)
+		one.Kind, one.Restart = agentv1.KindEphemeral, agentv1.RestartNever
+		m.config.Ephemeral = append(m.config.Ephemeral, one)
+		m.configure()
+	}
+	add(agentv1.ConfigContainer{Name: "debugger", Command: []string{"sh"}, Stdin: true, TTY: true, User: "web"})
+	m.until("running", m.runs("debugger"))
+
+	attached := m.inPod("attach", "--container=debugger", "--stdin")
+	attached.Env = []string{"PATH=/usr/bin:/bin"}
+	keys, shown := terminal(t, attached)
+	if err := attached.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = keys.WriteString("echo $TERM $((40+2)); id -u; test -w /dev/stdout && echo writable\n")
+	m.until("answered", func() bool {
+		return strings.Contains(shown(), "xterm 42") && strings.Contains(shown(), "33\r\n") && strings.Contains(shown(), "writable\r\n")
+	})
+	_, _ = keys.WriteString("sleep 795\n")
+	m.until("at work", func() bool { return len(pidsOf("sleep 795")) > 0 })
+	_, _ = keys.WriteString("\x03")
+	m.until("interrupted", func() bool { return len(pidsOf("sleep 795")) == 0 })
+	if out := m.enter("debugger", "echo marco"); out != "marco\n" {
+		t.Errorf("a command in it wrote %q", out)
+	}
+	_, _ = keys.WriteString("exit 4\n")
+	if err := attached.Wait(); err != nil {
+		t.Errorf("attach ended with %v: %s", err, shown())
+	}
+	m.until("ended", m.held("debugger"))
+	if run := m.container("debugger").GetRuns()[0]; run.GetExitCode() != 4 {
+		t.Errorf("the run %v", run)
+	}
+	if text := m.log("debugger"); !strings.Contains(text, "xterm 42") {
+		t.Errorf("logged %q", text)
+	}
+	if out, code := m.run("attach", "--container=debugger"); code != 1 || !strings.Contains(out, "does not run") {
+		t.Errorf("attached to what has ended: %d, %s", code, out)
+	}
+
+	// Another one, without a terminal and an input.
+	add(agentv1.ConfigContainer{Name: "second", Command: []string{"sh", "-c", "echo polo; exec sleep 796"}})
+	m.until("running", m.runs("second"))
+	m.restart()
+	m.until("running still", m.runs("second"))
+	if text := m.log("second"); text != "polo\n" {
+		t.Errorf("logged %q", text)
+	}
+	if n := len(m.container("debugger").GetRuns()); n != 1 {
+		t.Errorf("the first one ran %d times", n)
+	}
+}
+
+// What kubectl run -it does: the main command has the terminal.
+func TestKernelMainWithATerminal(t *testing.T) {
+	m := newMachine(t, func(m *machine) {
+		m.config.Main = &agentv1.ConfigContainer{Name: "main", User: "4242:4243", Stdin: true, StdinOnce: true, TTY: true}
+	})
+	shim := m.inPod("exec", "--managed", "--hold=ended", "--cwd=/", "--", "sh")
+	shim.Env = []string{"PATH=/usr/bin:/bin", "PS1=>"}
+	var log lockedText
+	shim.Stdout, shim.Stderr = &log, &log
+	if err := shim.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = shim.Process.Kill(); _ = shim.Wait() }()
+	m.until("running", func() bool { return len(m.status().GetRuns()) == 1 })
+	attached := m.inPod("attach", "--container=main", "--stdin")
+	attached.Env = []string{"PATH=/usr/bin:/bin"}
+	keys, shown := terminal(t, attached)
+	if err := attached.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = keys.WriteString("id -u; tty; stty size\n")
+	m.until("answered", func() bool {
+		return strings.Contains(shown(), "4242\r\n/dev/pts/") && strings.Contains(shown(), "17 91\r\n")
+	})
+	_, _ = keys.WriteString("exit 6\n")
+	if err := attached.Wait(); err != nil {
+		t.Errorf("attach ended with %v: %s", err, shown())
+	}
+	m.until("ended", func() bool { return m.status().GetMainHeld() })
+	if run := m.status().GetRuns()[0]; run.GetExitCode() != 6 {
+		t.Errorf("the run %v", run)
+	}
+	if !strings.Contains(log.String(), "4242\r\n") {
+		t.Errorf("virtax has the log %q", log.String())
+	}
+}
+
+type lockedText struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (l *lockedText) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.Write(p)
+}
+
+func (l *lockedText) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.text.String() }

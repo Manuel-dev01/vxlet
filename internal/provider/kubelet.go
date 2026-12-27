@@ -14,6 +14,7 @@ import (
 	modelpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/machine"
 
 	"github.com/Manuel-dev01/vxlet/internal/inside"
+	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/internal/state"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 )
@@ -102,7 +103,8 @@ func (p *Provider) RunInContainer(
 	return p.streams.Exec(ctx, machine.GetId(), cmd, attach, options)
 }
 
-// AttachToContainer is kubectl attach, which virtax has no call for.
+// AttachToContainer is kubectl attach. A container with an input or a terminal of its own has them from the agent, and of
+// any other the log is followed.
 func (p *Provider) AttachToContainer(
 	ctx context.Context, namespace, podName, containerName string, attach api.AttachIO,
 ) error {
@@ -111,7 +113,15 @@ func (p *Provider) AttachToContainer(
 	if err != nil {
 		return err
 	}
-	return p.streams.Attach(ctx, machine.GetId(), attach)
+	if containerName == "" {
+		if w := p.find(types.NamespacedName{Namespace: namespace, Name: podName}); w != nil {
+			containerName = w.pod().Spec.Containers[0].Name
+		}
+	}
+	if mapping.AttachesBy(machine, containerName) {
+		return p.streams.Attach(ctx, machine.GetId(), containerName, attach)
+	}
+	return p.streams.Of(p.besideName(namespace, podName, containerName)).Watch(ctx, machine.GetId(), attach)
 }
 
 // PortForward is one connection of kubectl port-forward.

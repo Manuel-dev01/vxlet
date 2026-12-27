@@ -12,7 +12,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -99,6 +98,11 @@ func becomeMain(command []string, dir string) error {
 			return err
 		}
 	}
+	if _, given := os.LookupEnv("TERM"); !given && main.Container.TTY {
+		if err := os.Setenv("TERM", "xterm"); err != nil {
+			return err
+		}
+	}
 	return become(person{config: main.Container, withShim: true}, command, dir)
 }
 
@@ -119,44 +123,38 @@ type running struct {
 func startContainer(name string, log *runLog) (*running, error) {
 	// The kernel ends the child with the thread that started it (Pdeathsig), so that thread has to stay.
 	runtime.LockOSThread()
-	var ours, theirs []*os.File
-	defer func() {
-		for _, file := range theirs {
-			file.Close()
-		}
-	}()
-	for range 3 { // stdout, stderr, and why it could not be started
-		read, write, err := os.Pipe()
-		if err != nil {
-			return nil, err
-		}
-		ours, theirs = append(ours, read), append(theirs, write)
-	}
-	command := exec.Command("/proc/self/exe", commandStart, "--container="+name)
-	command.Dir, command.Env = "/", []string{"PATH=" + guest.Path}
-	command.Stdout, command.Stderr, command.ExtraFiles = theirs[0], theirs[1], theirs[2:]
-	command.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL, Setsid: true}
-	if err := command.Start(); err != nil {
+	config, err := guest.ReadContainer(root, name)
+	if err != nil {
 		return nil, err
 	}
-	for _, file := range theirs {
-		file.Close()
+	fail, theirs, err := os.Pipe() // for why it could not be started
+	if err != nil {
+		return nil, err
 	}
-	theirs = nil
-	var reading sync.WaitGroup
-	reading.Go(func() { log.copy(ours[0], "stdout") })
-	reading.Go(func() { log.copy(ours[1], "stderr") })
+	defer theirs.Close()
+	command := exec.Command("/proc/self/exe", commandStart, "--container="+name)
+	command.Dir, command.Env = "/", []string{"PATH=" + guest.Path}
+	command.ExtraFiles = []*os.File{theirs}
+	command.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL, Setsid: true}
+	console, err := newConsole(config, attachSocket(name, false))
+	if err != nil {
+		fail.Close()
+		return nil, err
+	}
+	console.give(command)
+	err = command.Start()
+	theirs.Close()
+	read := console.read(func(from io.Reader) { log.copy(from, "stdout") }, func(from io.Reader) { log.copy(from, "stderr") })
 	drain := func() {
-		over := time.AfterFunc(drainTime, func() {
-			for _, file := range ours {
-				_ = file.SetReadDeadline(time.Now())
-			}
-		})
-		reading.Wait()
-		over.Stop()
+		read()
 		log.close()
 	}
-	if err := hasBegun(command, ours[2]); err != nil {
+	if err != nil {
+		fail.Close()
+		drain()
+		return nil, err
+	}
+	if err := hasBegun(command, fail); err != nil {
 		drain()
 		return nil, err
 	}
@@ -180,22 +178,43 @@ func hasBegun(command *exec.Cmd, fail *os.File) error {
 	return refusal{int32(code), why}
 }
 
-// startManaged starts the main command in a pod with Config.Main, by a child that turns into it.
-func startManaged(args []string, dir string) (*exec.Cmd, error) {
+// startManaged starts the main command in a pod with Config.Main, by a child that turns into it. Drain reads the rest of
+// what it wrote, when that comes through this process.
+func startManaged(args []string, dir string) (_ *exec.Cmd, drain func(), _ error) {
+	drain = func() {}
+	main, _ := guest.ReadMain(root, guest.Linux{}.BootID())
 	fail, theirs, err := os.Pipe()
 	if err != nil {
-		return nil, err
+		return nil, drain, err
 	}
 	command := exec.Command("/proc/self/exe", append([]string{commandStart, "--main", dir}, args...)...)
 	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
 	command.ExtraFiles, command.SysProcAttr = []*os.File{theirs}, ofTheCommand()
+	var console *console
+	if hasConsole(main.Container) {
+		if console, err = newConsole(main.Container, attachSocket("", true)); err != nil {
+			theirs.Close()
+			fail.Close()
+			return nil, drain, err
+		}
+		console.give(command)
+	}
 	err = command.Start()
 	theirs.Close()
+	if console != nil {
+		drain = console.read(func(from io.Reader) { pass(os.Stdout, from) }, func(from io.Reader) { pass(os.Stderr, from) })
+	}
 	if err != nil {
 		fail.Close()
-		return nil, err
+		return nil, drain, err
 	}
-	return command, hasBegun(command, fail)
+	return command, drain, hasBegun(command, fail)
+}
+
+// pass writes all that comes to an output. When that fails it is read all the same: the command must not wait for ever.
+func pass(to io.Writer, from io.Reader) {
+	_, _ = io.Copy(to, from)
+	_, _ = io.Copy(io.Discard, from)
 }
 
 // becomeContainer is what a shim starts: "agent start --container=NAME", or "agent start --main DIR COMMAND ARGS..." for
@@ -209,7 +228,7 @@ func becomeContainer(args []string) int {
 		name, _ := strings.CutPrefix(args[0], "--container=")
 		var config agentv1.ConfigContainer
 		if config, err = guest.ReadContainer(root, name); err == nil {
-			err = become(person{config: config, root: agentv1.ContainerRoot(name), withShim: true}, config.Command, config.Workdir)
+			err = become(person{config: config, root: agentv1.ContainerRoot(name), given: terminalName(config), withShim: true}, config.Command, config.Workdir)
 		}
 	}
 	code := refused(err)

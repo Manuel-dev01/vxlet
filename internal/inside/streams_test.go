@@ -24,6 +24,7 @@ import (
 	utilexec "k8s.io/client-go/util/exec"
 	kubeexec "k8s.io/utils/exec"
 
+	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	insidepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/inside"
 )
@@ -507,9 +508,40 @@ func (q sizeQueue) Next() *remotecommand.TerminalSize {
 }
 
 func TestAttach(t *testing.T) {
-	if err := NewStreams(nil).Attach(within(t), "mch_1", nil); err == nil ||
-		err.Error() != "attach is not supported by vxlet; use exec" {
-		t.Errorf("got %v", err)
+	var asked *insidepb.LogsRequest
+	var command []string
+	s := NewStreams(serve(t, &insides{
+		logs: func(r *insidepb.LogsRequest, stream insidepb.Inside_LogsServer) error {
+			asked = r
+			return errors.Join(stream.Send(&insidepb.Line{Line: "out"}), stream.Send(&insidepb.Line{Line: "err", Stream: insidepb.Line_STREAM_ERRORS}))
+		},
+		exec: func(stream insidepb.Inside_ExecServer) error {
+			first, err := stream.Recv()
+			if err != nil {
+				return err
+			}
+			command = first.GetStart().GetExec().GetCommand()
+			return errors.Join(stream.Send(output("from it")), stream.Send(exited(0)))
+		},
+	}))
+	// A container without an input is watched by its log, from now on.
+	p := &pipes{out: &sink{}, err: &sink{}}
+	if err := s.Watch(within(t), "mch_1", p); err != nil || p.out.String() != "out\n" || p.err.String() != "err\n" {
+		t.Errorf("got %v, %q, %q", err, p.out.String(), p.err.String())
+	}
+	if !asked.GetFollow() || asked.Tail == nil || asked.GetTail() != 0 {
+		t.Errorf("asked for %v", asked)
+	}
+	for _, input := range []bool{false, true} {
+		var in io.Reader
+		want := []string{mapping.AgentPath, "attach", "--container=main"}
+		if input {
+			in, want = strings.NewReader("typed"), append(want, "--stdin")
+		}
+		p := &pipes{in: in, out: &sink{}, err: &sink{}}
+		if err := s.Attach(within(t), "mch_1", "main", p); err != nil || p.out.String() != "from it" || !slices.Equal(command, want) {
+			t.Errorf("got %v and %q from %q", err, p.out.String(), command)
+		}
 	}
 }
 

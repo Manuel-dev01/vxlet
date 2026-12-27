@@ -92,6 +92,10 @@ virtax has one log for the machine, and not one for each run of the command. `ku
 
 **When the pod's resources change**, vxlet works out the size of the machine anew and has virtax grow it ([resize.go](../internal/provider/resize.go)). The condition `PodResizeInProgress` stays until the agent says that the guest has the memory. The agent does not say how many CPUs the guest sees, so for those virtax's answer has to do. The status of the containers has the resources that they were given last, and a controller that starts anew goes on from there. A replica that was resized is no longer a source for the ready-point of its ReplicaSet.
 
+**An ephemeral container** (`kubectl debug`) comes to a machine that runs ([ephemeral.go](../internal/provider/ephemeral.go)). vxlet copies its image's disk, has virtax plug the copy in, and gives the agent a configuration with the container. That the configuration has it says that all is done, so a controller that starts anew goes on from the disks and the machine as they are. The agent keeps on the root disk that it has started one, and does not start it again after a reboot. It says in its status whether it knows such containers at all. One from before is given none.
+
+**`kubectl attach`** has no call in virtax. The shim of a container with `stdin` or `tty` holds the input and the terminal, writes what the command says to the log, and listens on a socket that only root can use ([attach.go](../agent/attach.go)). `agent attach`, run by virtax's Exec, connects the two. Who does not read for 10 seconds is let go, since the container waits meanwhile. For any other container vxlet follows the log.
+
 **When the pod is deleted**, vxlet runs `preStop`, stops the machine with the pod's grace period, forces it when that is over, and removes the machine, its root disk and its secret store. The pod stays in the Kubernetes API until the machine is gone. So a StatefulSet's next pod cannot start on a disk that the last one still writes to.
 
 ### A container that is started again

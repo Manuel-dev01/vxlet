@@ -78,7 +78,7 @@ func (b *builder) besideOf(container *corev1.Container, nth int, first bool) (*b
 		Name: container.Name, Kind: agentv1.KindApp, Command: slices.Concat(command, args),
 		Env: map[string]string{}, SecretEnv: map[string]string{},
 		Workdir: one.workdir(), User: user, StopSignal: one.stopSignal(), TerminationLog: container.TerminationMessagePath,
-		Restart: restart(restartPolicy(b.pod, container)),
+		Restart: restart(restartPolicy(b.pod, container)), Stdin: container.Stdin, StdinOnce: container.StdinOnce, TTY: container.TTY,
 	}
 	if first {
 		config.Kind = agentv1.KindInit

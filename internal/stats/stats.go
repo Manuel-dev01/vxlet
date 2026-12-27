@@ -195,7 +195,7 @@ func (s *Source) ask(ctx context.Context, r *round) {
 			rates += *c.rate
 		}
 		stats := podStats(pod, samples[i], c)
-		if len(samples[i].said.GetContainers()) > 0 || pod.Container == "" {
+		if len(samples[i].said.GetContainers()) > 0 && len(pod.Others) > 0 || pod.Container == "" { // not for ephemeral ones alone
 			stats.Containers = s.shares(pod, samples[i], stats.Containers[0], c.used < before)
 		}
 		r.summary.Pods = append(r.summary.Pods, stats)

@@ -79,7 +79,7 @@ func containerOf(err error) string {
 
 // containerNamed finds a container of the pod by its name.
 func containerNamed(pod *corev1.Pod, name string) *corev1.Container {
-	for _, container := range mapping.Besides(pod) {
+	for _, container := range slices.Concat(mapping.Besides(pod), mapping.Ephemerals(pod)) {
 		if container.Name == name {
 			return container
 		}

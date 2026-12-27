@@ -16,6 +16,7 @@
 - `relay.sh`: what the API server asks of the kubelet API, and `kubectl top`.
 - `hpa.sh`: Kubernetes' autoscaler, from requests to replicas that start by fork, and back.
 - `containers.sh`: init containers, sidecars and several containers in a pod.
+- `debug.sh`: `kubectl debug`, `attach` and `run -i`, and the sysctls of a pod.
 - `idle.sh`: pods that nobody uses sleep, and wake for a connection. It needs a relay with `wake_ports`.
 - `guestbook.sh`: the Kubernetes project's guestbook, unchanged.
 - `forkscale.sh`: replicas that share the first one's memory, and those that must not.

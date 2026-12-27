@@ -73,6 +73,8 @@ type Config struct {
 	// AgentVersion is that of the agent that a machine gets. A pod does not start from the memory of one that has
 	// another.
 	AgentVersion string
+	// AllowedSysctls are the settings of the kernel that pods may have besides the safe ones: see mapping.ParseSysctls.
+	AllowedSysctls []string
 	// LogDir is the directory for the logs of containers that have ended, whose machines are stopped and give none.
 	// They are not kept when it is empty.
 	LogDir string

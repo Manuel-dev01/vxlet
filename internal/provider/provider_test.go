@@ -62,6 +62,9 @@ func (g inGuest) Status(ctx context.Context, r *agentv1.StatusRequest) (*agentv1
 	if g.r.script != nil && err == nil {
 		g.r.script.tell(status)
 	}
+	if err == nil && g.r.oldAgents.Load() {
+		status.Ephemeral = false
+	}
 	return status, err
 }
 
@@ -106,6 +109,8 @@ type rig struct {
 	stopNow     context.CancelFunc
 	// hangs has every agent answer nothing, and probeHangs only no probe.
 	hangs, probeHangs atomic.Bool
+	// oldAgents has them not know ephemeral containers.
+	oldAgents atomic.Bool
 	// guestMemory is what every guest says it has, when that is not 0.
 	guestMemory atomic.Uint64
 	agents      sync.Map // inGuest by machine

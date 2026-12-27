@@ -11,7 +11,7 @@ There are four outcomes:
 | **Warning** | The pod runs without it, and a line in vxlet's log says so. Nothing shows in Kubernetes unless an event is named. |
 | **No notice** | The pod runs without it, and nothing says so. These are gaps. They are all [listed together](#left-out-without-notice). |
 
-A refused pod stays `Pending` and does not become `Failed`. A ReplicaSet would replace a failed pod without end. The reasons are the kubelet's own where there is one. `UnsupportedPodSpec` and `HostPathUnsupported` are vxlet's.
+A refused pod stays `Pending` and does not become `Failed`. A ReplicaSet would replace a failed pod without end. The one exception is a [sysctl](#security) that is not allowed, where the kubelet fails the pod as well. The reasons are the kubelet's own where there is one. `UnsupportedPodSpec` and `HostPathUnsupported` are vxlet's.
 
 The fields that only the Kubernetes scheduler or a controller reads (`nodeSelector`, `affinity`, `tolerations`, `topologySpreadConstraints`, `schedulerName`, `priorityClassName`, `schedulingGates`) work as always, and vxlet does not look at them. All of vxlet's workers of one processor architecture are one Kubernetes node. So affinity and spreading between nodes say nothing about which worker a pod gets: virtax chooses that.
 
@@ -22,7 +22,7 @@ The fields that only the Kubernetes scheduler or a controller reads (`nodeSelect
 | `containers` | Applied | The first one's command runs in the pod's machine. Each further container has a disk of its own image in the same machine, and the agent runs its command there, in a root file system, cgroup and log of its own. All share the machine's kernel, network, hostname and `/dev/shm`. |
 | the size of a pod with several | Applied | The machine has the sum of what the containers ask for. The limits of all but the first container also hold for each by itself; the first has what is left. |
 | `initContainers`, sidecars among them | Applied | One after the other, before the others start. A sidecar (`restartPolicy: Always`) runs on beside them, and is ended when a Job's work is done. |
-| `ephemeralContainers` (`kubectl debug`) | Warning | They are never started. |
+| `ephemeralContainers` (`kubectl debug`) | Applied | Each starts in the running machine, from a disk of its own: see [ephemeral containers](#ephemeral-containers). |
 | `image` | Applied | The tag is resolved to the digest for the node's architecture. Each image becomes one virtax disk, and each pod gets a copy-on-write copy of it. Reasons: `ErrImagePull`, `ImagePullBackOff` (10 s, doubling to 5 min), `InvalidImageName`. |
 | `imagePullPolicy` | Applied | `Always` asks the registry for the digest each time. `IfNotPresent` takes the disk that is there; a tag is looked up again after 10 minutes. `Never` gives `ErrImageNeverPull` without a disk. |
 | `imagePullSecrets` | Applied | User names and passwords. A registry's identity token is not used. A Secret that is missing is logged and skipped. |
@@ -30,7 +30,17 @@ The fields that only the Kubernetes scheduler or a controller reads (`nodeSelect
 | `workingDir` | Applied | Made when the image does not have it. |
 | `ports` | Applied | For information, as in Kubernetes, and for probes that name a port. |
 | `ports[].hostPort` | Refused | `UnsupportedPodSpec` |
-| `stdin`, `stdinOnce`, `tty` | Warning | The container's own command has no terminal and no input. `kubectl exec -it` works; `kubectl attach` does not. |
+| `stdin`, `stdinOnce`, `tty` | Applied | The agent's shim keeps the input open or gives the command a terminal, and `kubectl attach` reaches it there. For a container without them, `attach` shows what it writes from then on. That goes on when the container is started again. The input or the terminal of a container that was made by a vxlet from before this is not there. |
+
+### Ephemeral containers
+
+`kubectl debug -it pod/web --image=busybox` adds a container to a pod that runs. vxlet makes a disk from its image, plugs it into the running machine, and the agent runs the container beside the others. It starts whatever the others do, also during init containers. It runs once and is never started again, not after its machine was stopped either: its status then says that it ended with 137. It changes nothing in the pod's phase or readiness. `exec`, `logs` and `attach` work with it. A pod that sleeps is woken for it.
+
+- **`targetContainerName`** needs nothing. The container sees the processes of all containers of the pod, and so those of its target, as with `shareProcessNamespace`. The target's files are at `/proc/PID/root`. The API server and `ps` do not show which container a process belongs to.
+- **Volumes** can be those that another container of the pod has. One that no container mounts is not in the machine, and a file volume that is mounted by `subPath` alone is not either. The container then waits with the reason.
+- **Variables** with the value of a Secret are refused with a reason, since virtax's secret files are given for the whole machine.
+- **An agent from before** this does not know such containers. The container waits, and an event says that the pod has to be started anew.
+- **Forks**: a pod with an ephemeral container is not captured as a ready-point, since its disk would have to go with the memory. For the same reason a pod that `kubectl vxlet fork` makes of it does not start: it waits, and its status names the disk. Replicas start from the point that is there already.
 
 ## Variables
 
@@ -141,7 +151,7 @@ A pod's boundary is the virtual machine. The security context is about the insid
 | `supplementalGroups` | Applied | |
 | `supplementalGroupsPolicy` | No notice | |
 | `readOnlyRootFilesystem: true` | Applied | |
-| `sysctls` | Warning | Not applied. As with Docker and k3s, every user may listen on ports below 1024 and send pings. |
+| `sysctls` | Applied, or refused | The agent sets them in the pod's machine at each boot before any container runs, and a fork has them too. The kubelet's safe ones are allowed. Others need `vxlet up --allowed-unsafe-sysctls=net.core.somaxconn,kernel.msg*`. Unlike the kubelet, vxlet lets that name any sysctl, since the kernel is the pod's own. Without it the pod becomes `Failed` with the reason `SysctlForbidden`, as with the kubelet. One that the kernel refuses keeps the pod from becoming ready, and the event says which. An agent from before version 4 of its configuration cannot set them: a pod gets its agent with its machine. As with Docker and k3s, every user may listen on ports below 1024 and send pings unless the pod says otherwise. |
 | `capabilities.drop`, and `capabilities.add` beside it | Applied | |
 | `privileged`, `capabilities.add` alone | Nothing to do | A process has every capability of its own machine unless they are dropped. |
 | `allowPrivilegeEscalation: false` | Applied | |

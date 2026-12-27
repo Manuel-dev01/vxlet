@@ -19,6 +19,8 @@ import (
 	"github.com/virtual-kubelet/virtual-kubelet/node/api"
 	utilexec "k8s.io/client-go/util/exec"
 
+	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
+	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	insidepb "github.com/Manuel-dev01/vxlet/virtax-go/gen/control/inside"
 )
@@ -35,9 +37,6 @@ const (
 
 // timestampFormat is RFC3339Nano with all nine digits, as the kubelet writes it, so that lines sort.
 const timestampFormat = "2006-01-02T15:04:05.000000000Z07:00"
-
-// ErrAttach is what Attach answers.
-var ErrAttach = errors.New("attach is not supported by vxlet; use exec")
 
 // errPrevious is for who asks for the previous run of a container without saying when that was: see LogsOf.
 var errPrevious = errdefs.InvalidInput("the log of the container's previous run was not kept")
@@ -399,8 +398,46 @@ func inPieces(p []byte, send func([]byte) error) (int, error) {
 	return sent, nil
 }
 
-// Attach is not possible: the cluster gives the output of a machine's main command, and not its input.
-func (s *Streams) Attach(context.Context, string, api.AttachIO) error { return ErrAttach }
+// Attach connects the streams of attach with a container that has an input or a terminal of its own, through the agent,
+// until its run ends. How that ended is for the pod's status to say.
+func (s *Streams) Attach(ctx context.Context, machine, container string, attach api.AttachIO) error {
+	command := []string{mapping.AgentPath, agentv1.CommandAttach, "--container=" + container}
+	if attach.Stdin() != nil {
+		command = append(command, "--stdin")
+	}
+	return s.Exec(ctx, machine, command, attach, ExecOptions{User: asRoot, Cwd: "/"})
+}
+
+// Watch passes on what a container writes from now on, until it ends for good. It has no input.
+func (s *Streams) Watch(ctx context.Context, machine string, attach api.AttachIO) error {
+	stdout, stderr := attach.Stdout(), attach.Stderr()
+	for _, out := range []io.WriteCloser{stdout, stderr} {
+		if out != nil {
+			defer out.Close()
+		}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	from, err := s.lines(ctx, machine, true, NoLine, 0)
+	if err != nil {
+		return logsError(err)
+	}
+	for {
+		line, err := from.Recv()
+		if errors.Is(err, io.EOF) {
+			return nil
+		} else if err != nil {
+			return streamError(ctx, err)
+		}
+		to := stdout
+		if line.GetStream() == insidepb.Line_STREAM_ERRORS && !attach.TTY() {
+			to = stderr
+		}
+		if err := write(to, []byte(line.GetLine()+"\n")); err != nil {
+			return fmt.Errorf("the container's output could not be passed on: %w", err)
+		}
+	}
+}
 
 // PortForward carries one connection to a port of the machine, until the machine's side has ended or
 // either side has failed. A client that ends its sending side still gets the rest of the answer.

@@ -360,7 +360,6 @@ func leftOut(pod *corev1.Pod) (fields []string) {
 	}
 	spec := &pod.Spec
 	if s := spec.SecurityContext; s != nil {
-		note(len(s.Sysctls) > 0, "securityContext.sysctls")
 		note(s.SELinuxOptions != nil, "securityContext.seLinuxOptions")
 		note(s.SeccompProfile != nil, "securityContext.seccompProfile")
 		note(s.AppArmorProfile != nil, "securityContext.appArmorProfile")
@@ -369,7 +368,6 @@ func leftOut(pod *corev1.Pod) (fields []string) {
 	note(spec.ShareProcessNamespace != nil && *spec.ShareProcessNamespace, "shareProcessNamespace")
 	note(spec.SetHostnameAsFQDN != nil && *spec.SetHostnameAsFQDN, "setHostnameAsFQDN")
 	note(spec.RuntimeClassName != nil, "runtimeClassName")
-	note(len(spec.EphemeralContainers) > 0, "ephemeralContainers")
 	for _, container := range slices.Concat(spec.InitContainers, spec.Containers) {
 		if s := container.SecurityContext; s != nil {
 			note(s.SELinuxOptions != nil, "%s: securityContext.seLinuxOptions", container.Name)
@@ -377,7 +375,6 @@ func leftOut(pod *corev1.Pod) (fields []string) {
 			note(s.AppArmorProfile != nil, "%s: securityContext.appArmorProfile", container.Name)
 			note(s.ProcMount != nil && *s.ProcMount != corev1.DefaultProcMount, "%s: securityContext.procMount", container.Name)
 		}
-		note(container.TTY || container.Stdin, "%s: stdin and tty", container.Name)
 		for _, mount := range container.VolumeMounts {
 			note(mount.MountPropagation != nil && *mount.MountPropagation != corev1.MountPropagationNone, "%s: mountPropagation of %s", container.Name, mount.Name)
 		}
@@ -433,7 +430,10 @@ func (b *builder) agentConfig(volumes *mounts) {
 	if config.Main == nil {
 		config.StopSignal = b.stopSignal() // the agent ends the container's run when a probe fails
 	}
+	config.Sysctls = sysctls(b.pod)
 	switch {
+	case len(config.Sysctls) > 0:
+		config.Version = agentv1.ConfigVersionSysctls
 	case len(config.Containers) > 0 || config.Main != nil || config.FSGroup != nil:
 		config.Version = agentv1.ConfigVersionContainers
 	case len(config.Binds) > 0:

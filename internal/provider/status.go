@@ -56,7 +56,7 @@ func sameStatus(a, b corev1.PodStatus) bool {
 			is.Conditions = append(is.Conditions, corev1.PodCondition{Type: c.Type, Status: c.Status, Reason: c.Reason, Message: c.Message})
 		}
 		slices.SortFunc(is.Conditions, func(a, b corev1.PodCondition) int { return cmp.Compare(a.Type, b.Type) })
-		for _, c := range slices.Concat(s.InitContainerStatuses, s.ContainerStatuses) {
+		for _, c := range slices.Concat(s.InitContainerStatuses, s.ContainerStatuses, s.EphemeralContainerStatuses) {
 			is.ContainerStatuses = append(is.ContainerStatuses, corev1.ContainerStatus{
 				Name: c.Name, State: c.State, LastTerminationState: c.LastTerminationState, Ready: c.Ready, RestartCount: c.RestartCount,
 				Image: c.Image, ImageID: c.ImageID, ContainerID: c.ContainerID, Started: c.Started,
@@ -94,6 +94,8 @@ type sight struct {
 	why   string
 	// expired says that the pod ran for longer than its activeDeadlineSeconds.
 	expired bool
+	// rejected is why the pod will never have a machine, for which it fails. A kubelet has such pods fail too.
+	rejected *Waiting
 
 	started, ready bool
 	message        string // why it is not ready
@@ -104,6 +106,9 @@ type sight struct {
 	forked bool
 	// beside is the same for the containers besides the main one; nil when nothing is known of them.
 	beside map[string]besideSight
+	// ephemeral is the same for the ephemeral ones, and ephemerals what the agent does not know of them.
+	ephemeral  map[string]besideSight
+	ephemerals ephemeralSight
 	// restarts is how often the container was started again since the last sight, other than after one that
 	// said again.
 	restarts int32
@@ -155,7 +160,8 @@ func (s sight) ended() *corev1.ContainerStateTerminated {
 // podStatus is the pod's status by what is seen. What only time tells, such as since when a condition
 // holds, comes from the status before.
 func podStatus(pod *corev1.Pod, hostIP string, now metav1.Time, seen sight) corev1.PodStatus {
-	status := *pod.Status.DeepCopy() // the API server's own fields, such as the QoS class, stay
+	seen.waiting = cmp.Or(seen.waiting, seen.rejected) // or kubectl get pods would say that the containers are being made
+	status := *pod.Status.DeepCopy()                   // the API server's own fields, such as the QoS class, stay
 	status.ObservedGeneration = pod.Generation
 	spec := &pod.Spec.Containers[0]
 	var before corev1.ContainerStatus
@@ -281,8 +287,12 @@ func podStatus(pod *corev1.Pod, hostIP string, now metav1.Time, seen sight) core
 		container = status.ContainerStatuses[0]
 		container.Ready = len(unready) == 0
 	}
+	status.EphemeralContainerStatuses = ephemeralStatuses(pod, now, up, seen)
 	if seen.expired {
 		status.Phase, status.Reason, status.Message = corev1.PodFailed, reasonExpired, seen.why
+	}
+	if why := seen.rejected; why != nil {
+		status.Phase, status.Reason, status.Message = corev1.PodFailed, why.Reason, "Pod was rejected: "+why.Message
 	}
 
 	set := func(kind corev1.PodConditionType, is bool, reason, message string) {

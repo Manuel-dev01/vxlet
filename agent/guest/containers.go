@@ -71,6 +71,8 @@ type ContainerUse struct{ CPUNanoseconds, WorkingSet, Memory, RSS uint64 }
 type crew struct {
 	work sync.WaitGroup // what goes on by itself until the server is closed
 
+	cgroups sync.Once // made what limits the containers
+
 	mu   sync.Mutex
 	news chan struct{} // closed, and made anew, when something changes
 	all  []*container  // in the configuration's order
@@ -86,6 +88,7 @@ type container struct {
 	config  agentv1.ConfigContainer
 	problem string
 	tended  bool // tend was called
+	called  bool // startEphemeral has it started
 	began   bool // a run of it was seen to go on
 	started bool // the controller said that it is up
 	held    bool // it is not started again
@@ -110,7 +113,7 @@ func (c *crew) take(configs []agentv1.ConfigContainer, started func(name string)
 	for _, config := range configs {
 		if one := c.find(config.Name); one != nil {
 			one.config = config
-		} else if !c.conducting {
+		} else if !c.conducting || config.Kind == agentv1.KindEphemeral {
 			c.all = append(c.all, &container{config: config, started: started(config.Name)})
 		}
 	}
@@ -138,9 +141,9 @@ func (c *crew) ended() bool {
 }
 
 // checkContainers refuses names that are none: they become part of paths.
-func checkContainers(all []agentv1.ConfigContainer) error {
+func checkContainers(all, ephemeral []agentv1.ConfigContainer) error {
 	seen := map[string]bool{}
-	for _, one := range all {
+	for i, one := range slices.Concat(all, ephemeral) {
 		if !ContainerName(one.Name) || seen[one.Name] {
 			return fmt.Errorf("the configuration has a container with the name %q, which is none or is there twice", one.Name)
 		}
@@ -148,7 +151,11 @@ func checkContainers(all []agentv1.ConfigContainer) error {
 		if len(one.Command) == 0 {
 			return fmt.Errorf("the container %s has no command", one.Name)
 		}
-		if !slices.Contains([]string{agentv1.KindInit, agentv1.KindSidecar, agentv1.KindApp}, one.Kind) {
+		kinds := []string{agentv1.KindInit, agentv1.KindSidecar, agentv1.KindApp}
+		if i >= len(all) {
+			kinds = []string{agentv1.KindEphemeral}
+		}
+		if !slices.Contains(kinds, one.Kind) {
 			return fmt.Errorf("the container %s is of the kind %q, which this agent does not know", one.Name, one.Kind)
 		}
 	}
@@ -244,13 +251,43 @@ func (s *Server) assemble() bool {
 	return passed
 }
 
+func (s *Server) makeCgroups() {
+	s.crew.cgroups.Do(func() {
+		if err := s.system.MakeCgroups(); err != nil {
+			s.warn("the containers run without limits", err)
+		}
+	})
+}
+
+// startEphemeral starts the ephemeral containers that are new. The server's lock is held.
+func (s *Server) startEphemeral() {
+	s.crew.mu.Lock()
+	defer s.crew.mu.Unlock()
+	for _, one := range s.crew.all {
+		if one.config.Kind == agentv1.KindEphemeral && !one.called {
+			one.called = true
+			s.crew.work.Go(func() {
+				s.makeCgroups()
+				s.tend(one)
+			})
+		}
+	}
+}
+
+// begunFile is on the container's place on the root disk, and has the boot in which an ephemeral container was started.
+func begunFile(name string) string { return agentv1.ContainersDir + "/" + name + "/begun" }
+
+// ranBefore says whether an ephemeral container was started in another boot of the machine. It is not started again.
+func (s *Server) ranBefore(name string) bool {
+	boot, err := os.ReadFile(s.path(begunFile(name)))
+	return err == nil && string(boot) != s.system.BootID()
+}
+
 // conduct starts the containers in Kubernetes' order: init containers one after the other, each when the one before is
 // done, a sidecar among them when the one before is, and then the others. An agent before this one may have done a
 // part of it, or all (passed).
 func (s *Server) conduct(passed bool) {
-	if err := s.system.MakeCgroups(); err != nil {
-		s.warn("the containers run without limits", err)
-	}
+	s.makeCgroups()
 	s.crew.mu.Lock()
 	all := slices.Clone(s.crew.all)
 	s.crew.mu.Unlock()
@@ -377,7 +414,7 @@ func again(config agentv1.ConfigContainer, last Run) bool {
 	switch {
 	case config.Kind == agentv1.KindSidecar:
 		return true
-	case config.Restart == agentv1.RestartNever:
+	case config.Restart == agentv1.RestartNever, config.Kind == agentv1.KindEphemeral:
 		return false
 	case config.Kind == agentv1.KindInit, config.Restart == agentv1.RestartOnFailure:
 		return last.Code != 0
@@ -387,7 +424,7 @@ func again(config agentv1.ConfigContainer, last Run) bool {
 
 // isAgain says whether a container is started again for the controller's sake: see Kill.
 func (s *Server) isAgain(config agentv1.ConfigContainer, last Run) bool {
-	return config.Restart != agentv1.RestartNever && config.Kind != agentv1.KindInit && Again(s.root, s.system.BootID(), config.Name, last)
+	return config.Restart != agentv1.RestartNever && config.Kind != agentv1.KindInit && config.Kind != agentv1.KindEphemeral && Again(s.root, s.system.BootID(), config.Name, last)
 }
 
 // tend starts a container, and starts it again, until it is not to be any more or the pod ends. It says whether the
@@ -431,7 +468,7 @@ func (s *Server) tend(one *container) bool {
 		if len(runs.Last) > 0 {
 			last = runs.Last[len(runs.Last)-1]
 		}
-		if !runs.Held && (s.crew.ended() || last.Started != 0 && !again(config, last) && !s.isAgain(config, last)) {
+		if !runs.Held && (s.crew.ended() || last.Started == 0 && config.Kind == agentv1.KindEphemeral && s.ranBefore(name) || last.Started != 0 && !again(config, last) && !s.isAgain(config, last)) {
 			runs.Held = true
 			s.keepContainer(&runs, name)
 			s.log.Info("a container has ended", "container", name, "exit", last.Code, "runs", runs.Total)
@@ -450,6 +487,11 @@ func (s *Server) tend(one *container) bool {
 		}
 		if err == nil {
 			s.log.Info("starts a container", "container", name, "kind", config.Kind, "run", runs.Total+1)
+			if config.Kind == agentv1.KindEphemeral {
+				err = put(s.path(begunFile(name)), []byte(s.system.BootID()), 0o600)
+			}
+		}
+		if err == nil {
 			err = s.system.StartShim(s.life, name)
 		}
 		if err == nil && s.containerRuns(name).Total == runs.Total {

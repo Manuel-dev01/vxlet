@@ -176,7 +176,7 @@ func (s *Server) writeNames(config *agentv1.Config, address string) error {
 	text, _, err := s.keepResolver(config) // names.go
 	names["resolv.conf"] = []byte(text)
 	failed = append(failed, err)
-	if len(config.Containers) > 0 {
+	if len(config.Containers)+len(config.Ephemeral) > 0 {
 		failed = append(failed, s.shareNames(names))
 	}
 	return errors.Join(failed...)

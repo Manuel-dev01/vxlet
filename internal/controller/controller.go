@@ -110,6 +110,9 @@ type Config struct {
 	// UnusedImages is how long the disk of an image stays that nothing uses. It stays for ever when 0.
 	UnusedImages time.Duration
 
+	// AllowedSysctls are the settings of the kernel that pods may have besides the safe ones: see mapping.ParseSysctls.
+	AllowedSysctls []string
+
 	// CSISocket is where the CSI driver listens for its sidecars. There is none when it is empty: of the nodes of
 	// a cluster only one serves it.
 	CSISocket string
@@ -181,7 +184,7 @@ func Run(ctx context.Context, cfg Config) error {
 		Pods: pods.Lister(), ConfigMaps: core.ConfigMaps().Lister(), Secrets: core.Secrets().Lister(), Services: core.Services().Lister(),
 		Claims: core.PersistentVolumeClaims().Lister(), Volumes: core.PersistentVolumes().Lister(),
 		Image: image(disks, core.Secrets().Lister(), cfg.Architecture, cfg.Log),
-		Table: services.Table, Forks: forks, AgentVersion: cfg.Version, LogDir: filepath.Join(cfg.Dir, "logs", name), Events: events, Metrics: cfg.Metrics, Log: cfg.Log,
+		Table: services.Table, Forks: forks, AgentVersion: cfg.Version, AllowedSysctls: cfg.AllowedSysctls, LogDir: filepath.Join(cfg.Dir, "logs", name), Events: events, Metrics: cfg.Metrics, Log: cfg.Log,
 	})
 	sleeper, err := scaleToZero(ctx, cfg, p, forks, network, services, mine, all, events)
 	if err != nil {

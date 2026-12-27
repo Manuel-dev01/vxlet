@@ -57,6 +57,8 @@ func main() {
 		os.Exit(enter(args[1:]))
 	case len(args) > 0 && args[0] == agentv1.CommandLogs:
 		os.Exit(logs(args[1:]))
+	case len(args) > 0 && args[0] == agentv1.CommandAttach:
+		os.Exit(attach(args[1:]))
 	case len(args) > 0 && strings.HasPrefix(args[len(args)-1], "/"):
 		err = serve(args[len(args)-1]) // init adds the socket as the last argument
 	default:

@@ -191,3 +191,13 @@ func TestReadConfig(t *testing.T) {
 		t.Error("a config file that is not there was taken")
 	}
 }
+
+func TestReadUpSysctls(t *testing.T) {
+	cfg, _, _, err := readUp([]string{"--allowed-unsafe-sysctls=net.core.somaxconn,kernel.msg*"}, io.Discard)
+	if err != nil || len(cfg.AllowedSysctls) != 2 {
+		t.Errorf("%q, %v", cfg.AllowedSysctls, err)
+	}
+	if _, _, _, err := readUp([]string{"--allowed-unsafe-sysctls=net.*.x"}, io.Discard); err == nil {
+		t.Error("a pattern that is none was taken")
+	}
+}

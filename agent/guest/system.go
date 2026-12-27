@@ -21,6 +21,8 @@ type System interface {
 	SetHostname(name string) error
 	// OpenLowPorts lets every user listen on ports below 1024, and send pings.
 	OpenLowPorts() error
+	// SetSysctl makes a setting of the kernel: see agentv1.ConfigSysctl.
+	SetSysctl(name, value string) error
 	// TrackFlows makes room in conntrack for as many connections as a node of Kubernetes has.
 	TrackFlows() error
 	// PassOn lets the machine send on packets that are for others, as for connections from outside to a Service. It is

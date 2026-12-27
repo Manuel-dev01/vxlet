@@ -74,7 +74,7 @@ func (w *worker) digestNow(pod *corev1.Pod) string {
 func (w *worker) offer(pod *corev1.Pod, machine *clusterpb.Placed) {
 	var capturing bool
 	defer func() { w.serving = w.serving || !capturing }()
-	if !w.scales(pod) || machine.GetLabels()[state.LabelInputsHash] == resizedInputs || w.sizing.release != nil { // which it soon has
+	if !w.scales(pod) || len(pod.Spec.EphemeralContainers) > 0 || machine.GetLabels()[state.LabelInputsHash] == resizedInputs || w.sizing.release != nil { // which it soon has
 		return
 	}
 	objects, err := w.p.objects(pod.Namespace)

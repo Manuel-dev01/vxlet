@@ -37,6 +37,7 @@ func (k Kernel) BootID() string { return k.Boot }
 
 func (Kernel) SetHostname(string) error                                     { return nil }
 func (Kernel) OpenLowPorts() error                                          { return nil }
+func (Kernel) SetSysctl(string, string) error                               { return nil }
 func (Kernel) TrackFlows() error                                            { return nil }
 func (Kernel) PassOn(context.Context) error                                 { return nil }
 func (Kernel) NFT(context.Context, string) error                            { return nil }

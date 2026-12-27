@@ -24,6 +24,7 @@ import (
 
 	"github.com/Manuel-dev01/vxlet/internal/chaos"
 	"github.com/Manuel-dev01/vxlet/internal/controller"
+	"github.com/Manuel-dev01/vxlet/internal/mapping"
 	"github.com/Manuel-dev01/vxlet/internal/metrics"
 	"github.com/Manuel-dev01/vxlet/internal/node"
 	"github.com/Manuel-dev01/vxlet/internal/relay"
@@ -68,6 +69,7 @@ func readUp(args []string, stderr io.Writer) (cfg controller.Config, kubeconfig 
 	flags.StringVar(&cfg.PublicRange, "public-range", "", "the `range` in virtax's configuration that gives out the public ports of Services of type NodePort and LoadBalancer (every range for ports when empty; \"none\": no Service is reached from outside)")
 	public := flags.String("public-address", "", "the `address` that clients use for those ports, when it is not the one that virtax has: behind a cloud's translation of addresses (virtax's own when empty)")
 	flags.BoolVar(&elect, "leader-elect", false, "run the node only while this process holds its Lease in Kubernetes, and stand by until then. Every vxlet of the node needs it")
+	sysctls := flags.String("allowed-unsafe-sysctls", "", "the sysctls that pods may set besides those that Kubernetes calls safe: a `list` such as net.core.somaxconn,kernel.msg* (none when empty)")
 	debug := flags.Bool("debug", false, "log every step")
 	if err := parse(flags, args, stderr); err != nil {
 		return cfg, "", false, err
@@ -96,6 +98,9 @@ func readUp(args []string, stderr io.Writer) (cfg controller.Config, kubeconfig 
 	}
 	if cfg.UnusedImages < 0 {
 		return bad("--unused-images %s is less than nothing", cfg.UnusedImages)
+	}
+	if cfg.AllowedSysctls, err = mapping.ParseSysctls(*sysctls); err != nil {
+		return bad("--allowed-unsafe-sysctls: %v", err)
 	}
 	if cfg.WakeListen != "" {
 		// What comes there is believed when it says who it is.

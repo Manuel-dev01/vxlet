@@ -120,7 +120,7 @@ func strays() (left []int) {
 	return left
 }
 
-// passesThrough says whether a process is this program at work for Exec in another container. Exec starts it here.
+// passesThrough says whether a process is this program at work for Exec in another container, or for who is attached to this one. Exec starts it here.
 func passesThrough(pid int) bool {
 	dir := "/proc/" + strconv.Itoa(pid)
 	words, err := os.ReadFile(dir + "/cmdline")
@@ -128,7 +128,7 @@ func passesThrough(pid int) bool {
 		return false
 	}
 	args := strings.Split(string(words), "\x00")
-	if len(args) < 2 || args[1] != agentv1.CommandEnter && args[1] != agentv1.CommandLogs {
+	if len(args) < 2 || !slices.Contains([]string{agentv1.CommandEnter, agentv1.CommandLogs, agentv1.CommandAttach}, args[1]) {
 		return false
 	}
 	self, err := os.Stat("/proc/self/exe")

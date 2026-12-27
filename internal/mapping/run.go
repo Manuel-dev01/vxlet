@@ -197,7 +197,11 @@ func (b *builder) run() (*modelpb.Run, error) {
 func (b *builder) managed(user string) *agentv1.ConfigContainer {
 	config := &agentv1.ConfigContainer{Name: b.container.Name}
 	b.secure(config)
-	if !config.ReadOnlyRoot && !config.NoNewPrivileges && len(config.Groups) == 0 && len(config.DropCapabilities) == 0 {
+	config.Stdin, config.StdinOnce, config.TTY = b.container.Stdin, b.container.StdinOnce, b.container.TTY
+	// Init gives a command neither an input nor a terminal. With settings of the kernel the command must not start before the agent has made them, which only a managed one waits
+	// for without end.
+	if !config.ReadOnlyRoot && !config.NoNewPrivileges && len(config.Groups) == 0 && len(config.DropCapabilities) == 0 &&
+		len(sysctls(b.pod)) == 0 && !config.Stdin && !config.TTY {
 		return nil
 	}
 	config.User, config.StopSignal = user, b.stopSignal()

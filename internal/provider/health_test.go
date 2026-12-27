@@ -414,7 +414,9 @@ func TestKubeletCalls(t *testing.T) {
 			t.Errorf("%s: %v", what, err)
 		}
 	}
-	if err := r.AttachToContainer(t.Context(), "default", "web", "main", attach); err == nil || errors.Is(err, context.Canceled) {
+	watching, enough := context.WithTimeout(t.Context(), 100*time.Millisecond) // the container goes on
+	defer enough()
+	if err := r.AttachToContainer(watching, "default", "web", "main", attach); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("attach: %v", err)
 	}
 

@@ -72,6 +72,8 @@ message PodStatus {
   bool restarts_in_place = 13;
   // The agent sends on what comes in at the entry ports of its Service table.
   bool entries = 14;
+  // The agent runs the ephemeral containers of its configuration. They are among the containers above.
+  bool ephemeral = 15;
 }
 
 // Container is what is known of a container that is not the main one.
