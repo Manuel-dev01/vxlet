@@ -191,6 +191,10 @@ func (s *Server) Configure(ctx context.Context, request *initpb.ConfigureRequest
 	if config.Generation == 0 {
 		return nil, status.Error(codes.InvalidArgument, "the configuration has no generation: the first is 1")
 	}
+	// Before anybody is told of the configuration, so that the first Status that counts has it.
+	s.services.mu.Lock()
+	s.passOn(ctx)
+	s.services.mu.Unlock()
 	if err := s.take(ctx, request, config); err != nil {
 		return nil, err
 	}
