@@ -63,6 +63,8 @@ func readUp(args []string, stderr io.Writer) (cfg controller.Config, kubeconfig 
 	flags.DurationVar(&cfg.UnusedImages, "unused-images", time.Hour, "how long to keep the disk of an image that no pod and no ready-point needs: a `time` such as 1h or 30m (for ever when 0)")
 	flags.StringVar(&cfg.WakeListen, "wake-listen", "127.0.0.1:10251", "where to take connections to pods that sleep: the relay's wake_target (no pod sleeps when empty)")
 	wake := flags.String("wake-ports", "20000-20511", "the `ports` that the relay takes them on: its wake_ports")
+	flags.StringVar(&cfg.PublicRange, "public-range", "", "the `range` in virtax's configuration that gives out the public ports of Services of type NodePort and LoadBalancer (every range for ports when empty; \"none\": no Service is reached from outside)")
+	public := flags.String("public-address", "", "the `address` that clients use for those ports, when it is not the one that virtax has: behind a cloud's translation of addresses (virtax's own when empty)")
 	debug := flags.Bool("debug", false, "log every step")
 	if err := parse(flags, args, stderr); err != nil {
 		return cfg, "", err
@@ -103,6 +105,11 @@ func readUp(args []string, stderr io.Writer) (cfg controller.Config, kubeconfig 
 	}
 	if cfg.WakeListen != "" && cfg.WakePorts.Has(uint16(*port)) {
 		return bad("--wake-ports %s has the kubelet's port in it", cfg.WakePorts)
+	}
+	if *public != "" {
+		if cfg.PublicAddress, err = netip.ParseAddr(*public); err != nil {
+			return bad("--public-address: %v", err)
+		}
 	}
 	if cfg.Debug != "" {
 		at, err := netip.ParseAddrPort(cfg.Debug)

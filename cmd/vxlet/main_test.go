@@ -122,6 +122,20 @@ func TestReadUpWake(t *testing.T) {
 	}
 }
 
+func TestReadUpPublic(t *testing.T) {
+	cfg, _, err := readUp(nil, io.Discard)
+	if err != nil || cfg.PublicRange != "" || cfg.PublicAddress.IsValid() {
+		t.Errorf("without the flags: %q, %v, %v", cfg.PublicRange, cfg.PublicAddress, err)
+	}
+	cfg, _, err = readUp([]string{"--public-range=ports", "--public-address=192.0.2.1"}, io.Discard)
+	if err != nil || cfg.PublicRange != "ports" || cfg.PublicAddress.String() != "192.0.2.1" {
+		t.Errorf("with them: %q, %v, %v", cfg.PublicRange, cfg.PublicAddress, err)
+	}
+	if _, _, err = readUp([]string{"--public-address=example.com"}, io.Discard); err == nil {
+		t.Error("a name is taken for an address")
+	}
+}
+
 func TestListenAddress(t *testing.T) {
 	for _, c := range []struct{ at, want string }{
 		{"10.64.255.250", "10.64.255.250:10250"},
