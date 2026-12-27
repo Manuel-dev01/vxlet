@@ -186,11 +186,15 @@ func (c *Cache) needed(ctx context.Context, disks []*modelpb.Disk) (map[string]b
 	}
 	answers := c.answers()
 	for _, pod := range pods {
-		for _, container := range slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses) {
+		for _, container := range slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses, pod.Status.EphemeralContainerStatuses) {
 			needed[digestIn(container.ImageID)] = true
 		}
 		// A pod that waits for something else, such as a volume, has no disk yet and does not say what it is to have.
-		for _, container := range slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers) {
+		all := slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers)
+		for _, one := range pod.Spec.EphemeralContainers {
+			all = append(all, corev1.Container(one.EphemeralContainerCommon))
+		}
+		for _, container := range all {
 			needed[digestIn(container.Image)] = true
 			for _, digest := range answers[fullName(container)] {
 				needed[digest] = true
