@@ -37,6 +37,17 @@ eventually() {
   done
 }
 
+# says TEXT POD [CONTAINER]: waits until the log is TEXT, with its lines joined by spaces. A container runs before its first
+# command has written anything, so a log that is read at once can be empty.
+says() {
+  local want=$1 end=$((SECONDS + 15)) got
+  shift
+  until got=$(k logs "$1" ${2:+-c "$2"} | xargs) && [ "$got" = "$want" ]; do
+    [ $SECONDS -lt $end ] || fail "the log of $* is \"$got\", want \"$want\""
+    sleep 0.5
+  done
+}
+
 # same WANT GOT WHAT
 same() { [ "$1" = "$2" ] || fail "$3 is \"$2\", want \"$1\""; }
 

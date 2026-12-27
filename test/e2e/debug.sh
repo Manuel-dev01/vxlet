@@ -28,7 +28,7 @@ spec:
   - {name: other, image: $BUSYBOX, command: [sleep, infinity]}
 YAML
   ready tuned
-  same "20000 30000" "$(k logs tuned -c main | xargs)" "the range that the first command saw"
+  says "20000 30000" tuned main
   local one
   for one in main other; do
     same "20000 30000" "$(sysctl tuned $one net.ipv4.ip_local_port_range)" "the range in $one"
@@ -124,7 +124,7 @@ YAML
   boot=$(k exec web -- cat /proc/sys/kernel/random/boot_id)
   k debug web --image="$BUSYBOX" --container=look --target=main -- sh -c 'echo polo; sleep infinity' >/dev/null
   debugged web look
-  same polo "$(k logs web -c look)" "its log"
+  says polo web look
   same marco "$(k exec web -c look -- echo marco)" "what a command in it says"
   same "$boot" "$(k exec web -c look -- cat /proc/sys/kernel/random/boot_id)" "the boot that it is in"
   k exec web -c look -- wget -qO- -T 5 http://127.0.0.1/ | has nginx || fail "it does not reach the main container at 127.0.0.1"

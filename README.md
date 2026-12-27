@@ -65,7 +65,7 @@ Third-party parts, under their own licenses: virtual-kubelet (Apache-2.0), k3s (
 ## How to run it
 
 ### Requirements
-- A virtax cluster with version 0.1.21. The tests and figures below are from it. One server is enough for everything except live migration, which needs two workers.
+- A virtax cluster with version 0.1.22. The tests below are from it, and most of the figures from 0.1.21. One server is enough for everything except live migration, which needs two workers.
 - `VIRTAX_API` and `VIRTAX_API_KEY` for that cluster, on the host where vxlet runs.
 - `kubectl`.
 
@@ -157,7 +157,7 @@ A cold figure is the median of 5 runs. A fork's is the median over 16 *ready-poi
 **An annotation takes that wait away from users.** With `vxlet.dev/prime` each fork answers one request of its own behind its readiness. On 27 December, with virtax 0.1.22 on two such servers, nine more replicas were Ready in 1.7 s, and the first request to each then took 0.13 s and not 6.8 s ([all figures](docs/figures.md#what-priming-does-to-it)). One that comes before the replica is primed is as slow as without.
 
 ## Tests
-On 25 December 2026, all of them on commit `c891782` but those for live moves. The other suites on a real cluster ran on one small server, itself a virtual machine (4 processors, 8 GB), with virtax 0.1.21 and k3s v1.37.4. [docs/testing.md](docs/testing.md) says what each proves, what it does not, and how to run it.
+On 27 December 2026, on two rented servers with 16 processors and 32 GB, themselves virtual machines, with virtax 0.1.22 and k3s v1.37.4. All on commit `1a70fd6`, but for live moves and lost servers (`30d131c`) and virtual-kubelet's suite (`e076d41`). [docs/testing.md](docs/testing.md) says what each proves, what it does not, and how to run it.
 
 To see it on a real virtax: [a workflow](.github/workflows/real.yml) installs virtax on GitHub's runner and runs suites there, [another](.github/workflows/test.yml) runs those that need none, and `hack/ci-real.sh` does the first on an empty Ubuntu server of yours with one command.
 
@@ -165,9 +165,9 @@ To see it on a real virtax: [a workflow](.github/workflows/real.yml) installs vi
 |---|---|---|---|---|
 | Unit | a fake virtax | all | 0 | `go test` in both Go modules |
 | Crashes: vxlet and the agent killed at fixed and at random points | a real API server, but a **fake virtax** | all | 0 | |
-| End to end, 9 scripts | a real cluster | all | 0 | One case skipped: it needs a private registry |
-| End to end, live moves | a real cluster of two servers with 16 processors | all | 0 | On 26 December, on commit `06a0b19`, with 100 moves under load after it |
-| Part of Kubernetes' conformance tests, 160 chosen | a real cluster | 159 | 1 | The one that fails needs a file of the host. This is not a certification |
+| End to end, 14 scripts | a real cluster | all | 0 | One case skipped: it needs a private registry. One script failed at first, as it read a log too early: [details](docs/testing.md#end-to-end) |
+| End to end, live moves, a second vxlet and a server that loses its power, 3 scripts | a real cluster of two servers | all | 0 | And 100 moves under load, on 27 December |
+| Kubernetes' conformance tests, all 462 | a real cluster | 444 | 18 | [Each that fails, and why](docs/testing.md#kubernetes-conformance-tests): most want something of the host. This is not a certification |
 | virtual-kubelet's suite for providers | a real cluster | 7 | 2 | The two expect the provider to run in a pod. A third fails at times, when nginx ignores the signal to stop |
 | Negative controls: checks that have to notice a fault | a real cluster | 5 | 0 | |
 

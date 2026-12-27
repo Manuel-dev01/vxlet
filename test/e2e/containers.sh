@@ -35,7 +35,7 @@ YAML
   same "written by the other" "$(k exec two -c writer -- wget -qO- -T 5 http://127.0.0.1/)" "what one serves and the other wrote"
   same writer "$(k exec two -c writer -- sh -c 'echo $WHO')" "the variable of the second container"
   same "" "$(k exec two -c web -- sh -c 'echo $WHO')" "the same variable in the first container"
-  same "ready to write" "$(k logs two -c writer)" "the log of the second container"
+  says "ready to write" two writer
   same "" "$(k logs two -c writer --tail=0)" "the log of the second container with --tail=0"
   ! k exec two -c writer -- ls /etc/nginx >/dev/null 2>&1 || fail "the second container sees the files of the first one's image"
   local code=0
@@ -60,7 +60,7 @@ spec:
   - {name: main, image: $BUSYBOX, command: [sh, -c, 'cat /shared/order; exec sleep infinity'], volumeMounts: [{name: shared, mountPath: /shared}]}
 YAML
   ready init
-  same "one two" "$(k logs init -c main | xargs)" "the order"
+  says "one two" init main
   same "said by two" "$(k logs init -c two)" "the log of an init container that has ended"
   same "Completed Completed" "$(of init '{.status.initContainerStatuses[*].state.terminated.reason}')" "how the init containers ended"
 }
@@ -271,6 +271,7 @@ spec:
 YAML
   ready strict
   local said container
+  eventually 15 sh -c 'kubectl -n "$NS" logs strict -c main | grep -q NoNewPrivs'
   said=$(k logs strict -c main)
   has "uid=1000 gid=1000 groups=.*2000.*3000" <<<"$said" || fail "the user or the groups: $said"
   has -E "CapEff:[[:space:]]*0+$" <<<"$said" || fail "the capabilities: $said"

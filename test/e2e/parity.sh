@@ -291,7 +291,7 @@ YAML
   done
   for dir in none/such volume/app; do
     ready "in-${dir%%/*}"
-    k logs "in-${dir%%/*}" | has "^/$dir\$" || fail "the command is not in /$dir: $(k logs "in-${dir%%/*}")"
+    says "/$dir" "in-${dir%%/*}"
     k exec "in-${dir%%/*}" -- cat file | has '^in$' || fail "exec does not see the file in /$dir"
   done
 }

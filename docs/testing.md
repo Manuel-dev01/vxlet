@@ -9,7 +9,7 @@ vxlet is tested at four levels: without a cluster, against a real Kubernetes API
 | [Service rules on a real kernel](#service-rules-on-a-real-kernel) | none | none | Linux, root, nftables |
 | [End to end](#end-to-end) | real | real | a cluster with vxlet |
 | [virtual-kubelet's suite](#virtual-kubelets-suite-for-providers) | real | real | a cluster with vxlet |
-| [Part of the conformance tests](#a-part-of-kubernetes-conformance-tests) | real | real | a cluster with vxlet, `e2e.test` |
+| [Kubernetes' conformance tests](#kubernetes-conformance-tests) | real | real | a cluster with vxlet, `e2e.test` |
 
 ## On GitHub, and on a server of your own
 
@@ -131,11 +131,17 @@ These need a cluster where vxlet runs, with `kubectl`, `jq` and `curl`, and `vx`
 | [expose.sh](../test/e2e/expose.sh) | Services from outside the cluster: a node port answers, spreads over three pods and goes on when its entry is deleted (it counts the requests that fail), the status of a load balancer, source ranges, waking, and that the public ports go with the Service. The requests have to come from outside: see `OUTSIDE` and `ADDRESS` in the script. |
 | [controls.sh](../test/e2e/controls.sh) | The checks notice what they are there for: see [below](#tests-that-have-to-fail). |
 
-**Where it stands.** On 27 December 2026 these passed on [two servers with 16 processors](../deploy/two-workers/README.md), virtax 0.1.22 and two vxlets with `--leader-elect` and only the rights of [rbac.yaml](../deploy/rbac.yaml), with commit `30d131c`: `parity.sh`, `containers.sh`, `restart.sh`, `net.sh`, `relay.sh`, `guestbook.sh`, `storage.sh`, `debug.sh`, `prime.sh`, `forkscale.sh`, `move.sh`, `leader.sh` and `deadworker.sh`. Three cases were skipped: `private_image` needs a registry with a password, and two need metrics-server, which was not installed there.
+**Where it stands.** On 27 December 2026 all of them passed on [two servers with 16 processors](../deploy/two-workers/README.md) with virtax 0.1.22:
 
+| Scripts | Commit | vxlet |
+|---|---|---|
+| `parity.sh`, `containers.sh`, `restart.sh`, `net.sh`, `relay.sh`, `guestbook.sh`, `storage.sh`, `debug.sh`, `prime.sh`, `forkscale.sh`, `hpa.sh`, `idle.sh`, `expose.sh`, `controls.sh` | `1a70fd6` | one |
+| `move.sh`, `leader.sh`, `deadworker.sh`, and the first ten of the row above | `30d131c` | two with `--leader-elect`, and only the rights of [rbac.yaml](../deploy/rbac.yaml) |
+
+- One case was skipped: `private_image` needs a registry with a password.
+- `containers.sh` failed once on `1a70fd6`, in the case for init containers: the script read a log one second after the container had started, and it was still empty. In 36 pods made for it, twelve at a time, the log was there each time. The scripts now wait for the text, and it passed again.
 - `deadworker.sh` ran with a real power cut, of the server on which the leading vxlet ran. The first try, one commit before, found that the new leader did not count the restart of a pod: that is mended, and [a test](../internal/provider/dead_test.go) for it runs without a cluster.
 - `move.sh` failed when it ran beside ten others, as virtax gives a move up when the link between the servers is too slow for what the pod writes. It passed alone.
-- The other scripts passed on 25 December on one small server, with commit `c891782` and virtax 0.1.21.
 
 ## virtual-kubelet's suite for providers
 
@@ -146,42 +152,51 @@ go run ./test/report run.jsonl
 
 This is the suite that the virtual-kubelet project gives to those who write a provider ([test/vk-e2e](../test/vk-e2e/e2e_test.go)). It was written for a provider that runs nothing, and names images that do not exist. An admission policy in the test's namespace replaces them with nginx. No test is skipped. The report lists each failure, with its explanation from the file given with `-why`, and marks those that have none.
 
-**Where it stands.** On 25 December 2026, 7 of its 9 tests passed with v0.1.3 and virtax 0.1.21. The day before it was 6 with one build and 7 with another.
+**Where it stands.** On 27 December 2026, 7 of its 9 tests passed with commit `e076d41` and virtax 0.1.22. It was the same 7 with v0.1.3, and 6 with one build before that.
 
 - `TestGetStatsSummary` and `TestGetMetricsResource` ask for the provider's figures through a pod with the node's name, since they expect the provider to run in one. vxlet runs on the host, so these two cannot pass. `relay.sh` asks the node for the same figures.
 - `TestPodLifecycleGracefulDelete` passes at times. The start script of the nginx image can ignore the signal that asks it to stop, and then the pod is only gone after its grace. The same happens under plain podman.
 
-## A part of Kubernetes' conformance tests
+## Kubernetes' conformance tests
 
 ```sh
-E2E_TEST=~/e2e.test test/e2e/conformance.sh
+E2E_TEST=~/e2e.test test/e2e/conformance-all.sh    # all 462
+E2E_TEST=~/e2e.test test/e2e/conformance.sh        # 160 of them, on a small server
 ```
 
-[The script](../test/e2e/conformance.sh) runs the tests marked `[Conformance]` that are about pods, containers, probes, Services, DNS, ConfigMaps, Secrets and the volumes made of them, with Kubernetes' own test program for v1.37.4. It is a part and not the whole: vxlet is not certified, and does not claim to be. Left out are the other areas, tests marked serial, disruptive or slow, and those that need node ports, host ports, the host's network or privileged containers, which vxlet refuses.
+These are the tests that Kubernetes marks `[Conformance]`, from its own test program for v1.37.4. [conformance-all.sh](../test/e2e/conformance-all.sh) runs each of them once. [conformance.sh](../test/e2e/conformance.sh) runs those about pods, containers, probes, Services, DNS, ConfigMaps, Secrets and the volumes made of them, and leaves out the serial and slow ones and those that need what vxlet refuses.
 
-**Where it stands.** On 25 December 2026, on one small server, in one run with vxlet v0.1.3 (commit `c891782`) and virtax 0.1.21, 159 of the 160 passed:
+vxlet is not certified and does not claim to be: for that, all of them have to pass.
+
+**Where it stands.** On 27 December 2026, 444 of the 462 passed with commit `1a70fd6`, virtax 0.1.22 and k3s v1.37.4 on a server with 16 processors and 32 GB:
 
 | Area | Passed |
 |---|---|
-| node | 66 of 67 |
-| network | 18 of 18 |
-| storage | 75 of 75 |
+| api-machinery | 100 of 100 |
+| apps | 56 of 60 |
+| architecture | 0 of 1 |
+| auth | 23 of 27 |
+| cli | 17 of 17 |
+| instrumentation | 4 of 4 |
+| network | 44 of 47 |
+| node | 99 of 104 |
+| scheduling | 10 of 11 |
+| storage | 91 of 91 |
 
-- `KubeletManagedEtcHosts` fails: it mounts a file of the host, and a pod on vxlet has no host to share.
-- With virtax 0.1.18 it was the same one of the 160. With vxlet v0.1.1 it was 127 that passed.
+These are the 18 that fail:
 
-### The areas beside these
-
-On 27 December 2026 the conformance tests of six more areas ran on two servers with virtax 0.1.22, with the builds that became v0.1.4. Left out are again those marked serial, disruptive or slow, and those named after node ports, host ports or the host's network. 135 of 145 passed:
-
-| Area | Passed | What fails |
+| Tests | How many | Why |
 |---|---|---|
-| Deployments, ReplicaSets, StatefulSets, Jobs, CronJobs and others | 45 of 48 | Two Job tests keep a file on the host (`hostPath`), and a StatefulSet test asks for a host port |
-| Init and ephemeral containers, security contexts, sysctls, RuntimeClass | 22 of 23 | A container that is not privileged is to have no right to make a network device. Each pod has a kernel of its own here, and its containers all of the rights in it unless they are dropped |
-| Service accounts, certificates, trust bundles | 23 of 27 | Four want certificates for pods (`podCertificate`), which vxlet does not make |
-| Endpoints, ingress objects, traffic between pods | 14 of 16 | Two ask from a pod on the host's network |
-| `kubectl` | 17 of 17 | |
-| Subpaths, CSI objects, persistent volumes | 14 of 14 | |
+| Two about host ports, and the StatefulSet that is evicted | 3 | They ask for a `hostPort`, which vxlet refuses |
+| Pods: node-pod communication, `http` and `udp` | 2 | They ask from a pod on the host's network, which vxlet refuses |
+| Two tests of a Job's pod failure policy, and `KubeletManagedEtcHosts` | 3 | They mount a path of the host. A pod here has no host to share |
+| Projected `PodCertificate` | 4 | vxlet does not make certificates for pods |
+| In-place resize of a pod | 3 | They read the limit from cgroup files in the container, and there are none: the limit is that of the machine |
+| A container with `privileged: false` | 1 | It is to have no right to make a network device. Each pod has a kernel of its own here, and its containers all of the rights in it unless they are dropped |
+| At least two untainted nodes, and the DaemonSet that is rolled back | 2 | vxlet is one node, whatever the number of servers |
+
+- With commit `e076d41`, the day's build before, it was 439. Four failed because a pod did not reach a node port at the node's address: `1a70fd6` mended that. The fifth asks for the rest of a list that the API server has dropped, which is up to k3s; it failed that time and passed this time.
+- Of the 160 chosen tests 127 passed with v0.1.1, and 159 with v0.1.3 on a small server with virtax 0.1.21.
 
 ## Tests that have to fail
 
@@ -199,4 +214,4 @@ A check that cannot fail proves nothing. So the important ones have a counterpar
 | what belongs to no pod is removed | a disk of a pod that never was |
 | `exec` and logs go through vxlet | the same while vxlet is stopped; the pod runs on, and is not restarted |
 
-The last four are in [controls.sh](../test/e2e/controls.sh). All its cases passed on the real cluster on 25 December 2026.
+The last four are in [controls.sh](../test/e2e/controls.sh). All its cases passed on the real cluster on 27 December 2026.
