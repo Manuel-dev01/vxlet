@@ -44,6 +44,7 @@ const (
 	ReasonClaim          Reason = "PersistentVolumeClaim"
 	ReasonEphemeral      Reason = "EphemeralVolumeClaim"
 	ReasonHostPath       Reason = "HostPath"
+	ReasonImageVolume    Reason = "ImageVolume"
 )
 
 // Unsafe is one thing that keeps a template from being forked. Message says what to change.
@@ -187,6 +188,9 @@ func (c *checker) volume(volume *corev1.Volume) {
 		c.add(ReasonEphemeral, "the ephemeral volume %s is a PersistentVolumeClaim of each pod's own, and a fork would come with the first replica's data: use an emptyDir", volume.Name)
 	case volume.HostPath != nil:
 		c.add(ReasonHostPath, "the volume %s is a hostPath, and a pod has no host to share: use an emptyDir, a ConfigMap or a Secret", volume.Name)
+	case volume.Image != nil:
+		c.add(ReasonImageVolume, "the volume %s is the image %s, which the machine has as a disk besides its root disk, and only the root disk goes with the memory: have the files in the container's own image, or scale without forks",
+			volume.Name, volume.Image.Reference)
 	case volume.DownwardAPI != nil:
 		c.files(volume.Name, volume.DownwardAPI.Items)
 	case volume.Projected != nil:

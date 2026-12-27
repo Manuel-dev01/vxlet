@@ -48,6 +48,9 @@ func forkable(pod *corev1.Pod) error {
 		case volume.Ephemeral != nil:
 			return fmt.Errorf("pod/%s has the ephemeral volume %s: a fork would get an empty one and expect the files of this one, so the pod cannot be forked",
 				pod.Name, volume.Name)
+		case volume.Image != nil:
+			return fmt.Errorf("pod/%s has the image volume %s: its machine has a disk more for it, which does not go with the memory, so the pod cannot be forked",
+				pod.Name, volume.Name)
 		}
 	}
 	return nil

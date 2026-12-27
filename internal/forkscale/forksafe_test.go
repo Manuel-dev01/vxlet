@@ -135,6 +135,11 @@ func TestForkSafe(t *testing.T) {
 			want:   []Reason{ReasonEphemeral}, says: []string{"scratch"},
 		},
 		{
+			name:   "image volume",
+			change: addVolume(volume("model", corev1.VolumeSource{Image: &corev1.ImageVolumeSource{Reference: "files:1"}})),
+			want:   []Reason{ReasonImageVolume}, says: []string{"model", "files:1"},
+		},
+		{
 			name:   "hostPath",
 			change: addVolume(volume("host", corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/"}})),
 			want:   []Reason{ReasonHostPath},

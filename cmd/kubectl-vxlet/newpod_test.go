@@ -237,6 +237,9 @@ func TestForkable(t *testing.T) {
 		{"with an ephemeral volume", func(p *corev1.Pod) {
 			p.Spec.Volumes = append(p.Spec.Volumes, corev1.Volume{Name: "work", VolumeSource: corev1.VolumeSource{Ephemeral: &corev1.EphemeralVolumeSource{}}})
 		}, "ephemeral volume work"},
+		{"with an image volume", func(p *corev1.Pod) {
+			p.Spec.Volumes = append(p.Spec.Volumes, corev1.Volume{Name: "model", VolumeSource: corev1.VolumeSource{Image: &corev1.ImageVolumeSource{Reference: "files:1"}}})
+		}, "image volume model"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			pod := fromYAML[corev1.Pod](t, source)
