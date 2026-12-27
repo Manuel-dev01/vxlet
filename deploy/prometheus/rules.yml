@@ -6,6 +6,7 @@ groups:
       - record: vxlet:pod_create_seconds:p95
         expr: histogram_quantile(0.95, sum by (instance, mode, le) (rate(vxlet_pod_create_seconds_bucket[10m])))
 
+      # With --leader-elect and two hosts, one of them never answers: use VxletNoLeader and leave this one out.
       - alert: VxletDown
         expr: up{job="vxlet"} == 0
         for: 2m
@@ -13,6 +14,14 @@ groups:
         annotations:
           summary: vxlet on {{ $labels.instance }} does not answer
           description: The pods go on, and nothing new starts, stops or gets new Services. See journalctl -u vxlet.
+
+      - alert: VxletNoLeader
+        expr: absent(vxlet_leader == 1)
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: No vxlet runs the node
+          description: With --leader-elect another takes over within half a minute, if there is one. See journalctl -u vxlet on each host.
 
       # Other outcomes can be usual ones: no-such-machine is how vxlet learns that a machine is gone, and timed-out how
       # a long wait is looked at in between.

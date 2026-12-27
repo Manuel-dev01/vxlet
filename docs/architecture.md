@@ -350,6 +350,23 @@ vxlet keeps no database. What belongs to it in virtax carries labels ([state.go]
 
 While the controller is away, pods run on, restarts included, and Services keep the endpoints they had. New pods wait. Probes are not made.
 
+### A second vxlet
+
+With `--leader-elect` a second `vxlet up` can stand by for the same node ([leader.go](../internal/node/leader.go)). Which of the two runs the node is in the Lease `vxlet-system/vxlet-virtax-amd64`. The other one listens nowhere and changes nothing. When it gets the Lease it starts as any controller does, from the labels in virtax and the pods in Kubernetes, so a takeover is a restart on another host. Every vxlet of the node needs the flag: one without it does not look at the Lease.
+
+- **The leader dies.** The other one begins once the Lease has not been renewed for 15 seconds. In 6 kills in the middle of making pods, on one computer with a fake virtax, the node was up again after 15.9 to 18.7 seconds, 17.5 in the middle. The timers allow for up to 24 seconds and the start of vxlet.
+- **The leader is stopped** with SIGTERM. It ends its work, gives the Lease up, and the other one begins within 5 seconds. That much is tested without a cluster only.
+- **The leader does not reach the Kubernetes API.** 10 seconds after the last renewal it ends its process, with nothing put in order, and so 5 seconds before another can begin. The price is that an outage of the API of more than 10 seconds ends vxlet, where without the flag it waits. The pods go on. systemd starts it again, and it stands by.
+- **The leader's server is frozen and goes on later.** It ends as soon as it finds the Lease overdue or in other hands, within about 2 seconds. virtax does not know of the Lease, so a call that it makes in that time counts. As after any crash, a second machine of a pod is found by its labels and removed.
+
+| Set-up | |
+|---|---|
+| Two services on one host, with the same flags | Works against a crash of the process. The ports are free again when the old process is gone. One that hangs without ending keeps them, and the new one then fails and tries again |
+| Two hosts, each with its own relay address | Meant for a server that dies. The new leader writes its address and port into the node, and the API server goes there for `logs`, `exec` and metrics. Tested with two addresses of one computer and a fake virtax, and not on two real hosts yet. [How to set it up](../deploy/README.md#a-second-vxlet) |
+| Two hosts and pods that sleep | Not supported. The relay takes a connection that wakes a pod to vxlet on its own host alone, so give both `--wake-listen ""` |
+
+What does not come along to another host: the kept logs of pods that have ended, and sessions of `exec` and `logs -f`, which break. `status.hostIP` is the relay's address, so it changes; a variable made of it does not in pods that run. And a second vxlet helps only as far as virtax's control plane and the Kubernetes API outlive the server that died: with one control node on it, there is nothing to take over.
+
 ## What is known to be missing
 
 - An Ingress. A Service is reached by address and port only, over IPv4.
@@ -358,5 +375,4 @@ While the controller is away, pods run on, restarts included, and Services keep 
 - An on-fork or a prime command can run twice when the controller is killed at the wrong moment.
 - The bench has no stage of its own for a prime before Ready: it is in "Services applied and probes passed".
 - A key that is taken out of a Secret or ConfigMap and put back can leave a running pod without that file, if the controller is killed in between, right after it removed the file. Taking the key out and putting it back once more brings it back.
-- Only one controller may run. There is no leader election.
-- vxlet has no metrics endpoint of its own; the times of each pod's start are at `127.0.0.1:9464/debug/timeline`.
+- Only one controller may run for a node, unless [all of them have `--leader-elect`](#a-second-vxlet). Nothing stops a second one without it.

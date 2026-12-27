@@ -92,7 +92,15 @@ Docker Hub allows only so many downloads an hour from one address without an acc
 - `kubectl describe service` has the events that say which port was opened, or why not. `vx port list --label vxlet.dev/role=public-port` lists the ports.
 - On a cluster's only server, a public port does not answer from the server itself.
 
-If vxlet has a kubeconfig with fewer rights than that of `k3s-up.sh`, it now also needs `patch` on `services/status`.
+**Fewer rights in Kubernetes.** The kubeconfig of `k3s-up.sh` is the admin's. [rbac.yaml](rbac.yaml) has the rights that vxlet needs, with what each is for, and this makes an account with them and a kubeconfig for it:
+
+```bash
+deploy/rbac-up.sh                         # writes ~/.kube/config-vxlet-dev-service, mode 600
+sudo sed -i "s#^KUBECONFIG=.*#KUBECONFIG=$HOME/.kube/config-vxlet-dev-service#" /etc/vxlet/env
+sudo systemctl restart vxlet
+```
+
+It can still read every Secret and ask for a token of every service account, as pods need both, so keep the file as safe as the admin's. Its token does not run out; `--renew` makes another and ends the old one. After an update of vxlet, run the script again before the restart: a new version can need more. The CSI sidecars have a kubeconfig of their own ([csi/README.md](csi/README.md)) and need other rights than these.
 
 For PersistentVolumeClaims and snapshots, go on with [csi/README.md](csi/README.md).
 
@@ -117,6 +125,35 @@ kubectl vxlet help                        # kubectl finds it when ~/.local/bin i
 
 `deploy/k3s-down.sh` removes the k3s port, machine and disks, and `--keep-data` leaves the data disk. `deploy/vxlet-down.sh` removes all that carries the cluster's label, the pods' machines, volumes and images too: stop vxlet before it. The API on port 7400 is plaintext with a bearer key: close it to the outside in the provider's firewall.
 
+## A second vxlet
+
+With `--leader-elect` on both, one vxlet runs the node and another stands by, and takes over some 15 to 25 seconds after the first one died. [What that does and does not cover](../docs/architecture.md#a-second-vxlet). It has not run on two real hosts yet.
+
+**On two hosts**, as in [two-workers](two-workers/README.md), each vxlet has a relay of its own, since a relay has one target. In `cluster.toml`, before virtax is installed:
+
+```toml
+[[cluster.host_services]]
+name = "vxlet-kubelet"
+at = "10.64.255.250"
+image = "ghcr.io/manuel-dev01/vxlet-kubelet-relay:TAG"
+config = { target = "WORKER_0_AT:10250" }
+
+[[cluster.host_services]]
+name = "vxlet-kubelet-2"
+at = "10.64.255.251"
+image = "ghcr.io/manuel-dev01/vxlet-kubelet-relay:TAG"
+config = { target = "WORKER_1_AT:10250" }
+```
+
+```bash
+vxlet up --cluster two --leader-elect --wake-listen "" --listen WORKER_0_AT:10250 --kubelet-address 10.64.255.250   # on worker-0
+vxlet up --cluster two --leader-elect --wake-listen "" --listen WORKER_1_AT:10250 --kubelet-address 10.64.255.251   # on worker-1
+```
+
+Both need `VIRTAX_API`, its key, and a kubeconfig that work from their host. **On one host** a second service with the same flags is enough.
+
+`kubectl -n vxlet-system get lease` says who runs the node. One that stands by serves no metrics, so ask `systemctl is-active vxlet` on its host whether it is there. The CSI sidecars can run on both hosts: those beside the vxlet that stands by find no socket and wait. `snapshot-controller` does not use the socket, so run it on one host only, or with its own `--leader-election`.
+
 ## Metrics
 
 `vxlet up` serves metrics for Prometheus at `http://127.0.0.1:9464/metrics`, next to the timeline of the pods' starts. `--debug-listen` puts both elsewhere, and takes only a loopback address, as neither asks for a key. So Prometheus runs on the same host: [prometheus/scrape.yml](prometheus/scrape.yml) is a configuration to start from, and [prometheus/rules.yml](prometheus/rules.yml) has alerts.
@@ -138,6 +175,8 @@ curl -s http://127.0.0.1:9464/metrics | grep ^vxlet_
 | `vxlet_service_table_version` | gauge | | The version of the newest table of Services. It is the time that the table was made, in milliseconds since 1970 |
 | `vxlet_service_table_push_seconds` | histogram | | How long it took to give one pod that table |
 | `vxlet_gc_removed_total` | counter | `kind` | What was removed because it belonged to nothing any more: `pod` (all that was left of a pod that Kubernetes no longer has), `store` (of a Secret or ConfigMap that is gone), `point` (a ready-point of no more use), `port` (a public port that no Service asks for, or not any more) or `image` (the disk of an image that nothing has needed for an hour, or for as long as `--unused-images` says). What goes with a pod that is deleted in the usual way is not in it |
+| `vxlet_leader` | gauge | | 1 while this vxlet runs the node. With `--leader-elect`, one that stands by serves no metrics at all, so of two hosts one answers |
+| `vxlet_leader_renewed_timestamp_seconds` | gauge | | When this vxlet renewed its Lease last, in seconds since 1970. It ends itself when that is 10 s ago. Only with `--leader-elect` |
 | `vxlet_build_info` | gauge | `version` | Always 1, with the version of vxlet that runs |
 
 No label has the name of a pod, an object or an image, or the text of an error. The kubelet API is another listener and does not have these metrics; the CPU and memory of the pods are there, for metrics-server.

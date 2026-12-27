@@ -266,11 +266,23 @@ func (r redirect) RegisterService(service *grpc.ServiceDesc, first any) {
 	for _, one := range service.Methods {
 		handler := one.Handler
 		one.Handler = func(_ any, ctx context.Context, read func(any) error, around grpc.UnaryServerInterceptor) (any, error) {
-			return handler(r.a.now.Load(), ctx, read, around)
+			return handler(ticking{r.a.now.Load()}, ctx, read, around)
 		}
 		calls.Methods = append(calls.Methods, one)
 	}
 	r.to.RegisterService(&calls, first)
+}
+
+// ticking is an agent on a machine whose processor has done something, as every real one has. vxlet takes a count of 0
+// for one that began anew, and then no pod would sleep.
+type ticking struct{ *guesttest.Machine }
+
+func (a ticking) Stats(ctx context.Context, r *agentv1.StatsRequest) (*agentv1.PodStats, error) {
+	stats, err := a.Machine.Stats(ctx, r)
+	if err == nil && stats.CpuUsageCoreNanoseconds == 0 {
+		stats.CpuUsageCoreNanoseconds = 1
+	}
+	return stats, err
 }
 
 // restart is what init does when the agent of a machine was killed.
@@ -405,8 +417,8 @@ type vxlet struct {
 	trap  atomic.Value  // the crash point that it killed itself at
 }
 
-// begin starts vxlet, to be killed at a crash point when one is given.
-func (w *world) begin(crashAt string) *vxlet {
+// begin starts vxlet, to be killed at a crash point when one is given. Flags in more are used in place of the usual ones.
+func (w *world) begin(crashAt string, more ...string) *vxlet {
 	w.Helper()
 	_, port, err := net.SplitHostPort(w.listen)
 	if err != nil {
@@ -416,6 +428,7 @@ func (w *world) begin(crashAt string) *vxlet {
 	one.cmd = exec.Command(shared.vxlet, "up", "--debug", "--cluster="+clusterName, "--kubeconfig="+shared.api.Kubeconfig,
 		"--kubelet-address=127.0.0.1", "--kubelet-port="+port, "--listen="+w.listen, "--service-cidr="+kubeapi.ServiceCIDR,
 		"--dir="+filepath.Join(w.dir, "state"), "--csi-socket="+w.socket, "--debug-listen=", "--wake-listen=")
+	one.cmd.Args = append(one.cmd.Args, more...)
 	one.cmd.Env = append(w.environment(), chaos.Variable+"="+crashAt)
 	log, err := os.Create(one.file)
 	if err != nil {
@@ -474,9 +487,15 @@ func (v *vxlet) follow(from io.Reader, to io.Writer) {
 }
 
 // start starts vxlet and waits until its node is up.
-func (w *world) start() *vxlet {
+func (w *world) start(more ...string) *vxlet {
 	w.Helper()
-	one := w.begin("")
+	one := w.begin("", more...)
+	w.isUp(one)
+	return one
+}
+
+func (w *world) isUp(one *vxlet) {
+	w.Helper()
 	select {
 	case <-one.up:
 	case <-one.ended:
@@ -484,7 +503,6 @@ func (w *world) start() *vxlet {
 	case <-time.After(convergeTime):
 		w.Fatal("the node does not come up")
 	}
-	return one
 }
 
 func (v *vxlet) kill() { proc.Kill(v.cmd, v.ended) }

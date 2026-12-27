@@ -10,7 +10,9 @@
 package kubeapi
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -22,6 +24,7 @@ import (
 	"runtime"
 	"time"
 
+	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -128,6 +131,7 @@ func (a *API) start(ctx context.Context, assets string) error {
 		// How it calls a kubelet, and what it checks the kubelet's certificate against, as k3s does.
 		"--kubelet-client-certificate="+files["kubelet-client.crt"], "--kubelet-client-key="+files["kubelet-client.key"],
 		"--kubelet-certificate-authority="+files["ca.crt"], "--kubelet-preferred-address-types=InternalIP",
+		"--audit-policy-file="+files["audit.yaml"], "--audit-log-path="+filepath.Join(a.dir, auditLog), "--audit-log-mode=blocking",
 	); err != nil {
 		return err
 	}
@@ -138,7 +142,7 @@ func (a *API) start(ctx context.Context, assets string) error {
 	if a.Client, err = kubernetes.NewForConfig(a.Config); err != nil {
 		return err
 	}
-	if a.Kubeconfig, err = a.kubeconfig(); err != nil {
+	if a.Kubeconfig, err = a.kubeconfig("kubeconfig", a.Config.Host, &clientcmdapi.AuthInfo{ClientCertificateData: a.Config.CertData, ClientKeyData: a.Config.KeyData}); err != nil {
 		return err
 	}
 	if kubectl := filepath.Join(assets, "kubectl"+suffix()); exists(kubectl) {
@@ -275,14 +279,85 @@ func (a *API) furnish(ctx context.Context, namespace string) error {
 	return errors.Join(account, root)
 }
 
-func (a *API) kubeconfig() (string, error) {
+// kubeconfig writes a file of its own in the API's directory.
+func (a *API) kubeconfig(file, server string, user *clientcmdapi.AuthInfo) (string, error) {
 	config := clientcmdapi.NewConfig()
-	config.Clusters["test"] = &clientcmdapi.Cluster{Server: a.Config.Host, CertificateAuthorityData: a.Config.CAData}
-	config.AuthInfos["admin"] = &clientcmdapi.AuthInfo{ClientCertificateData: a.Config.CertData, ClientKeyData: a.Config.KeyData}
-	config.Contexts["test"] = &clientcmdapi.Context{Cluster: "test", AuthInfo: "admin"}
+	config.Clusters["test"] = &clientcmdapi.Cluster{Server: server, CertificateAuthorityData: a.Config.CAData}
+	config.AuthInfos["user"] = user
+	config.Contexts["test"] = &clientcmdapi.Context{Cluster: "test", AuthInfo: "user"}
 	config.CurrentContext = "test"
-	path := filepath.Join(a.dir, "kubeconfig")
+	path := filepath.Join(a.dir, file)
 	return path, clientcmd.WriteToFile(*config, path)
+}
+
+// Account writes a kubeconfig for a service account, which has to be there, and gives its path. server is where the
+// API is reached: at its own address when empty.
+func (a *API) Account(ctx context.Context, namespace, name, server string) (string, error) {
+	hours := int64(lifetime / time.Second)
+	answer, err := a.Client.CoreV1().ServiceAccounts(namespace).CreateToken(ctx, name,
+		&authenticationv1.TokenRequest{Spec: authenticationv1.TokenRequestSpec{ExpirationSeconds: &hours}}, metav1.CreateOptions{})
+	if err != nil {
+		return "", err
+	}
+	if server == "" {
+		server = a.Config.Host
+	}
+	return a.kubeconfig(fmt.Sprintf("kubeconfig-%s-%d", name, rand.Uint32()), server, &clientcmdapi.AuthInfo{Token: answer.Status.Token})
+}
+
+// Call is what somebody asked of the API, and the answer to it.
+type Call struct {
+	User struct {
+		Username string `json:"username"`
+	} `json:"user"`
+	Verb   string `json:"verb"`
+	Object struct {
+		Group       string `json:"apiGroup"`
+		Resource    string `json:"resource"`
+		Subresource string `json:"subresource"`
+		Namespace   string `json:"namespace"`
+		Name        string `json:"name"`
+	} `json:"objectRef"`
+	Status struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"responseStatus"`
+	At time.Time `json:"requestReceivedTimestamp"`
+}
+
+// auditLog has a line for each answer that a service account got, and for no others.
+const (
+	auditLog    = "audit.log"
+	auditPolicy = `apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages: [RequestReceived]
+rules:
+  - level: Metadata
+    userGroups: ["system:serviceaccounts"]
+  - level: None
+`
+)
+
+// Calls are those that a service account has made so far. A watch is in it once it has begun, and again when it ends.
+func (a *API) Calls(namespace, name string) ([]Call, error) {
+	text, err := os.ReadFile(filepath.Join(a.dir, auditLog))
+	if err != nil {
+		return nil, err
+	}
+	var calls []Call
+	for line := range bytes.Lines(text) {
+		var one Call
+		if !bytes.HasSuffix(line, []byte("\n")) {
+			break // it is being written
+		}
+		if err := json.Unmarshal(line, &one); err != nil {
+			return nil, err
+		}
+		if one.User.Username == "system:serviceaccount:"+namespace+":"+name {
+			calls = append(calls, one)
+		}
+	}
+	return calls, nil
 }
 
 // files writes what the API server reads, and gives the paths.
@@ -292,7 +367,7 @@ func (a *API) files() (map[string]string, error) {
 		"ca.crt":     a.authority.pem,
 		"server.crt": a.authority.server.certificate, "server.key": a.authority.server.key,
 		"kubelet-client.crt": a.authority.kubelets.certificate, "kubelet-client.key": a.authority.kubelets.key,
-		"accounts.key": a.authority.accounts,
+		"accounts.key": a.authority.accounts, "audit.yaml": []byte(auditPolicy),
 	} {
 		paths[name] = filepath.Join(a.dir, name)
 		if err := os.WriteFile(paths[name], text, 0o600); err != nil {
