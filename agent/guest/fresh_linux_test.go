@@ -125,8 +125,8 @@ func TestKernelMainAgain(t *testing.T) {
 		m.config.EmptyDirs = append(m.config.EmptyDirs, agentv1.ConfigEmptyDir{Path: "/tmp/volume"},
 			agentv1.ConfigEmptyDir{Path: "/run/app/memory", Memory: true})
 		m.config.StopSignal = "SIGUSR1"
-		for _, dir := range []string{"/tmp/volume", "/run/app"} {
-			t.Cleanup(func() { _ = os.RemoveAll(dir) })
+		for _, path := range []string{"/tmp/volume", "/run/app", "/run/mine", "/tmp/mine", "/tmp/deep", "/tmp/link", "/dev/shm/mine"} {
+			t.Cleanup(func() { _ = os.RemoveAll(path) })
 		}
 	}, agentv1.ConfigContainer{Name: "web", Kind: agentv1.KindApp, Command: []string{"true" + wait}})
 	m.until("up", m.runs("web"))
@@ -137,7 +137,6 @@ func TestKernelMainAgain(t *testing.T) {
 		echo x >/run/mine/pid; echo x >/run/app/pid; echo x >/dev/shm/mine; echo x >/tmp/volume/kept; echo x >/run/app/memory/kept
 		setsid sleep 4242 & (setsid sleep 4243 &) ; trap 'exit 0' USR1; echo up >/work/up-$n` + wait
 	script = strings.ReplaceAll(script, "/work/", agentv1.VolumesDir+"/work/")
-	t.Cleanup(func() { _ = os.Remove("/dev/shm/mine") })
 	init := exec.Command("nsenter", "--mount=/proc/"+strconv.Itoa(m.pod.Process.Pid)+"/ns/mnt", "--wdns=/",
 		"unshare", "--pid", "--fork", "--kill-child", "--mount-proc", "--propagation", "slave", "sh", "-c",
 		`while :; do "$0" exec --hold=succeeded -- sh -c "$1"; echo $? >>"$2"; sleep 0.2; done`, m.agent, script, agentv1.VolumesDir+"/work/codes")
@@ -211,5 +210,63 @@ func TestKernelMainAgain(t *testing.T) {
 	m.until("held", func() bool { return m.status().GetMainHeld() })
 	if left := slices.Concat(sleeps("4242"), sleeps("4243")); len(left) > 0 {
 		t.Errorf("processes of a container that has ended are there: %v", left)
+	}
+}
+
+// A command that is not root has a shim that is not either. It empties what it may, and cannot end a process of root's:
+// then it says so, and waits for the machine to be started again.
+func TestKernelMainAgainAsAUser(t *testing.T) {
+	m := newMachine(t, func(m *machine) {
+		if err := os.MkdirAll("/run/closed", 0o700); err != nil { // as init could have made it
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll("/run/closed") })
+	})
+	work := agentv1.VolumesDir + "/work"
+	script := `n=$(($(cat ` + work + `/runs 2>/dev/null || echo 0) + 1)); echo $n >` + work + `/runs
+		ls -d /tmp/mine >` + work + `/saw-$n 2>/dev/null; echo x >/tmp/mine; setsid sleep 4245 & trap 'exit 4' TERM; echo up >` + work + `/up-$n
+		while :; do sleep 0.05; done`
+	init := exec.Command("nsenter", "--mount=/proc/"+strconv.Itoa(m.pod.Process.Pid)+"/ns/mnt", "--wdns=/",
+		"unshare", "--pid", "--fork", "--kill-child", "--mount-proc", "--propagation", "slave", "sh", "-c",
+		`while :; do setpriv --reuid=33 --regid=33 --clear-groups "$0" exec -- sh -c "$1"; sleep 0.2; done`, m.agent, script)
+	init.Env = []string{"PATH=/usr/bin:/bin"}
+	if err := init.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = init.Process.Kill(); _ = init.Wait() })
+	t.Cleanup(func() { _ = os.Remove("/tmp/mine") })
+	kill := func() *agentv1.ContainerAnswer {
+		t.Helper()
+		answer, err := m.Kill(t.Context(), &agentv1.KillRequest{Token: "a", GraceMs: 5000, Again: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return answer
+	}
+	m.until("the first run", func() bool { return m.work("up-1") != "" && len(sleeps("4245")) == 1 })
+	if !m.status().GetRestartsInPlace() {
+		t.Fatal("it cannot be started again in place")
+	}
+	if left := kill().GetLeft(); left != "" {
+		t.Errorf("left: %s", left)
+	}
+	m.until("the second run", func() bool { return m.work("up-2") != "" && len(sleeps("4245")) == 1 })
+	if saw := m.work("saw-2"); saw != "" || !m.status().GetRestartsInPlace() {
+		t.Errorf("the second run saw %q", saw)
+	}
+
+	pid := "/proc/" + strconv.Itoa(sleeps("4245")[0])
+	root := exec.Command("nsenter", "--mount="+pid+"/ns/mnt", "--pid="+pid+"/ns/pid", "--wdns=/", "sleep", "4246")
+	if err := root.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Process.Kill(); _ = root.Wait() })
+	m.until("a process of root's", func() bool { return len(sleeps("4246")) > 0 })
+	if left := kill().GetLeft(); left == "" {
+		t.Error("it does not say that a process is left")
+	}
+	time.Sleep(time.Second)
+	if m.work("up-3") != "" {
+		t.Error("it did not wait for the machine to be started again")
 	}
 }
