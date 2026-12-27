@@ -37,6 +37,7 @@ type services struct {
 }
 
 // passOn readies the machine to be the entry of Services, once. When it cannot be one, the controller chooses another.
+// It is called with services.mu.
 func (s *Server) passOn(ctx context.Context) {
 	if s.services.tried {
 		return
@@ -172,7 +173,6 @@ func (s *Server) keepTable(table *agentv1.ServiceTable) {
 func (s *Server) takeUpServices(ctx context.Context, config *agentv1.Config) bool {
 	s.services.mu.Lock()
 	defer s.services.mu.Unlock()
-	s.passOn(ctx) // here already, so that Status can say it before the first table
 	if s.services.table != nil {
 		return true
 	}
