@@ -30,6 +30,8 @@ var (
 	// cold start that has to fetch a large image.
 	createBuckets  = []float64{.05, .1, .15, .2, .25, .3, .4, .5, .75, 1, 1.5, 2, 3, 5, 10, 20, 30, 60, 120, 300}
 	captureBuckets = []float64{.25, .5, 1, 2.5, 5, 10, 20, 30, 60, 120, 300, 600}
+	// primeBuckets end where a pod has waited for its turn and for its command for as long as it may.
+	primeBuckets = []float64{.05, .1, .25, .5, 1, 1.5, 2, 3, 4, 5, 7.5, 10, 15, 20, 30, 45, 60}
 	// pushBuckets end where the provider gives a push up.
 	pushBuckets = []float64{.001, .0025, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5}
 )
@@ -53,6 +55,20 @@ const (
 	// ForkUnavailable: the cluster had no room or no leader, or the pod was deleted meanwhile. A cold start would
 	// have met the same.
 	ForkUnavailable ForkOutcome = "unavailable"
+)
+
+// PrimeOutcome is how the vxlet.dev/prime command of a fork went.
+type PrimeOutcome string
+
+// The outcomes of a prime. The fork is Ready after each of them.
+const (
+	PrimeOK PrimeOutcome = "ok"
+	// PrimeFailed: the command failed, or nobody knows how it ended.
+	PrimeFailed PrimeOutcome = "failed"
+	// PrimeLate: the command had not ended in time.
+	PrimeLate PrimeOutcome = "late"
+	// PrimeSkipped: its turn did not come in time.
+	PrimeSkipped PrimeOutcome = "skipped"
 )
 
 // The kinds of what garbage collection removes.
@@ -82,6 +98,7 @@ type Metrics struct {
 	points      *prometheus.GaugeVec
 	captures    prometheus.Histogram
 	forks       *prometheus.CounterVec
+	primes      *prometheus.HistogramVec
 	removed     *prometheus.CounterVec
 }
 
@@ -112,6 +129,10 @@ func New(version string) *Metrics {
 		forks: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "vxlet_forkscale_forks_total", Help: "Tries to start a pod from a ready-point, by outcome.",
 		}, []string{"outcome"}),
+		primes: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name: "vxlet_forkscale_prime_seconds", Buckets: primeBuckets,
+			Help: "The time from when a fork could be primed until its prime command was over, with the wait for its turn, by outcome.",
+		}, []string{"outcome"}),
 		removed: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "vxlet_gc_removed_total", Help: "What was removed from virtax because it belonged to nothing any more, by kind.",
 		}, []string{"kind"}),
@@ -120,7 +141,7 @@ func New(version string) *Metrics {
 		Name: "vxlet_build_info", Help: "Always 1, with the version of vxlet that runs.", ConstLabels: prometheus.Labels{"version": version},
 	})
 	build.Set(1)
-	m.registry.MustRegister(build, m.calls, m.agentErrors, m.pushes, m.creates, m.points, m.captures, m.forks, m.removed, nodeCollector{m})
+	m.registry.MustRegister(build, m.calls, m.agentErrors, m.pushes, m.creates, m.points, m.captures, m.forks, m.primes, m.removed, nodeCollector{m})
 
 	for _, mode := range []bool{false, true} {
 		m.creates.WithLabelValues(modeOf(mode))
@@ -130,6 +151,9 @@ func New(version string) *Metrics {
 	}
 	for _, outcome := range []ForkOutcome{ForkOK, ForkFailed, ForkNoPoint, ForkUnavailable} {
 		m.forks.WithLabelValues(string(outcome))
+	}
+	for _, outcome := range []PrimeOutcome{PrimeOK, PrimeFailed, PrimeLate, PrimeSkipped} {
+		m.primes.WithLabelValues(string(outcome))
 	}
 	for _, kind := range []string{KindPod, KindPoint, KindStore, KindImage} {
 		m.removed.WithLabelValues(kind)
@@ -228,6 +252,13 @@ func (m *Metrics) Captured(took time.Duration) {
 func (m *Metrics) Forked(outcome ForkOutcome) {
 	if m != nil {
 		m.forks.WithLabelValues(string(outcome)).Inc()
+	}
+}
+
+// Primed is for each prime of a fork that is over, this long after the fork could be primed.
+func (m *Metrics) Primed(outcome PrimeOutcome, took time.Duration) {
+	if m != nil {
+		m.primes.WithLabelValues(string(outcome)).Observe(took.Seconds())
 	}
 }
 
