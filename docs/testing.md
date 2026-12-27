@@ -46,6 +46,11 @@ It starts a real API server, the real `vxlet up` as a process of its own, and th
 | `TestAgentRestarts` | The agent is killed inside its machine. |
 | `TestControlPlaneAway` | virtax does not answer for a while. |
 | `TestEventsAreLost` | virtax's event stream breaks. |
+| `TestTakeover` | The leader of two vxlets is killed while it makes pods, three times or as often as `VXLET_CHAOS_TAKEOVERS` says. No pod may ever have had two machines. It prints how long each takeover took. |
+| `TestLeaderIsCutOff` | The leader does not reach the Kubernetes API any more. It has to end before the other one begins. |
+| `TestLeaseIsTaken` | Somebody else is in the Lease. The leader has to end. |
+| `TestRights` | Nothing: vxlet has only the rights of [rbac.yaml](../deploy/rbac.yaml), and goes through pods, forks, a move, volumes, public ports and sleep. The API server's audit log has to have no refusal, and a use of each right. |
+| `TestRightsScript` | Nothing: it runs [rbac-up.sh](../deploy/rbac-up.sh). Needs `bash` and `jq`. |
 | `TestOrphansAreRemoved` | Things are left over from pods that no longer exist. |
 
 **What is checked afterwards** ([invariants.go](../test/chaos/invariants.go)):
@@ -82,7 +87,7 @@ The third runs the agent's own tests that need a kernel: closing inherited socke
 
 ```sh
 export KUBECONFIG=~/.kube/config-vxlet-dev
-make e2e                       # all but hpa.sh, idle.sh and expose.sh
+make e2e                       # not hpa.sh, idle.sh, deadworker.sh and leader.sh
 test/e2e/net.sh                # one script
 ONLY="logs exec" test/e2e/parity.sh
 ```
@@ -104,6 +109,7 @@ These need a cluster where vxlet runs, with `kubectl`, `jq` and `curl`, and `vx`
 | [storage.sh](../test/e2e/storage.sh) | Data outlives its pod, a disk in use can be snapshotted and cloned, and Postgres comes up from a snapshot. Needs the [CSI parts](../deploy/csi/README.md). |
 | [move.sh](../test/e2e/move.sh) | A pod moves to another worker under load and keeps its IP, its boot and its restart count, and no request fails. Skipped with one worker. |
 | [deadworker.sh](../test/e2e/deadworker.sh) | One of two servers is frozen, or loses its power. Its pods are not ready, a Deployment gets its replicas on the other one, a volume is never written by two machines, and all is as it should be once the server is back. Needs commands that stop and start it. |
+| [leader.sh](../test/e2e/leader.sh) | Of two vxlets with `--leader-elect` the leader is killed while it makes pods, and then stopped. The other one goes on, and each pod has one machine. Not run on a cluster yet. |
 | [expose.sh](../test/e2e/expose.sh) | Services from outside the cluster: a node port answers, spreads over three pods and goes on when its entry is deleted (it counts the requests that fail), the status of a load balancer, source ranges, waking, and that the public ports go with the Service. Not run on a cluster yet. The requests have to come from outside: see `OUTSIDE` and `ADDRESS` in the script. |
 | [controls.sh](../test/e2e/controls.sh) | The checks notice what they are there for: see [below](#tests-that-have-to-fail). |
 

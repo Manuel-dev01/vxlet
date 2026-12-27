@@ -22,6 +22,7 @@
 - `prime.sh`: a command in each fork before it is Ready, and random values that forks repeat unless they are told not to.
 - `storage.sh`: claims, snapshots of a disk in use, clones, Postgres. It needs the CSI parts.
 - `move.sh`: a pod moves between two workers.
+- `leader.sh`: one of two vxlets is killed or stopped, and the other goes on.
 - `controls.sh`: breaks one thing on purpose in each case, and the check that is meant to notice has to.
 - `conformance.sh`: the part of Kubernetes' own conformance tests that is about pods, Services, DNS and volumes. It needs `e2e.test`, see the script.
 
