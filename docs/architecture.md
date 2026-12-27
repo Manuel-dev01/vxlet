@@ -147,6 +147,7 @@ A new pod does not become Ready before it has the table. Endpoints that are read
 | `sessionAffinity` | Applied |
 | `internalTrafficPolicy: Local` | Not applied; vxlet's log says so |
 | node ports, load balancers | Applied by virtax's public ports: [see below](#services-from-outside) |
+| node ports, for pods | A pod's connection to the node's address (`status.hostIP`) at a node port goes to the endpoints, by the same rules as one to the ClusterIP. A pod keeps the agent that it was made with, and one from before v0.1.4 is refused |
 | `externalTrafficPolicy: Local` | Applied: one pod gets all, with the client's address |
 | `loadBalancerSourceRanges` | Applied, IPv4 only, to all ports of the Service |
 | `externalIPs`, `healthCheckNodePort` | Not applied; vxlet's log says so of the first |

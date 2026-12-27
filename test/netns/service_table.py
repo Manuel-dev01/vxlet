@@ -33,10 +33,10 @@ check("all golden files load", True)
 n = collections.Counter(get("10.43.0.50") for _ in range(400)); check("spread over 2 endpoints", len(n) == 2 and min(n.values()) >= 120, dict(n))
 check("hairpin", get("10.43.0.52") == "10.64.0.10")
 check("direct traffic untouched", get("10.64.0.21", 8080) == "10.64.0.21")
-def refused(kind, ip):
+def refused(kind, ip, port=80):
     s = socket.socket(socket.AF_INET, kind); s.settimeout(2); t = time.time()
     try:
-        s.connect((ip, 80))
+        s.connect((ip, port))
         if kind == socket.SOCK_DGRAM: s.send(b"x"); s.recv(9)
         return False, "answered"
     except (ConnectionRefusedError, PermissionError): return True, f"{(time.time()-t)*1000:.1f} ms"
@@ -89,6 +89,17 @@ apply("sticky-1s"); seen = set()
 for _ in range(12): seen.add(get("10.43.0.50")); time.sleep(1.3)
 check("affinity: ends after its time", len(seen) == 2, seen)
 apply("sticky-1s.to.swap-1"); check("affinity: off again", len({get("10.43.0.50") for _ in range(100)}) == 2)
+# The node's address is another machine's. Here it is one that nothing listens on.
+sh("ip addr add 10.64.255.250/32 dev lo")
+check("control: without node ports the node refuses", *refused(socket.SOCK_STREAM, "10.64.255.250", 30080))
+apply("node-1"); n = collections.Counter(get("10.64.255.250", 30080) for _ in range(400))
+check("node port: spread over 3 endpoints", len(n) == 3 and min(n.values()) >= 70, dict(n))
+check("node port: the cluster IP goes on", len({get("10.43.0.50") for _ in range(100)}) == 3)
+c = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); c.settimeout(2); c.connect(("10.64.255.250", 30080)); c.send(b"hi")
+check("node port: UDP with the same number", c.recv(9) == b"hi")
+check("node port: without endpoints refused", *refused(socket.SOCK_STREAM, "10.64.255.250", 30082))
+apply("node-1.to.node-2"); check("node port: follows an update", {get("10.64.255.250", 30080) for _ in range(50)} == {"10.64.0.22"})
+apply("node-2.to.swap-2"); check("node port: refused once it is gone", *refused(socket.SOCK_STREAM, "10.64.255.250", 30080))
 subprocess.run(f"{nft} delete table ip vxlet", shell=True)
 r = socket.socket(); r.settimeout(1)
 try: r.connect(("10.43.0.50", 80)); ok = False

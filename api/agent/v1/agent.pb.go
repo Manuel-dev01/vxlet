@@ -844,8 +844,11 @@ type ServiceTable struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Token string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
 	// Rises with every change, across the cluster.
-	Version       uint64     `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
-	Services      []*Service `protobuf:"bytes,3,rep,name=services,proto3" json:"services,omitempty"`
+	Version  uint64     `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
+	Services []*Service `protobuf:"bytes,3,rep,name=services,proto3" json:"services,omitempty"`
+	// The address of the node that all pods are on. A pod's connections to it at a node port go to the endpoints of the
+	// Service. Empty for no such thing; an agent of before does not know it.
+	NodeAddress   string `protobuf:"bytes,4,opt,name=node_address,json=nodeAddress,proto3" json:"node_address,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -899,6 +902,13 @@ func (x *ServiceTable) GetServices() []*Service {
 		return x.Services
 	}
 	return nil
+}
+
+func (x *ServiceTable) GetNodeAddress() string {
+	if x != nil {
+		return x.NodeAddress
+	}
+	return ""
 }
 
 type Service struct {
@@ -990,7 +1000,9 @@ type ServicePort struct {
 	// The port of this machine at which connections from outside the cluster come in for the Service's port: a public
 	// port of virtax leads there. The agent sends them on to the same endpoints. 0 for a port without that. An agent of
 	// before does not know it, and has PodStatus.entries false.
-	EntryPort     uint32 `protobuf:"varint,5,opt,name=entry_port,json=entryPort,proto3" json:"entry_port,omitempty"`
+	EntryPort uint32 `protobuf:"varint,5,opt,name=entry_port,json=entryPort,proto3" json:"entry_port,omitempty"`
+	// The node port, for connections that pods open to the node. 0 for a port without one.
+	NodePort      uint32 `protobuf:"varint,6,opt,name=node_port,json=nodePort,proto3" json:"node_port,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1056,6 +1068,13 @@ func (x *ServicePort) GetEndpoints() []*Endpoint {
 func (x *ServicePort) GetEntryPort() uint32 {
 	if x != nil {
 		return x.EntryPort
+	}
+	return 0
+}
+
+func (x *ServicePort) GetNodePort() uint32 {
+	if x != nil {
+		return x.NodePort
 	}
 	return 0
 }
@@ -2335,25 +2354,27 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\vruns_digest\x18\x03 \x01(\tR\n" +
 	"runsDigest\"*\n" +
 	"\x0eAwaitRunAnswer\x12\x18\n" +
-	"\achanged\x18\x01 \x01(\bR\achanged\"s\n" +
+	"\achanged\x18\x01 \x01(\bR\achanged\"\x96\x01\n" +
 	"\fServiceTable\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x04R\aversion\x123\n" +
-	"\bservices\x18\x03 \x03(\v2\x17.vxlet.agent.v1.ServiceR\bservices\"\xb8\x01\n" +
+	"\bservices\x18\x03 \x03(\v2\x17.vxlet.agent.v1.ServiceR\bservices\x12!\n" +
+	"\fnode_address\x18\x04 \x01(\tR\vnodeAddress\"\xb8\x01\n" +
 	"\aService\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1d\n" +
 	"\n" +
 	"cluster_ip\x18\x03 \x01(\tR\tclusterIp\x121\n" +
 	"\x05ports\x18\x04 \x03(\v2\x1b.vxlet.agent.v1.ServicePortR\x05ports\x12)\n" +
-	"\x10affinity_seconds\x18\x05 \x01(\rR\x0faffinitySeconds\"\xc2\x01\n" +
+	"\x10affinity_seconds\x18\x05 \x01(\rR\x0faffinitySeconds\"\xdf\x01\n" +
 	"\vServicePort\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x124\n" +
 	"\bprotocol\x18\x02 \x01(\x0e2\x18.vxlet.agent.v1.ProtocolR\bprotocol\x12\x12\n" +
 	"\x04port\x18\x03 \x01(\rR\x04port\x126\n" +
 	"\tendpoints\x18\x04 \x03(\v2\x18.vxlet.agent.v1.EndpointR\tendpoints\x12\x1d\n" +
 	"\n" +
-	"entry_port\x18\x05 \x01(\rR\tentryPort\"8\n" +
+	"entry_port\x18\x05 \x01(\rR\tentryPort\x12\x1b\n" +
+	"\tnode_port\x18\x06 \x01(\rR\bnodePort\"8\n" +
 	"\bEndpoint\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\tR\aaddress\x12\x12\n" +
 	"\x04port\x18\x02 \x01(\rR\x04port\"R\n" +

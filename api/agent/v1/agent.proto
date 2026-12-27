@@ -156,6 +156,9 @@ message ServiceTable {
   // Rises with every change, across the cluster.
   uint64 version = 2;
   repeated Service services = 3;
+  // The address of the node that all pods are on. A pod's connections to it at a node port go to the endpoints of the
+  // Service. Empty for no such thing; an agent of before does not know it.
+  string node_address = 4;
 }
 
 message Service {
@@ -186,6 +189,8 @@ message ServicePort {
   // port of virtax leads there. The agent sends them on to the same endpoints. 0 for a port without that. An agent of
   // before does not know it, and has PodStatus.entries false.
   uint32 entry_port = 5;
+  // The node port, for connections that pods open to the node. 0 for a port without one.
+  uint32 node_port = 6;
 }
 
 message Endpoint {

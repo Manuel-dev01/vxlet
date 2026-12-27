@@ -167,6 +167,7 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
+	services.Node = cfg.Address
 	disks := images.New(images.Config{
 		Virtax: cfg.Virtax, Cluster: cfg.Cluster, Log: cfg.Log,
 		Unused: cfg.UnusedImages, Architecture: cfg.Architecture, Pods: pods.Lister(), Metrics: cfg.Metrics,

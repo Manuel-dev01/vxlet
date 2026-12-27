@@ -5,6 +5,8 @@
 // the pod's own address, so no masquerade is needed, and a pod that reaches itself through its
 // own Service goes over lo.
 //
+// A pod's connection to the node's address at a node port is translated in the same way: nothing listens for it there.
+//
 // Connections from outside the cluster come to one pod of the cluster, at a port of its machine that is the
 // Service's entry. The prerouting hook sends them on to the same endpoints. An endpoint in another machine sees the
 // address of this one, or its answers would leave by themselves and not come back through here.
@@ -45,7 +47,8 @@ type endpoint struct {
 	at       netip.AddrPort
 }
 
-// servicePort is one port of one Service, with where its connections go.
+// servicePort is one port of one Service, with where its connections go. A port with a node port is there twice, the
+// second time at the node's address.
 type servicePort struct {
 	chain     string
 	protocol  string
@@ -78,6 +81,10 @@ func Render(table *agentv1.ServiceTable, serviceCIDR netip.Prefix) (string, erro
 	if err != nil {
 		return "", err
 	}
+	node, err := nodeOf(table)
+	if err != nil {
+		return "", err
+	}
 	var w writer
 	// The first line makes the table if it is not there, so that the delete cannot fail.
 	w.line("table ip %s", Table)
@@ -89,7 +96,9 @@ func Render(table *agentv1.ServiceTable, serviceCIDR netip.Prefix) (string, erro
 	w.line("  chain nat-output {")
 	// The number and not "dstnat", which some versions of nft take only for prerouting.
 	w.line("    type nat hook output priority -100; policy accept;")
-	w.line("    ip daddr %s ip daddr . meta l4proto . th dport vmap @service-ips", serviceCIDR.Masked())
+	for _, to := range translated(serviceCIDR, node) {
+		w.line("    ip daddr %s ip daddr . meta l4proto . th dport vmap @service-ips", to)
+	}
 	w.line("  }")
 	// A port with no endpoints is not in the map. Its packets keep the ClusterIP as their
 	// destination, and are rejected here.
@@ -116,9 +125,44 @@ func Update(old, new *agentv1.ServiceTable, serviceCIDR netip.Prefix) (string, e
 	if err != nil {
 		return "", err
 	}
+	was, err := nodeOf(old)
+	if err != nil {
+		return "", err
+	}
+	node, err := nodeOf(new)
+	if err != nil {
+		return "", err
+	}
 	var w writer
 	w.change(before, after)
+	if node != was {
+		w.line("flush chain ip %s nat-output", Table)
+		for _, to := range translated(serviceCIDR, node) {
+			w.line("add rule ip %s nat-output ip daddr %s ip daddr . meta l4proto . th dport vmap @service-ips", Table, to)
+		}
+	}
 	return w.String(), nil
+}
+
+// translated are the destinations that the service-ips map is asked about.
+func translated(serviceCIDR netip.Prefix, node netip.Addr) []string {
+	to := []string{serviceCIDR.Masked().String()}
+	if node.IsValid() {
+		to = append(to, node.String())
+	}
+	return to
+}
+
+// nodeOf is the node's address, and the zero Addr when the table has none.
+func nodeOf(table *agentv1.ServiceTable) (netip.Addr, error) {
+	if table.GetNodeAddress() == "" {
+		return netip.Addr{}, nil
+	}
+	node, err := parseIPv4(table.GetNodeAddress())
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("%w: the node's address: %w", ErrRefused, err)
+	}
+	return node, nil
 }
 
 type writer struct{ strings.Builder }
@@ -382,6 +426,10 @@ func endpointsOf(ports []servicePort) (all []endpoint, seen map[endpoint]bool) {
 // collect reads and checks the table: everything in it goes into the ruleset's text, so nothing
 // goes in that has not been parsed.
 func collect(table *agentv1.ServiceTable, serviceCIDR netip.Prefix) ([]servicePort, error) {
+	node, err := nodeOf(table)
+	if err != nil {
+		return nil, err
+	}
 	var ports []servicePort
 	taken := map[string]string{}
 	for _, service := range table.GetServices() {
@@ -438,6 +486,21 @@ func collect(table *agentv1.ServiceTable, serviceCIDR netip.Prefix) ([]servicePo
 			}
 			slices.SortFunc(entry.endpoints, func(a, b endpoint) int { return a.at.Compare(b.at) })
 			entry.endpoints = slices.Compact(entry.endpoints)
+			ports = append(ports, entry)
+			if port.GetNodePort() == 0 || !node.IsValid() {
+				continue
+			}
+			if number, err = parsePort(port.GetNodePort()); err != nil {
+				return nil, fmt.Errorf("%w: service %q port %q: node port: %w", ErrRefused, who, port.GetName(), err)
+			}
+			// No name of a port has a slash, so the chain is no other port's.
+			entry.chain = serviceChain(service.GetNamespace(), service.GetName(), port.GetName()+"/node", protocol, number)
+			entry.at, entry.entry = netip.AddrPortFrom(node, number), 0
+			key = protocol + " " + entry.at.String()
+			if other, there := taken[key]; there {
+				return nil, fmt.Errorf("%w: services %q and %q both have the node port %s", ErrRefused, other, who, key)
+			}
+			taken[key] = who
 			ports = append(ports, entry)
 		}
 	}

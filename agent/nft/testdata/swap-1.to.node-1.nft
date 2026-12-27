@@ -1,0 +1,29 @@
+flush chain ip vxlet svc-default-web-76337f45
+add rule ip vxlet svc-default-web-76337f45 numgen random mod 3 == 0 goto ep-tcp-10-64-0-10-8080
+add rule ip vxlet svc-default-web-76337f45 numgen random mod 2 == 0 goto ep-tcp-10-64-0-21-8080
+add rule ip vxlet svc-default-web-76337f45 goto ep-tcp-10-64-0-22-8080
+add chain ip vxlet svc-default-web-_node-4b447215
+add rule ip vxlet svc-default-web-_node-4b447215 numgen random mod 3 == 0 goto ep-tcp-10-64-0-10-8080
+add rule ip vxlet svc-default-web-_node-4b447215 numgen random mod 2 == 0 goto ep-tcp-10-64-0-21-8080
+add rule ip vxlet svc-default-web-_node-4b447215 goto ep-tcp-10-64-0-22-8080
+add chain ip vxlet svc-default-echo-_node-93c8b045
+add rule ip vxlet svc-default-echo-_node-93c8b045 goto ep-udp-10-64-0-21-5353
+add element ip vxlet service-ips { 10.64.255.250 . tcp . 30080 : goto svc-default-web-_node-4b447215 }
+add element ip vxlet service-ips { 10.64.255.250 . udp . 30080 : goto svc-default-echo-_node-93c8b045 }
+add map ip vxlet entries { type inet_proto . inet_service : verdict; }
+add chain ip vxlet nat-prerouting { type nat hook prerouting priority -100; policy accept; }
+add rule ip vxlet nat-prerouting iifname "eth0" meta l4proto . th dport vmap @entries
+add chain ip vxlet nat-postrouting { type nat hook postrouting priority 100; policy accept; }
+add rule ip vxlet nat-postrouting meta mark & 0x4000 == 0x4000 snat to ct original ip daddr
+add chain ip vxlet entry-tcp-62848
+add rule ip vxlet entry-tcp-62848 meta mark set meta mark | 0x4000
+add rule ip vxlet entry-tcp-62848 goto svc-default-web-76337f45
+add chain ip vxlet entry-udp-62848
+add rule ip vxlet entry-udp-62848 meta mark set meta mark | 0x4000
+add rule ip vxlet entry-udp-62848 goto svc-default-echo-d9a1e0a3
+add element ip vxlet entries { tcp . 62848 : goto entry-tcp-62848 }
+add element ip vxlet entries { udp . 62848 : goto entry-udp-62848 }
+add element ip vxlet entries { udp . 62850 : drop }
+flush chain ip vxlet nat-output
+add rule ip vxlet nat-output ip daddr 10.43.0.0/16 ip daddr . meta l4proto . th dport vmap @service-ips
+add rule ip vxlet nat-output ip daddr 10.64.255.250 ip daddr . meta l4proto . th dport vmap @service-ips

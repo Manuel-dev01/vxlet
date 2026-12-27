@@ -55,6 +55,25 @@ case_cluster_ip() {
   same 2 "$(wc -l <<<"$seen" | tr -d ' ')" "the number of replicas that answered 40 requests"
 }
 
+# A pod calls a Service at the node's address, which it can read from its own status.
+case_node_port() {
+  client
+  k apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Service
+metadata: {name: at-node}
+spec: {type: NodePort, selector: {app: web}, ports: [{port: 80, targetPort: web}]}
+YAML
+  local at seen
+  at="$(k get pod client -o 'jsonpath={.status.hostIP}'):$(k get service at-node -o 'jsonpath={.spec.ports[0].nodePort}')"
+  eventually 10 fetch "http://$at/" >/dev/null
+  seen=$(k exec client -- sh -c "for i in \$(seq 40); do wget -T 5 -qO- http://$at/ || echo failed; done" | sort | uniq -c)
+  ! grep -q failed <<<"$seen" || fail "some of 40 requests to $at failed: $(xargs <<<"$seen")"
+  same 2 "$(wc -l <<<"$seen" | tr -d ' ')" "the number of replicas that answered 40 requests"
+  k delete service at-node >/dev/null
+  eventually 10 sh -c "! kubectl -n $NS exec client -- wget -T 2 -qO- http://$at/ >/dev/null 2>&1"
+}
+
 case_dns() {
   client
   for name in web "web.$NS" "web.$NS.svc.cluster.local"; do fetch "http://$name/" >/dev/null || fail "$name does not answer"; done
@@ -157,4 +176,4 @@ YAML
   same 0 "$failed" "the number of 1500 connections that failed"
 }
 
-suite cluster_ip dns headless readiness_gates service_at_start api_server outside replica_replaced many_connections
+suite cluster_ip node_port dns headless readiness_gates service_at_start api_server outside replica_replaced many_connections

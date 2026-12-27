@@ -26,6 +26,8 @@ type Watcher struct {
 	// Rewrite changes each new table before it is compared and given out. Set it before Run, or not at all. Call
 	// Look when it would do something else than before.
 	Rewrite func(*agentv1.ServiceTable)
+	// Node is the address of the node, at which pods reach node ports. Without it they do not. Set it before Run.
+	Node netip.Addr
 
 	cidr     netip.Prefix
 	log      *slog.Logger
@@ -109,6 +111,9 @@ func (w *Watcher) build() error {
 	version := max(uint64(time.Now().UnixMilli()), old.GetVersion()+1)
 	table, skipped := BuildTable(version, services, slices)
 	table, outside := Within(table, w.cidr)
+	if w.Node.Is4() {
+		table.NodeAddress = w.Node.String()
+	}
 	if w.Rewrite != nil {
 		w.Rewrite(table)
 	}

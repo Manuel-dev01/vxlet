@@ -44,6 +44,7 @@ func TestWatcher(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	w.Node = netip.MustParseAddr("10.64.255.250")
 	if w.Table() != nil {
 		t.Error("a table before anything is known")
 	}
@@ -66,6 +67,9 @@ func TestWatcher(t *testing.T) {
 		}
 	}
 	until(0)
+	if at := w.Table().NodeAddress; at != "10.64.255.250" {
+		t.Errorf("the node's address is %q in the table", at)
+	}
 	if first := w.Table().Version; first < before {
 		t.Errorf("version %d is behind the clock, so pods would refuse it after a restart", first)
 	}

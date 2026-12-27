@@ -1,0 +1,7 @@
+delete element ip vxlet service-ips { 10.64.255.250 . tcp . 30080 }
+delete element ip vxlet service-ips { 10.64.255.250 . udp . 30080 }
+add element ip vxlet service-ips { 10.64.255.251 . tcp . 30080 : goto svc-default-web-_node-4b447215 }
+add element ip vxlet service-ips { 10.64.255.251 . udp . 30080 : goto svc-default-echo-_node-93c8b045 }
+flush chain ip vxlet nat-output
+add rule ip vxlet nat-output ip daddr 10.43.0.0/16 ip daddr . meta l4proto . th dport vmap @service-ips
+add rule ip vxlet nat-output ip daddr 10.64.255.251 ip daddr . meta l4proto . th dport vmap @service-ips

@@ -115,7 +115,7 @@ These need a cluster where vxlet runs, with `kubectl`, `jq` and `curl`, and `vx`
 |---|---|
 | [parity.sh](../test/e2e/parity.sh) | A pod behaves as on another node: logs, `exec`, copying files, port-forward, variables, files, volumes, restarts, probes, grace, Jobs, StatefulSets, and that what vxlet refuses is refused with a reason. |
 | [restart.sh](../test/e2e/restart.sh) | A container that fails its liveness probe or its `postStart` hook, or ends, is started again in its machine: the same address and boot, a volume in memory with its files, an empty `/tmp`, none of the old processes, the right count, exit code and `logs --previous`. |
-| [net.sh](../test/e2e/net.sh) | ClusterIP Services, DNS, headless Services, readiness, a request as the pod's first command, the API server from a pod, and few failures while a replica is replaced. |
+| [net.sh](../test/e2e/net.sh) | ClusterIP Services, DNS, headless Services, node ports at the node's address, readiness, a request as the pod's first command, the API server from a pod, and few failures while a replica is replaced. |
 | [relay.sh](../test/e2e/relay.sh) | The kubelet API through the relay, `kubectl top`, and that a caller without rights gets nothing. |
 | [guestbook.sh](../test/e2e/guestbook.sh) | The Kubernetes project's guestbook works from its unchanged manifest. |
 | [forkscale.sh](../test/e2e/forkscale.sh) | New replicas have the first one's memory and their own names and addresses. Without the annotation, or when a pod may not be forked, they do not. A rollout gets a point of its own. |

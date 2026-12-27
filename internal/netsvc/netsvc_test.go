@@ -98,6 +98,9 @@ func text(table *agentv1.ServiceTable) string {
 			if p.GetEntryPort() > 0 {
 				line = strings.Replace(line, " ->", fmt.Sprintf(" and :%d ->", p.GetEntryPort()), 1)
 			}
+			if p.GetNodePort() > 0 {
+				line = strings.Replace(line, " ->", fmt.Sprintf(" at node:%d ->", p.GetNodePort()), 1)
+			}
 			for _, e := range p.GetEndpoints() {
 				line += fmt.Sprintf(" %s:%d", e.GetAddress(), e.GetPort())
 			}
@@ -289,8 +292,8 @@ func TestBuildTable(t *testing.T) {
 				// Of a time when it was one.
 				outside(service("d", "10.43.0.4", tcp("", 80)), corev1.ServiceTypeClusterIP, 30082),
 			},
-			want: "default/a http 10.43.0.1:80/TCP and :62848 ->\ndefault/a quic 10.43.0.1:80/UDP and :62848 ->\ndefault/a none 10.43.0.1:81/TCP ->\n" +
-				"default/b  10.43.0.2:80/TCP and :65535 ->\ndefault/c  10.43.0.3:80/TCP ->\ndefault/d  10.43.0.4:80/TCP ->",
+			want: "default/a http 10.43.0.1:80/TCP and :62848 at node:30080 ->\ndefault/a quic 10.43.0.1:80/UDP and :62848 at node:30080 ->\ndefault/a none 10.43.0.1:81/TCP ->\n" +
+				"default/b  10.43.0.2:80/TCP and :65535 at node:32767 ->\ndefault/c  10.43.0.3:80/TCP at node:30081 ->\ndefault/d  10.43.0.4:80/TCP ->",
 		},
 		{
 			name: "two Services with one node port: the newer has it",
@@ -300,7 +303,7 @@ func TestBuildTable(t *testing.T) {
 					s.CreationTimestamp = metav1.Unix(1000, 0)
 				}),
 			},
-			want: "default/a  10.43.0.1:80/TCP ->\ndefault/b  10.43.0.2:80/TCP and :62848 ->",
+			want: "default/a  10.43.0.1:80/TCP ->\ndefault/b  10.43.0.2:80/TCP and :62848 at node:30080 ->",
 		},
 		{
 			name: "with affinity, for three hours or as long as it says",
@@ -508,6 +511,8 @@ func TestEqual(t *testing.T) {
 	}
 	token := build(1, "10.0.0.1")
 	token.Token = "secret"
+	node := build(1, "10.0.0.1")
+	node.NodeAddress = "10.64.255.250"
 	for _, c := range []struct {
 		name string
 		a, b *agentv1.ServiceTable
@@ -516,6 +521,7 @@ func TestEqual(t *testing.T) {
 		{"another version", build(1, "10.0.0.1"), build(2, "10.0.0.1"), true},
 		{"another token", build(1, "10.0.0.1"), token, true},
 		{"another endpoint", build(1, "10.0.0.1"), build(1, "10.0.0.2"), false},
+		{"another node", build(1, "10.0.0.1"), node, false},
 		{"one Service fewer", build(1, "10.0.0.1"), &agentv1.ServiceTable{}, false},
 		{"both empty", &agentv1.ServiceTable{}, &agentv1.ServiceTable{Version: 4, Services: []*agentv1.Service{}}, true},
 		{"none and an empty one", nil, &agentv1.ServiceTable{}, false},

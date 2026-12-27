@@ -104,7 +104,7 @@ What becomes of the fields of a Service is in [architecture.md](architecture.md#
 
 | Field | | |
 |---|---|---|
-| `type: NodePort`, `nodePort` | Applied | A virtax public port of the same number, which virtax's configuration has to give out. |
+| `type: NodePort`, `nodePort` | Applied | A virtax public port of the same number, which virtax's configuration has to give out. Pods also reach it at the node's address, without a public port. |
 | `type: LoadBalancer` | Applied | The node ports, and the Service's own port if virtax gives that number out. `status.loadBalancer` has an address only when it does. |
 | `externalTrafficPolicy` | Applied | `Local`: one pod gets all connections, and sees the client's address. |
 | `loadBalancerSourceRanges` | Applied | IPv4 only. The node ports are restricted too. |

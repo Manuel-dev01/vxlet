@@ -72,6 +72,9 @@ func TestRenderGolden(t *testing.T) {
 		{"sticky-1s", sticky(1, "10.64.0.21:8080", "10.64.0.22:8080")},
 		{"outside-1", outside("10.64.0.10:8080", "10.64.0.21:8080", "10.64.0.22:8080")},
 		{"outside-2", outside2()},
+		{"node-1", atNode("10.64.255.250", outside("10.64.0.10:8080", "10.64.0.21:8080", "10.64.0.22:8080"))},
+		{"node-2", atNode("10.64.255.250", swap("10.64.0.22:8080"))},
+		{"node-moved", atNode("10.64.255.251", swap("10.64.0.22:8080"))},
 		{"no-endpoints", table(service("default", "nobody", "10.43.9.9", port("http", tcp, 80)))},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -126,6 +129,10 @@ func TestUpdateGolden(t *testing.T) {
 		{"outside-1.to.outside-2", outside("10.64.0.10:8080", "10.64.0.21:8080", "10.64.0.22:8080"), outside2()},
 		{"outside-2.to.outside-1", outside2(), outside("10.64.0.10:8080", "10.64.0.21:8080", "10.64.0.22:8080")},
 		{"outside-1.to.swap-1", outside("10.64.0.10:8080", "10.64.0.21:8080", "10.64.0.22:8080"), one},
+		{"swap-1.to.node-1", one, atNode("10.64.255.250", outside("10.64.0.10:8080", "10.64.0.21:8080", "10.64.0.22:8080"))},
+		{"node-1.to.node-2", atNode("10.64.255.250", outside("10.64.0.10:8080", "10.64.0.21:8080", "10.64.0.22:8080")), atNode("10.64.255.250", two)},
+		{"node-2.to.node-moved", atNode("10.64.255.250", two), atNode("10.64.255.251", two)},
+		{"node-2.to.swap-2", atNode("10.64.255.250", two), two},
 		{"sticky-1s.to.swap-1", sticky(1, "10.64.0.21:8080", "10.64.0.22:8080"), one},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -249,6 +256,12 @@ func TestRenderRefuses(t *testing.T) {
 		{"entry too large", table(service("d", "s", "10.43.0.2", entry(65536, port("", tcp, 80)))), cidr},
 		{"one entry for two services", table(
 			service("d", "s", "10.43.0.2", entry(62848, port("", tcp, 80))), service("d", "r", "10.43.0.3", entry(62848, port("", tcp, 80)))), cidr},
+		{"node port too large", atNode("10.64.255.250", table(service("d", "s", "10.43.0.2", &agentv1.ServicePort{Protocol: tcp, Port: 80, NodePort: 65536}))), cidr},
+		{"one node port for two services", &agentv1.ServiceTable{NodeAddress: "10.64.255.250", Services: []*agentv1.Service{
+			service("d", "s", "10.43.0.2", &agentv1.ServicePort{Protocol: tcp, Port: 80, NodePort: 30080}),
+			service("d", "r", "10.43.0.3", &agentv1.ServicePort{Protocol: tcp, Port: 80, NodePort: 30080}),
+		}}, cidr},
+		{"text in the node's address", &agentv1.ServiceTable{NodeAddress: "10.64.255.250; flush ruleset"}, cidr},
 		{"no service range", table(), netip.Prefix{}},
 		{"IPv6 service range", table(), netip.MustParsePrefix("fd00::/108")},
 	} {
@@ -289,6 +302,12 @@ func TestStaleUDP(t *testing.T) {
 		entry(62821, t.Services[0].Ports[1])
 		return t
 	}
+	node := func(endpoints ...string) *agentv1.ServiceTable {
+		t := dns(endpoints...)
+		t.NodeAddress, t.Services[0].Ports[0].NodePort = "10.64.255.250", 30053
+		return t
+	}
+	atPort := StaleFlow{Service: netip.MustParseAddrPort("10.64.255.250:30053"), Endpoint: netip.MustParseAddrPort("10.64.0.9:53")}
 	from := StaleFlow{Entry: 62821, Endpoint: netip.MustParseAddrPort("10.64.0.9:53")}
 	for _, c := range []struct {
 		name     string
@@ -301,6 +320,7 @@ func TestStaleUDP(t *testing.T) {
 		{"service gone", dns("10.64.0.9:53", "10.64.0.8:53"), table(), []StaleFlow{flow("10.64.0.8:53"), flow("10.64.0.9:53")}},
 		{"first table", table(), dns("10.64.0.9:53"), nil},
 		{"endpoint replaced, with an entry", open("10.64.0.9:53"), open("10.64.0.8:53"), []StaleFlow{flow("10.64.0.9:53"), from}},
+		{"endpoint replaced, with a node port", node("10.64.0.9:53"), node("10.64.0.8:53"), []StaleFlow{flow("10.64.0.9:53"), atPort}},
 		{"entry gone", open("10.64.0.9:53"), dns("10.64.0.9:53"), []StaleFlow{from}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -341,6 +361,19 @@ func outside2() *agentv1.ServiceTable {
 	t := outside("10.64.0.21:8080", "10.64.0.22:8080")
 	t.Services[3].Ports = []*agentv1.ServicePort{
 		entry(62850, port("", tcp, 80, "10.64.0.21:8080")), entry(62850, port("u", udp, 80, "10.64.0.21:5353")),
+	}
+	return t
+}
+
+// atNode gives a table the node's address, and node ports to web, echo and nobody. Two have one number, as those of TCP
+// and of UDP can.
+func atNode(address string, t *agentv1.ServiceTable) *agentv1.ServiceTable {
+	t = proto.CloneOf(t)
+	t.NodeAddress = address
+	for i, number := range map[int]uint32{0: 30080, 1: 30080, 3: 30082} {
+		if i < len(t.Services) && t.Services[i].Ports[0].NodePort == 0 {
+			t.Services[i].Ports[0].NodePort = number
+		}
 	}
 	return t
 }

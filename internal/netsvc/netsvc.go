@@ -78,7 +78,7 @@ func BuildTable(version uint64, services []*corev1.Service, endpointSlices []*di
 		}
 	}
 
-	b := &builder{taken: map[address]string{}, entries: map[entry]string{}}
+	b := &builder{taken: map[address]string{}, entries: map[entry]string{}, nodePorts: map[entry]bool{}}
 	table := &agentv1.ServiceTable{Version: version}
 	seen := map[types.NamespacedName]bool{}
 	for _, service := range newestFirst(services) {
@@ -144,10 +144,11 @@ func Outside(service *corev1.Service) (is, local bool) {
 }
 
 type builder struct {
-	// taken maps each address in the table to the Service that has it, and entries each entry.
-	taken   map[address]string
-	entries map[entry]string
-	skipped []Skipped
+	// taken maps each address in the table to the Service that has it, and entries each entry. nodePorts are those given.
+	taken     map[address]string
+	entries   map[entry]string
+	nodePorts map[entry]bool
+	skipped   []Skipped
 }
 
 // service is a Service's entry; nil when it gets none.
@@ -199,6 +200,7 @@ func (b *builder) service(service *corev1.Service, endpointSlices []*discoveryv1
 		if outside, local := Outside(service); outside && !local {
 			served.EntryPort = b.enter(service, port.NodePort, protocol)
 		}
+		served.NodePort = b.nodePort(service, port.NodePort, protocol)
 		entry.Ports = append(entry.Ports, served)
 	}
 	if len(entry.Ports) == 0 {
@@ -230,6 +232,17 @@ func (b *builder) enter(service *corev1.Service, nodePort int32, protocol agentv
 	}
 	b.entries[at] = service.Namespace + "/" + service.Name
 	return at.port
+}
+
+// nodePort is the port of the node at which other pods reach the Service. As with kube-proxy, externalTrafficPolicy Local
+// is not for them. Of two Services that have it the older is gone, as in enter.
+func (b *builder) nodePort(service *corev1.Service, nodePort int32, protocol agentv1.Protocol) uint32 {
+	number, ok := portNumber(nodePort)
+	if outside, _ := Outside(service); !outside || !ok || b.nodePorts[entry{uint32(number), protocol}] {
+		return 0
+	}
+	b.nodePorts[entry{uint32(number), protocol}] = true
+	return uint32(number)
 }
 
 // affinitySeconds is how long a client keeps its endpoint. The API server lets in 1 s to a day, and
@@ -366,7 +379,7 @@ func inOrder(skipped []Skipped) []Skipped {
 // refuses a table that has one, so a single such Service would stop updates for every pod. The
 // table given stays as it is; the new one shares its entries.
 func Within(table *agentv1.ServiceTable, serviceCIDR netip.Prefix) (*agentv1.ServiceTable, []Skipped) {
-	inside := &agentv1.ServiceTable{Token: table.GetToken(), Version: table.GetVersion()}
+	inside := &agentv1.ServiceTable{Token: table.GetToken(), Version: table.GetVersion(), NodeAddress: table.GetNodeAddress()}
 	var skipped []Skipped
 	for _, service := range table.GetServices() {
 		if ip, err := netip.ParseAddr(service.GetClusterIp()); err == nil && serviceCIDR.Contains(ip) {
@@ -388,5 +401,6 @@ func Equal(a, b *agentv1.ServiceTable) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	return proto.Equal(&agentv1.ServiceTable{Services: a.GetServices()}, &agentv1.ServiceTable{Services: b.GetServices()})
+	return proto.Equal(&agentv1.ServiceTable{Services: a.GetServices(), NodeAddress: a.GetNodeAddress()},
+		&agentv1.ServiceTable{Services: b.GetServices(), NodeAddress: b.GetNodeAddress()})
 }
