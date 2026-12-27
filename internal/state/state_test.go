@@ -64,7 +64,7 @@ func TestNamesRoundTrip(t *testing.T) {
 }
 
 func TestPublicPortName(t *testing.T) {
-	if got := PublicPortName(uid, 30080); got != "svc-6f1c2d3e4a5b-30080" {
+	if got := PublicPortName(uid, "tcp", 30080); got != "svc-6f1c2d3e4a5b-tcp-30080" {
 		t.Errorf("the name is %q", got)
 	}
 }

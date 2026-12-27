@@ -139,9 +139,9 @@ func SnapshotName(uid string) string { return prefixSnapshot + UID12(uid) }
 // files, by the UID of that object.
 func StoreName(uid string) string { return prefixStore + UID12(uid) }
 
-// PublicPortName is a public port of a Service, by the Service's UID and the port's number.
-func PublicPortName(serviceUID string, number uint32) string {
-	return fmt.Sprintf("%s%s-%d", prefixPublicPort, UID12(serviceUID), number)
+// PublicPortName is a public port of a Service, by the Service's UID, "tcp" or "udp" and the port's number.
+func PublicPortName(serviceUID, protocol string, number uint32) string {
+	return fmt.Sprintf("%s%s-%s-%d", prefixPublicPort, UID12(serviceUID), protocol, number)
 }
 
 // ImageName is the cached disk of an image, by its platform manifest digest ("sha256:…").
