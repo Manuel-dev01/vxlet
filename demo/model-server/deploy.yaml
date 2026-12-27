@@ -20,6 +20,8 @@ spec:
         vxlet.dev/scale: "fork"
         # -f, so that a warm-up the server refuses is a failure and not a silent success.
         vxlet.dev/warmup: "curl -sf -X POST http://127.0.0.1:8080/freeze"
+        # Off, as our figures are without it. With it each new replica answers one request of its own before it is Ready.
+        # vxlet.dev/prime: "curl -sf -o /dev/null -H 'Content-Type: application/json' -d '{\"input\":\"prime\"}' http://127.0.0.1:8080/embed"
     spec:
       # Neither is used here, and both would put one pod's identity into memory that its forks share.
       automountServiceAccountToken: false
