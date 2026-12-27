@@ -33,6 +33,10 @@ func sibling(owner string, n int) *corev1.Pod {
 // spreads makes a machine of so much memory for a pod, from the image or from a point, without a worker of the provider.
 func (r *rig) spreads(pod *corev1.Pod, memory uint64, point *modelpb.Point) (*clusterpb.Placed, error) {
 	r.t.Helper()
+	// Or the provider's first look at the cluster could take its machine for one of a pod that is gone.
+	if _, err := r.kube.CoreV1().Pods(pod.Namespace).Create(r.t.Context(), pod, metav1.CreateOptions{}); err != nil {
+		return nil, err
+	}
 	_ = r.pods.Add(pod)
 	from := r.image.GetId()
 	if point != nil {

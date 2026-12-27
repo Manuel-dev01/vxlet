@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -100,6 +101,7 @@ func TestRealAgentWithSeveralContainers(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.nothingLeft()
+	r.until("the end is told", func() bool { return r.container(pod).State.Terminated != nil })
 	for _, name := range []string{"proxy", "main", "log"} {
 		if end := statusOf(new(r.status(pod)), name).State.Terminated; end == nil || end.ExitCode != 143 {
 			t.Errorf("%s ended as %+v", name, end)
@@ -475,5 +477,46 @@ func TestProbesEndWithThePod(t *testing.T) {
 	time.Sleep(2500 * time.Millisecond) // it was probed every second
 	if more := len(r.cluster.Calls("Inside.Exec")) - calls; more > 0 {
 		t.Errorf("%d more calls for a pod that is gone", more)
+	}
+}
+
+// A run of a container that the controller sees is told of once, as by a kubelet, also when the controller restarts.
+func TestStartsAreTold(t *testing.T) {
+	t.Parallel()
+	r := newRealRig(t, ends("migrate", 1, 0))
+	pod := podOf("web", withOthers)
+	started := func() map[string]int {
+		count := map[string]int{}
+		for {
+			select {
+			case got := <-r.events.Events:
+				if of, ok := strings.CutPrefix(got, "Normal Started Started container "); ok {
+					count[strings.Fields(of)[0]]++
+				}
+			case <-time.After(300 * time.Millisecond):
+				return count
+			}
+		}
+	}
+	r.create(pod)
+	r.ready(pod)
+	got := started()
+	if got["migrate"] == 0 || got["migrate"] > 2 { // the first of its two runs can be over before anybody looks
+		t.Errorf("it told of %d runs of the init container", got["migrate"])
+	}
+	delete(got, "migrate")
+	if want := map[string]int{"proxy": 1, "main": 1, "log": 1}; !maps.Equal(got, want) {
+		t.Errorf("it told of %v, and there were %v", got, want)
+	}
+	r.restart()
+	r.until("the pod is taken up", func() bool { _, err := r.Machine("default", "web"); return err == nil })
+	r.ready(pod)
+	if got := started(); len(got) != 0 {
+		t.Errorf("a new controller told of %v again", got)
+	}
+	r.agent().EndContainer("log", 3)
+	r.until("it runs again", func() bool { return statusOf(new(r.status(pod)), "log").RestartCount == 1 })
+	if got, want := started(), map[string]int{"log": 1}; !maps.Equal(got, want) {
+		t.Errorf("it told of %v, and there were %v", got, want)
 	}
 }

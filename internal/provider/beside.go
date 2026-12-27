@@ -295,11 +295,20 @@ func (w *worker) attend(
 	if last.GetStartedUnixMs() != c.run {
 		c.stop()
 		c.resume = nil
-		if before := statusOf(&pod.Status, c.container.Name); !c.seen && before != nil && before.Started != nil {
-			// An earlier controller knew it.
-			if running := before.State.Running; running != nil && running.StartedAt.Equal(new(second(last.GetStartedUnixMs()))) {
-				c.resume = &inside.Resume{Started: *before.Started, Ready: before.Ready}
+		told := last == nil
+		if before := statusOf(&pod.Status, c.container.Name); !c.seen && last != nil && before != nil {
+			// An earlier controller may have known it.
+			at := second(last.GetStartedUnixMs())
+			if running := before.State.Running; running != nil && running.StartedAt.Equal(&at) {
+				told = true
+				if before.Started != nil {
+					c.resume = &inside.Resume{Started: *before.Started, Ready: before.Ready}
+				}
 			}
+			told = told || before.State.Terminated != nil && before.State.Terminated.StartedAt.Equal(&at)
+		}
+		if !told {
+			w.eventOf(c.path, corev1.EventTypeNormal, eventStarted, "Started container %s", c.container.Name)
 		}
 		c.seen, c.run = true, last.GetStartedUnixMs()
 	}

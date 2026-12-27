@@ -37,6 +37,7 @@ const (
 	eventPulled     = "Pulled"
 	eventUnhealthy  = "Unhealthy"
 	eventKilling    = "Killing"
+	eventStarted    = "Started"
 	eventBackOff    = "BackOff"
 	eventPostStart  = "FailedPostStartHook"
 	eventPreStop    = "FailedPreStopHook"

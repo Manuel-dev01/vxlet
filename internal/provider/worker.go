@@ -1219,6 +1219,9 @@ func (w *worker) look(pod *corev1.Pod, status *agentv1.PodStatus, seen *sight) {
 	if booted || again || last.GetEndedUnixMs() != 0 {
 		w.stopProber()
 	}
+	if last != nil && last.GetStartedUnixMs() != w.runAt && (booted || again || !first || known(pod) == nil) { // or an earlier controller said it
+		w.event(corev1.EventTypeNormal, eventStarted, "Started container %s", pod.Spec.Containers[0].Name)
+	}
 	w.boot, w.runAt = status.GetBootId(), last.GetStartedUnixMs()
 }
 

@@ -210,6 +210,7 @@ func TestLeaderDiesWithTheWorker(t *testing.T) {
 			r.happened("Normal WorkerBack")
 			time.Sleep(500 * time.Millisecond) // the controller has asked the agent by now
 			r.runs(func(runs *guest.Runs) { runs.Begin(time.Now()) })
+			r.happened("Normal Started Started container main")
 			r.until("the restart is counted", func() bool { return r.container(pod).RestartCount == 1 })
 			r.ready(pod)
 			if n := r.container(pod).RestartCount; n != 1 {
