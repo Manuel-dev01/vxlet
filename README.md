@@ -151,6 +151,8 @@ A cold figure is the median of 5 runs. A fork's is the median over 16 *ready-poi
 
 **A fork is Ready before it is fast.** It loads memory when it first touches it, so its first request is slow; later ones are as fast as after a cold start. Until the first answer, one fork was about 7 times as fast as a cold start here, and nine about 4 times; until Ready it was 43 and 30 times. Much of that wait comes from virtual machines inside a virtual machine: [how that was tested](docs/figures.md#why-the-first-request-is-slow).
 
+**An annotation takes that wait away from users.** With `vxlet.dev/prime` each fork answers one request of its own behind its readiness. On 27 December, with virtax 0.1.22 on two such servers, nine more replicas were Ready in 1.7 s, and the first request to each then took 0.13 s and not 6.8 s ([all figures](docs/figures.md#what-priming-does-to-it)). One that comes before the replica is primed is as slow as without.
+
 ## Tests
 On 25 December 2026, all of them on commit `c891782` but those for live moves. The other suites on a real cluster ran on one small server, itself a virtual machine (4 processors, 8 GB), with virtax 0.1.21 and k3s v1.37.4. [docs/testing.md](docs/testing.md) says what each proves, what it does not, and how to run it.
 

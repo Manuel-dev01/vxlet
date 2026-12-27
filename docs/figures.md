@@ -144,6 +144,19 @@ In every run the autoscaler first asked for four replicas. The three runs by for
 
 **What this does not show:** a physical server, or replicas that work for hours and share less and less memory.
 
+## What priming does to it
+Measured on 27 December 2026 with vxlet v0.1.4-dev6 and virtax 0.1.22 on two rented servers with 16 virtual CPUs and 32 GB each, themselves virtual machines. [An annotation](architecture.md#priming) has each fork answer one request of its own: before it is Ready, or behind that. The three ways ran in turn, four rounds each, and each round had a ready-point of its own. The figures are medians. The samples are in [bench/results](../bench/results), in the three folders that begin with `prime-1227`.
+
+| | Not primed | `after-ready` | `before-ready` |
+|---|---|---|---|
+| One more replica is Ready | 0.65 s | 0.69 s | 4.44 s |
+| Nine more are Ready | 1.45 s | 1.74 s | 16.48 s |
+| First request to the new replica, one more | 2.66 s | **0.09 s** | 0.11 s |
+| First request to each of nine, eight at a time | 6.80 s | **0.13 s** | 0.14 s |
+| Later requests | 0.06 s | 0.06 s | 0.06 s |
+
+The work does not go away: priming moves it to a time when no user waits. With `after-ready` a request that comes before the replica is primed is as slow as without. The requests here came 30 seconds after the last replica was Ready. `before-ready` says how long the priming takes, since at most two forks on each worker are primed at a time.
+
 ## Measured: vxlet on one small server
 
 - **Run:** 25 December 2026, [samples and tables](../bench/results/small-1225-v0121).
