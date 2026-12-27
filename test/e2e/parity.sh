@@ -318,6 +318,30 @@ YAML
   k exec scratch -- df /tmp | has '^/dev/' || fail "/tmp is not on the disk: $(k exec scratch -- df /tmp)"
 }
 
+# The image of a volume is not the container's: it has files that busybox does not have.
+case_image_volume() {
+  k apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: image-volume}
+spec:
+  nodeName: $NODE
+  terminationGracePeriodSeconds: 1
+  volumes: [{name: files, image: {reference: "$NGINX", pullPolicy: Always}}]
+  containers:
+    - name: main
+      image: $BUSYBOX
+      command: [sleep, infinity]
+      volumeMounts: [{name: files, mountPath: /volume}, {name: files, mountPath: /part, subPath: etc/nginx}]
+YAML
+  ready image-volume
+  k exec image-volume -- cat /volume/etc/os-release | has "Alpine Linux" || fail "the volume does not have the files of its image"
+  ! k exec image-volume -- test -e /etc/nginx || fail "the container has the files of the volume's image as its own"
+  same "$(k exec image-volume -- md5sum /volume/etc/nginx/nginx.conf | cut -d' ' -f1)" "$(k exec image-volume -- md5sum /part/nginx.conf | cut -d' ' -f1)" "the file by subPath"
+  ! k exec image-volume -- touch /volume/new 2>/dev/null || fail "the volume can be written"
+  ! k exec image-volume -- touch /part/new 2>/dev/null || fail "the part of the volume can be written"
+}
+
 case_missing_secret() {
   sleeper lacks "    env: [{name: P, valueFrom: {secretKeyRef: {name: later, key: p}}}]"
   eventually 30 sh -c '[ "$(kubectl -n "$NS" get pod lacks -o "jsonpath={.status.containerStatuses[0].state.waiting.reason}")" = CreateContainerConfigError ]'
@@ -502,5 +526,5 @@ case_private_image() {
 }
 
 EACH_ALONE=1 # no case needs the pods of another
-suite logs exec exec_tty copy port_forward variables files files_mounted files_of_a_fork own_names files_come_and_go workdir scratch_volumes missing_secret restart_never restart_on_failure restart_always previous_log \
+suite logs exec exec_tty copy port_forward variables files files_mounted files_of_a_fork own_names files_come_and_go workdir scratch_volumes image_volume missing_secret restart_never restart_on_failure restart_always previous_log \
   grace liveness resources resize job statefulset refusal_told private_image

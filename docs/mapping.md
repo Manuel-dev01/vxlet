@@ -127,7 +127,8 @@ What becomes of the fields of a Service is in [architecture.md](architecture.md#
 | `persistentVolumeClaim` | Applied | For volumes of vxlet's own driver, `vxlet.dev`: the disk is part of the machine. The pod waits until the claim is bound. Volumes of other drivers, raw block volumes, and one claim behind two volumes of a pod are refused. |
 | `ephemeral` | Applied | Like a claim named `<pod>-<volume>`. |
 | `hostPath` | Refused | `HostPathUnsupported`: there is no host to share. |
-| other kinds (`nfs`, `csi` inline, `image` and more) | Refused | `UnsupportedPodSpec` |
+| `image` | Applied, only to read | The volume is a disk of the pod's own, copied from the disk of the image. `pullPolicy` and `imagePullSecrets` count as for a container's image, and a failure is told with the same reasons, on the first container that mounts the volume. See [image volumes](#image-volumes). |
+| other kinds (`nfs`, `csi` inline and more) | Refused | `UnsupportedPodSpec` |
 | `volumeDevices` | Refused | `UnsupportedPodSpec` |
 | `volumeMounts` | Applied | One volume may be at several places. |
 | `volumeMounts[].readOnly` | Applied | |
@@ -138,6 +139,20 @@ What becomes of the fields of a Service is in [architecture.md](architecture.md#
 | a mount of the first container at `/etc/hosts`, `/etc/hostname` or `/etc/resolv.conf` | Applied | The file is the pod's, and vxlet does not write it. The other containers have the pod's usual one. |
 | `mountPropagation` | Warning | Not applied. |
 | `recursiveReadOnly` | No notice | |
+
+### Image volumes
+
+A volume with `image` shows the files of an image, which virtax makes a disk of as it does for a container's. Several containers can mount it, init containers and sidecars among them, whole or by `subPath`. **This was tested against a fake virtax only**, with the agent's part on a real Linux kernel.
+
+- **Only to read**, also with `readOnly: false`. Programs in it can be run, as in Kubernetes from 1.36 on.
+- **A `subPath` that the image does not have** is not made. The container does not start, and its status says so. A `subPath` can be a file too.
+- **`fsGroup`** changes nothing in it.
+- **A volume that no container mounts** is not fetched. The kubelet does fetch it.
+- **In the first container** it cannot be at a place that vxlet needs itself, such as `/`, `/etc`, `/var` or `/run`: `UnsupportedPodSpec`.
+- **Scaling by fork**: a pod with an image volume starts from its image, with the event `ForkUnsafe`, and `kubectl vxlet fork` refuses it. The disk of the volume would have to go with the memory.
+- **An artifact that is no container image** may or may not work: virtax makes the disk, and we have not tried one.
+- **An agent from before** this refuses the pod's configuration.
+- The status does not have the digest of the volume's image.
 
 ## Security
 

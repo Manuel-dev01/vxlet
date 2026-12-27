@@ -79,7 +79,7 @@ sequenceDiagram
 1. **Is it possible?** A pod that vxlet cannot run is refused before anything is fetched, with a reason on its container. It stays `Pending`.
 2. **The image.** The registry says which digest the tag has for this architecture. virtax makes one disk of each image ([internal/images](../internal/images/images.go)). Later pods with the image find that disk by its labels.
 3. **The configuration.** The mapping turns the pod, its ConfigMaps and its Secrets into a machine request, a configuration for the agent, and the contents of secret stores ([internal/mapping](../internal/mapping)). It makes no calls.
-4. **The disk.** `Disk.Copy` gives the pod a copy-on-write copy of the image's disk.
+4. **The disk.** `Disk.Copy` gives the pod a copy-on-write copy of the image's disk. Each further container and each [image volume](mapping.md#image-volumes) has a copy of its own ([beside.go](../internal/provider/beside.go)). Labels say which pod a disk belongs to and what it is for, so a controller that starts anew finds those that are there. Image volumes are tested against a fake virtax only.
 5. **The machine.** `Machine.Create`, at most 32 at a time. Names are made from the pod's UID, and labels say whose it is.
 6. **The agent** sets up the guest. The pod's command is started through a small shim of the agent ([shim.go](../agent/shim.go)). It waits up to 5 seconds for DNS and the first Service table, and for as long as it takes for volumes.
 7. **Ready.** The pod is Ready when its agent has the current Service table, its command has started, and its probes pass. vxlet decides when to probe and counts the results ([prober.go](../internal/inside/prober.go)). HTTP, TCP and gRPC requests are made by the agent inside the machine, and `exec` probes run through virtax.
@@ -96,7 +96,7 @@ virtax has one log for the machine, and not one for each run of the command. `ku
 
 **`kubectl attach`** has no call in virtax. The shim of a container with `stdin` or `tty` holds the input and the terminal, writes what the command says to the log, and listens on a socket that only root can use ([attach.go](../agent/attach.go)). `agent attach`, run by virtax's Exec, connects the two. Who does not read for 10 seconds is let go, since the container waits meanwhile. For any other container vxlet follows the log.
 
-**When the pod is deleted**, vxlet runs `preStop`, stops the machine with the pod's grace period, forces it when that is over, and removes the machine, its root disk and its secret store. The pod stays in the Kubernetes API until the machine is gone. So a StatefulSet's next pod cannot start on a disk that the last one still writes to.
+**When the pod is deleted**, vxlet runs `preStop`, stops the machine with the pod's grace period, forces it when that is over, and removes the machine, its root disk, the disks of its other containers and image volumes, and its secret store. The pod stays in the Kubernetes API until the machine is gone. So a StatefulSet's next pod cannot start on a disk that the last one still writes to.
 
 ### A container that is started again
 
@@ -233,7 +233,8 @@ A fork that has no identity after 30 seconds is destroyed without running its ho
 - pods that belong to no ReplicaSet, or whose restart policy is not `Always`;
 - pods with several containers or init containers;
 - pods that use their own name, UID or IP in a variable, command, `subPath` or file;
-- pods with a persistent volume.
+- pods with a persistent volume;
+- pods with an image volume, whose disk would have to go with the memory.
 
 **What a fork still shares** with its source:
 
@@ -290,7 +291,7 @@ vxlet.dev/on-fork: "curl -sf -X POST http://127.0.0.1:8080/reseed"
 
 ### Copies of one pod
 
-`kubectl vxlet fork pod/x` makes a new pod with the memory of a running one ([podfork.go](../internal/provider/podfork.go)). It uses the same steps with a point of its own, which is removed once the copy runs. The plugin leaves out the labels that a Service or a ReplicaSet selects, so the copy gets no traffic. Pods with persistent volumes are refused.
+`kubectl vxlet fork pod/x` makes a new pod with the memory of a running one ([podfork.go](../internal/provider/podfork.go)). It uses the same steps with a point of its own, which is removed once the copy runs. The plugin leaves out the labels that a Service or a ReplicaSet selects, so the copy gets no traffic. Pods with persistent volumes or image volumes are refused.
 
 ## Moves
 
@@ -347,7 +348,7 @@ vxlet keeps no database. What belongs to it in virtax carries labels ([state.go]
 - Every step can be done twice. Before a machine is made, vxlet looks for one with the pod's UID. When there are two, because an answer was lost, one is removed.
 - A fork whose identity was not finished is known by the pod's status, which names no machine yet, and is taken up again.
 - Machines, disks, stores and points of pods that no longer exist are removed at the start and every 5 minutes. For points there is a wait of 2 minutes after the start.
-- The disk of an image is removed when nothing has needed it for an hour ([clean.go](../internal/images/clean.go)): no pod of the node, no root disk and no ready-point. `--unused-images` changes the time. A controller that starts anew counts from its first look. A pod that finds the disk gone fetches the image again.
+- The disk of an image is removed when nothing has needed it for an hour ([clean.go](../internal/images/clean.go)): no pod of the node, for a container or an image volume, no root disk and no ready-point. `--unused-images` changes the time. A controller that starts anew counts from its first look. A pod that finds the disk gone fetches the image again.
 - `vxlet gc --dry-run` lists what would be removed, and changes nothing. It does not list the disks of images, as it does not know when they were last needed.
 
 **Crash points.** The controller can be told to kill itself at 14 named places, each right after or before a call that changes something ([chaos.go](../internal/chaos/chaos.go)). The crash suite does that at every one of them, starts a new controller, and checks that the result is as if nothing had happened. See [testing.md](testing.md#crashes).

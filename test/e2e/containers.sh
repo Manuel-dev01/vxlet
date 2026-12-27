@@ -218,6 +218,39 @@ YAML
   ! k exec parts -- touch /b/z 2>/dev/null || fail "the place that is only read can be written"
 }
 
+case_image_volume() {
+  yaml <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: image-volume}
+spec:
+  terminationGracePeriodSeconds: 1
+  volumes: [{name: files, image: {reference: "$NGINX"}}]
+  initContainers:
+  - name: before
+    image: $BUSYBOX
+    command: [test, -f, /volume/etc/nginx/nginx.conf]
+    volumeMounts: [{name: files, mountPath: /volume}]
+  containers:
+  - name: main
+    image: $BUSYBOX
+    command: [sleep, infinity]
+    volumeMounts: [{name: files, mountPath: /volume}]
+  - name: other
+    image: $BUSYBOX
+    command: [sleep, infinity]
+    volumeMounts: [{name: files, mountPath: /conf, subPath: etc/nginx}]
+YAML
+  ready image-volume
+  local whole part
+  whole=$(k exec image-volume -c main -- md5sum /volume/etc/nginx/nginx.conf | cut -d' ' -f1)
+  part=$(k exec image-volume -c other -- md5sum /conf/nginx.conf | cut -d' ' -f1)
+  [ -n "$whole" ] || fail "the first container does not see the file"
+  same "$whole" "$part" "the file in the second container"
+  ! k exec image-volume -c main -- touch /volume/new 2>/dev/null || fail "the first container can write to the volume"
+  ! k exec image-volume -c other -- touch /conf/new 2>/dev/null || fail "the second container can write to the volume"
+}
+
 case_security_context() {
   k create secret generic key --from-literal=id=hunter2 >/dev/null
   yaml <<YAML
@@ -273,4 +306,4 @@ YAML
 }
 
 EACH_ALONE=1 # no case needs the pods of another
-suite two init init_fails sidecar_job one_restarts liveness_of_one grace_of_all usage_of_each parts_of_volumes security_context told_of_itself
+suite two init init_fails sidecar_job one_restarts liveness_of_one grace_of_all usage_of_each parts_of_volumes image_volume security_context told_of_itself
