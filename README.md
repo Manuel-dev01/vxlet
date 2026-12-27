@@ -24,6 +24,8 @@ On top of that, vxlet uses virtax's copy-on-write memory and points for what a n
 - **Pod fork.** `kubectl vxlet fork pod/x` makes a copy of a running pod with the same memory, for debugging. No Service selects it.
 - **Fast volume snapshots.** CSI snapshots and clones are copy-on-write disk copies. A snapshot could be used after 0.86 s (median of 5; 2.88 s at most).
 - **Scale to zero that keeps memory.** With `vxlet.dev/idle-after: "10m"` on a pod template, a Deployment that nobody uses hibernates and gives its memory back. The next connection to its Service wakes it as it was, without a cold start. [How it works](docs/scale-to-zero.md). The first answer after sleep took 0.81 s (median of 10; 0.91 s at most).
+- **Services from outside.** Services of type NodePort and LoadBalancer get [public ports of virtax](docs/architecture.md#services-from-outside), and a connection from outside wakes pods that sleep. Of 300 requests in a row, none failed when the pod was deleted that they all came in through.
+- **Servers may die.** When a worker does, Deployments get their replicas on another one, and no volume is ever given to a second machine while the first may still write to it. A [second vxlet](docs/architecture.md#when-something-crashes) can stand by. We cut the power of the server that the leading one ran on: [the test](test/e2e/deadworker.sh).
 - **Per-pod metrics.** The agent serves CPU and memory, so `kubectl top` and the HorizontalPodAutoscaler work.
 
 ## What is new
@@ -47,6 +49,7 @@ Everything in this repository was written during the virtax Holiday Hackathon (2
 | [internal/mapping](internal/mapping) | What a pod's fields become on virtax, and which are refused |
 | [internal/forkscale](internal/forkscale) | The fork-scaler: ready-points, their capture, their use and their removal |
 | [internal/netsvc](internal/netsvc) | Services and DNS, as a table for every machine |
+| [internal/expose](internal/expose) | Services from outside, over virtax's public ports |
 | [internal/idle](internal/idle) | Scale to zero, and the wake by a connection |
 | [internal/csi](internal/csi) | The CSI driver: volumes, snapshots and clones |
 | [agent](agent) | The guest service in every pod's machine: identity, volumes, containers, probes, nftables rules, figures |
@@ -188,7 +191,7 @@ These do not work:
 
 - a volume that no other container has, and variables from a Secret, in an [ephemeral container](docs/mapping.md#ephemeral-containers) (`kubectl debug`);
 - making a running pod smaller, or more than twice as large as it started. Growing it works without a restart, when its first container was made with a `resizePolicy`; the pod's status says why a change was not made;
-- `externalIPs` of a Service, and an Ingress over virtax's own hosts. Services of type NodePort and LoadBalancer are reached [by virtax's public ports](docs/architecture.md#services-from-outside);
+- `externalIPs` of a Service, and an Ingress over virtax's own hosts;
 - `internalTrafficPolicy: Local` on a Service, and Services over SCTP or IPv6;
 - NetworkPolicies, which are not enforced;
 - a size limit of an `emptyDir` at `/run`, where virtax's init keeps files of its own.
