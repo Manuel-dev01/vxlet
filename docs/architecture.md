@@ -258,7 +258,7 @@ vxlet.dev/prime-when: before-ready   # or after-ready
 - **The condition `vxlet.dev/Primed`** of the pod says how it went, and `kubectl vxlet status` has it in the column `PRIMED`. A pod is told to be Ready in the same status. So a controller that starts anew leaves a pod alone that was Ready or was primed. For one in the middle it runs the command again, which therefore has to stand running twice.
 - **Requests that need other memory** than the prime are still slow the first time. We expect the same after a pod has slept or has moved, and have not measured it. The command does not run again then.
 
-This is tested against a fake virtax only. [prime.sh](../test/e2e/prime.sh) is the test for a real one.
+[prime.sh](../test/e2e/prime.sh) tests this on a real cluster. It passed on virtax 0.1.22 on 27 December 2026.
 
 ### Random values
 
@@ -276,7 +276,7 @@ signal.signal(signal.SIGHUP, reseed)    # or call it for POST /reseed
 vxlet.dev/on-fork: "curl -sf -X POST http://127.0.0.1:8080/reseed"
 ```
 
-- A request is better than a signal such as `kill -HUP $(cat /run/app.pid)`: it ends when the generators are seeded, and it fails when they are not. A fork whose on-fork command fails is not used.
+- The command runs where `kubectl exec` does, so it sees the application's processes under their own numbers. A request is still better than a signal such as `kill -HUP $(cat /run/app.pid)`: it ends when the generators are seeded, and it fails when they are not. A fork whose on-fork command fails is not used.
 - Do not use `vxlet.dev/prime` for this. A fork serves also when that fails.
 - An application with several processes has to reach each of them. So does one with several generators: NumPy's and PyTorch's have their own `seed`.
 - The endpoint should answer only on `127.0.0.1`, or do no harm when somebody else calls it.
@@ -295,6 +295,8 @@ vxlet.dev/on-fork: "curl -sf -X POST http://127.0.0.1:8080/reseed"
 An event tells the end: `Moved`, `MoveFailed`, or `MoveStuck` with what to do. How long the machine stood still, as virtax reports it, goes to the status ConfigMap. Moves that somebody else starts, such as a drain of a worker in virtax, are followed and reported in the same way.
 
 Once in our first 300 moves, the new worker was not ready in time and virtax switched the machine over through a point. Then the machine runs nowhere for some tenths of a second. vxlet leaves the pod's status as it is for up to ten seconds, so that the pod does not lose its Service over it.
+
+**A lost packet can cost a DNS lookup 5 seconds.** A move sends the pod's memory over the network between the workers as fast as it goes. On the servers where we measured, one or two packets of *other* connections were then lost in some of the moves, on the link between the servers and before virtax or vxlet had them again. TCP sends such a packet again, within about a second at the start of a connection. A DNS question over UDP is sent again only when the client's resolver gives up waiting, which is 5 seconds by default. So clients whose DNS server is on another worker can see that once in a while, also when they do not talk to the pod that moves. Kubernetes' own setting shortens it, in the client's pod: `dnsConfig: {options: [{name: timeout, value: "1"}, {name: attempts, value: "3"}]}`.
 
 What was measured on two workers is in [bench/README.md](../bench/README.md#load). A session of `kubectl exec` or `logs -f` with the pod that moves ends at the switch and has to be opened again. Connections to the pod itself stay open.
 

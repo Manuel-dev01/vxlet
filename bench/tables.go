@@ -127,6 +127,9 @@ func (p *tables) moves(k kind, moves int) {
 	cells = append(cells, p.median(figureMoved, k, "%.2f s"), fmt.Sprintf("%.0f of %.0f", sum(figureFailed), sum(figureRequests)),
 		p.slowest(figureWorst, k, "%.0f ms"), fmt.Sprintf("%.0f of %d", sum(figureSame), moves))
 	p.row("Moves of a running pod from worker to worker, while requests go to it through its Service.", head, cells...)
+	if off := len(p.values[figureStayed][k]); off > 0 {
+		p.notes = append(p.notes, fmt.Sprintf("Called off by virtax, with the pod going on where it was: %d more moves. The requests count these too.", off))
+	}
 	if len(pause) < moves {
 		p.notes = append(p.notes, fmt.Sprintf("The pause was heard of %d of the %d moves, and the figures are of these.", len(pause), moves))
 	}

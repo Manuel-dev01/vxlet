@@ -55,13 +55,16 @@ go run ./bench move --deploy model-cold --url http://model-cold/marker --runs 10
 
 Each run asks for a move to another worker with the annotation `vxlet.dev/move-to`, while 200 requests a second go to the pod, from 2 s before until at least 2 s after. The pause is what the old worker says it held the machine still. When nobody heard that, the move counts but its pause does not, and the table says so. Failed requests are of the whole time. The end of the move is read from vxlet's status, which can be 5 s late, but carries the time at which it ended.
 
-Measured on [two servers](../deploy/two-workers/README.md), themselves virtual machines. The pod was `nginx:1.29-alpine` with 1 processor and 256 MiB. The first row is from 26 December 2026, with virtax 0.1.21 on servers with 16 processors and the pool in a bucket. The others are from the day before, with virtax 0.1.18 on servers with 4 processors and the pool on a shared volume:
+Measured on [two servers](../deploy/two-workers/README.md), themselves virtual machines. The pod was `nginx:1.29-alpine` with 1 processor and 256 MiB. The first row is from 27 December 2026 with virtax 0.1.22, and the second from the day before with virtax 0.1.21, both on servers with 16 processors and the pool in a bucket. The others are from 25 December, with virtax 0.1.18 on servers with 4 processors and the pool on a shared volume:
 
 | Build | Moves | Pause, median | 90 % | 99 % | Slowest | Whole move, median | Failed requests | Slowest request | Same pod, address and restarts |
 |---|---|---|---|---|---|---|---|---|---|
+| `22b0cec` ([samples](results/moves-1227)) | 100 | 34 ms | 41 ms | 47 ms | 530 ms | 0.86 s | 0 of 144,061 | 2.0 s | 100 of 100 |
 | `06a0b19` ([samples](results/moves-1226)) | 100 | 40 ms | 47 ms | 54 ms | 57 ms | 0.84 s | 0 of 143,522 | 1.0 s | 100 of 100 |
 | `c1e2254` ([samples](results/moves-1225/k1)) | 100 | 64 ms | 104 ms | 332 ms | 334 ms | 1.11 s | 0 of 197,874 | 1.6 s | 100 of 100 |
 | `26a9290` ([samples](results/moves-1225/h1)) | 100 | 57 ms | 106 ms | 318 ms | 1258 ms | 1.01 s | 56 of 192,303 | 1.5 s | 100 of 100 |
+
+The first row was asked by the Service's address and the others by its name. By name, some moves on those servers of 27 December cost a [DNS lookup 5 seconds](../docs/architecture.md#moves), so that requests failed, although not at the pod: in 13 of 50 moves, and in 1 of 50 for a client with a shorter timeout in its `dnsConfig`. A run before this one ended at its 16th move, which virtax called off because the new worker did not take the last of the machine within a second. The pod went on where it was. The benchmark goes on after such a move since then, and this run had none.
 
 The 56 failed in the first move of the older build. virtax switched that one over through a point, because the new worker was not ready in time, and vxlet took the pod for stopped. The newer builds do not. No move of their 200 went through a point, so that fix is tested only against the fake virtax.
 
