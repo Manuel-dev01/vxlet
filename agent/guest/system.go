@@ -38,9 +38,9 @@ type System interface {
 	// MountEmpty puts an empty directory over path: a tmpfs of at most size bytes (0 for no limit)
 	// when backing is empty, and the directory backing otherwise.
 	MountEmpty(path, backing string, size int64) error
-	// SubPath gives the path of a part of the volume at dir, and makes a directory when nothing is there. No link in
-	// the volume leads out of it.
-	SubPath(dir, part string) (string, error)
+	// SubPath gives the path of a part of the volume at dir. When nothing is there it makes a directory, or fails if it
+	// is not to make one. No link in the volume leads out of it.
+	SubPath(dir, part string, makes bool) (string, error)
 	// Followed says whether somebody follows the logs in a directory.
 	Followed(dir string) bool
 	// Bind mounts the file or directory from over path as well.

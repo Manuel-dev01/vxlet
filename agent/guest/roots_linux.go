@@ -143,7 +143,7 @@ func (l Linux) mountVolume(root *tree, bind agentv1.ConfigBind) error {
 		return err
 	}
 	defer volume.close()
-	from, err := volume.reach("/"+bind.SubPath, true, 0o777)
+	from, err := volume.part(bind.SubPath, !bind.Image)
 	if err != nil {
 		return err
 	}
@@ -194,6 +194,18 @@ func (t *tree) hasMount(name string) bool {
 // empty file, and the directories that lead to it.
 func (t *tree) reach(name string, directory bool, mode uint32) (fd int, err error) {
 	return t.reachBy(path.Clean("/"+name), directory, mode, 0)
+}
+
+// part opens a part of a volume. When nothing is there it makes a directory, or fails if it is not to make one.
+func (t *tree) part(name string, makes bool) (int, error) {
+	if makes {
+		return t.reach(name, true, 0o777)
+	}
+	fd, err := t.open(path.Clean("/"+name), unix.O_PATH)
+	if errors.Is(err, fs.ErrNotExist) {
+		err = fmt.Errorf("the subPath %q is not in the image", name)
+	}
+	return fd, err
 }
 
 func (t *tree) reachBy(name string, directory bool, mode uint32, links int) (int, error) {

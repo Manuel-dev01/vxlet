@@ -264,13 +264,13 @@ func (Linux) Followed(dir string) bool {
 }
 
 // SubPath gives the path without a link in it. Nothing of the pod runs yet that could put one there afterwards.
-func (Linux) SubPath(dir, part string) (string, error) {
+func (Linux) SubPath(dir, part string, makes bool) (string, error) {
 	volume, err := openTree(dir)
 	if err != nil {
 		return "", err
 	}
 	defer volume.close()
-	fd, err := volume.reach(part, true, 0o777)
+	fd, err := volume.part(part, makes)
 	if err != nil {
 		return "", err
 	}

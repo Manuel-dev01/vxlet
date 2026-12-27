@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -45,13 +46,22 @@ func (Kernel) DestroySockets(netip.Addr) (int, error)                       { re
 func (Kernel) ForgetFlows(func(guest.Flow) bool) (int, error)               { return 0, nil }
 func (Kernel) MountEmpty(string, string, int64) error                       { return nil }
 func (Kernel) Followed(string) bool                                         { return false }
-func (Kernel) SubPath(dir, part string) (string, error)                     { return dir + "/" + part, nil }
 func (Kernel) Bind(string, string, bool) error                              { return nil }
 func (Kernel) GiveToGroup(string, int, bool) error                          { return nil }
-func (Kernel) Mounted(string) bool                                          { return false }
 func (Kernel) Sync() error                                                  { return nil }
 func (Kernel) Disk() (guest.DiskUse, error)                                 { return guest.DiskUse{}, nil }
 func (Kernel) Shell(context.Context, string, []string) ([]byte, int, error) { return nil, 0, nil }
+
+// SubPath makes the part, also in an image, whose files are not here.
+func (Kernel) SubPath(dir, part string, _ bool) (string, error) {
+	at := filepath.Join(dir, part)
+	return at, os.MkdirAll(at, 0o777)
+}
+
+// Mounted is true for the disks of volumes alone, which init mounts before the agent starts.
+func (Kernel) Mounted(path string) bool {
+	return strings.Contains(filepath.ToSlash(path), agentv1.VolumesDir+"/")
+}
 
 // Agent has the machines of a fake cluster run the agent.
 func Agent(t testing.TB) fakecontrol.Option {

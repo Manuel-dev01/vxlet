@@ -100,10 +100,12 @@ func (f *fake) MountEmpty(path, backing string, _ int64) error {
 	return nil
 }
 func (f *fake) Followed(string) bool { return false }
-func (f *fake) SubPath(dir, part string) (string, error) {
+func (f *fake) SubPath(dir, part string, makes bool) (string, error) {
 	at := filepath.Join(dir, part)
 	if _, err := os.Stat(at); err == nil {
 		return at, nil
+	} else if !makes {
+		return "", err
 	}
 	return at, os.MkdirAll(at, 0o777)
 }
@@ -274,7 +276,7 @@ func TestReadyWithoutServices(t *testing.T) {
 
 func TestConfigureRefuses(t *testing.T) {
 	p := newPod(t)
-	for _, text := range []string{"", "[]", `{"v":5,"generation":1}`, `{"v":1}`, `{"v":1,"token":"very-secret","generation":"x"}`,
+	for _, text := range []string{"", "[]", `{"v":6,"generation":1}`, `{"v":1}`, `{"v":1,"token":"very-secret","generation":"x"}`,
 		`{"v":3,"generation":1,"containers":[{"name":"../x","kind":"app","command":["true"]}]}`, `{"v":3,"generation":1,"containers":[{"name":"x","kind":"y","command":["true"]}]}`,
 		`{"v":3,"generation":1,"containers":[{"name":"x","kind":"app"}]}`} {
 		_, err := p.Configure(t.Context(), &initpb.ConfigureRequest{Config: text})
@@ -750,6 +752,33 @@ func TestBinds(t *testing.T) {
 	p.configure(config)
 	if did := strings.Join(p.kernel.did[before:], ", "); strings.Contains(did, "bind") || strings.Contains(did, "mount") {
 		t.Errorf("a restarted agent did %q again", did)
+	}
+}
+
+// What a part of an image volume names has to be in the image. An empty directory there would pass for its files.
+func TestBindOfAnImageWithoutThePart(t *testing.T) {
+	p := newPod(t)
+	at := func(name string) string { return filepath.ToSlash(filepath.Join(p.root, name)) }
+	const model = agentv1.VolumesDir + "/model"
+	if err := os.MkdirAll(at(model+"/there"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p.kernel.mounted[at(model)] = "disk"
+	config := configOf("source", sourceUID, "a", 1)
+	config.Version = agentv1.ConfigVersionImages
+	config.Binds = []agentv1.ConfigBind{
+		{Path: "/a", From: model, SubPath: "there", Disk: true, Image: true, ReadOnly: true},
+		{Path: "/b", From: model, SubPath: "not", Disk: true, Image: true, ReadOnly: true},
+	}
+	p.configure(config)
+	if got := p.status().GetNotReady(); !strings.Contains(got, "the volume at /b") {
+		t.Errorf("the pod is not ready for %q", got)
+	}
+	if got := p.kernel.mounted[at("/a")]; got != at(model+"/there")+" to read" {
+		t.Errorf("the part that is there is mounted as %q", got)
+	}
+	if _, err := os.Stat(at(model + "/not")); err == nil {
+		t.Error("it was made")
 	}
 }
 

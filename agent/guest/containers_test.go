@@ -706,11 +706,11 @@ func TestStatsOfContainers(t *testing.T) {
 func TestFSGroup(t *testing.T) {
 	p := newPod(t)
 	group := int64(2000)
-	config := containersConfig(agentv1.ConfigContainer{Name: "web", Kind: app, Binds: []agentv1.ConfigBind{{Path: "/d", From: "/disk", Disk: true}, {Path: "/s", From: "/secret"}}})
+	config := containersConfig(agentv1.ConfigContainer{Name: "web", Kind: app, Binds: []agentv1.ConfigBind{{Path: "/d", From: "/disk", Disk: true}, {Path: "/s", From: "/secret"}, {Path: "/i", From: "/image", Disk: true, Image: true}}})
 	config.FSGroup, config.FSGroupOnRootMismatch = &group, true
 	config.EmptyDirs = []agentv1.ConfigEmptyDir{{Path: "/cache"}}
-	config.Binds = []agentv1.ConfigBind{{Path: "/data", From: "/disk", SubPath: "x", Disk: true}}
-	p.kernel.mounted[filepath.ToSlash(p.root)+"/disk"] = "disk"
+	config.Binds = []agentv1.ConfigBind{{Path: "/data", From: "/disk", SubPath: "x", Disk: true}, {Path: "/files", From: "/image", Disk: true, Image: true, ReadOnly: true}}
+	p.kernel.mounted[filepath.ToSlash(p.root)+"/disk"], p.kernel.mounted[filepath.ToSlash(p.root)+"/image"] = "disk", "disk"
 	p.kernel.give = errors.New("no such group")
 	gave := func() (did []string) {
 		p.kernel.mu.Lock()

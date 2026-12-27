@@ -255,7 +255,7 @@ func (s *Server) bind(bind agentv1.ConfigBind, all []agentv1.ConfigBind) error {
 		}
 	}
 	if bind.SubPath != "" {
-		if from, err = s.system.SubPath(from, bind.SubPath); err != nil {
+		if from, err = s.system.SubPath(from, bind.SubPath, !bind.Image); err != nil {
 			return err
 		}
 	}

@@ -184,8 +184,8 @@ func (s *Server) Configure(ctx context.Context, request *initpb.ConfigureRequest
 		s.log.Error("the configuration is not one of vxlet's")
 		return nil, status.Error(codes.InvalidArgument, "the configuration is not one of vxlet's")
 	}
-	if config.Version < agentv1.ConfigVersion || config.Version > agentv1.ConfigVersionSysctls {
-		return nil, status.Errorf(codes.InvalidArgument, "the configuration has version %d, and this agent reads up to %d", config.Version, agentv1.ConfigVersionSysctls)
+	if config.Version < agentv1.ConfigVersion || config.Version > agentv1.ConfigVersionImages {
+		return nil, status.Errorf(codes.InvalidArgument, "the configuration has version %d, and this agent reads up to %d", config.Version, agentv1.ConfigVersionImages)
 	}
 	if err := checkContainers(config.Containers, config.Ephemeral); err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())

@@ -720,6 +720,65 @@ func TestKernelContainerWithoutItsDisk(t *testing.T) {
 	m.until("without a problem", func() bool { return m.container("late").GetProblem() == "" })
 }
 
+// Two containers and the main one have an image volume, which can only be read, whole and in part. A link in the image
+// does not lead out of it, and a part that it does not have is told and not made.
+func TestKernelImageVolume(t *testing.T) {
+	const model = agentv1.VolumesDir + "/model"
+	bind := func(path, sub string) agentv1.ConfigBind {
+		return agentv1.ConfigBind{Path: path, From: model, SubPath: sub, Disk: true, Image: true, ReadOnly: true}
+	}
+	idle := []string{"while :; do sleep 1; done"}
+	m := newMachine(t, func(m *machine) {
+		if err := errors.Join(os.MkdirAll(model, 0o755), unix.Mount("tmpfs", model, "tmpfs", 0, "mode=0755"), os.MkdirAll(model+"/etc", 0o755),
+			os.WriteFile(model+"/data.json", []byte("kitten"), 0o644), os.WriteFile(model+"/run.sh", []byte("#!/bin/sh\necho ran\n"), 0o755),
+			os.WriteFile(model+"/etc/release", []byte("files"), 0o644), os.Symlink("/etc", model+"/leads")); err != nil {
+			t.Fatal(err)
+		}
+		group := int64(2000)
+		m.config.Version, m.config.FSGroup = agentv1.ConfigVersionImages, &group
+		m.config.Binds = []agentv1.ConfigBind{bind("/image-volume", ""), bind("/image-part", "leads")}
+	},
+		agentv1.ConfigContainer{Name: "one", Kind: agentv1.KindApp, Command: slices.Clone(idle), Binds: []agentv1.ConfigBind{bind("/volume", ""), bind("/part", "etc"), bind("/file", "data.json"), bind("/link", "leads")}},
+		agentv1.ConfigContainer{Name: "two", Kind: agentv1.KindApp, Command: slices.Clone(idle), Binds: []agentv1.ConfigBind{bind("/volume", "")}},
+		agentv1.ConfigContainer{Name: "lacks", Kind: agentv1.KindApp, Command: slices.Clone(idle), Binds: []agentv1.ConfigBind{bind("/volume", "not/there")}},
+	)
+	defer func() {
+		for _, at := range []string{"/image-volume", "/image-part"} {
+			_ = unix.Unmount(at, unix.MNT_DETACH)
+			_ = os.Remove(at)
+		}
+	}()
+	m.until("running", m.runs("one"))
+	m.until("running", m.runs("two"))
+	for _, c := range []struct{ name, script, want string }{
+		{"one", "cat /volume/data.json /volume/etc/release /part/release /file /link/release", "kittenfilesfileskittenfiles"},
+		{"one", "/volume/run.sh", "ran\n"}, // Kubernetes 1.36 has it no longer without programs
+		{"one", "touch /volume/new /part/new 2>/dev/null; echo x 2>/dev/null >/file; ls /volume /part | grep -c new; cat /file", "0\nkitten"},
+		{"two", "cat /volume/data.json; touch /volume/new 2>/dev/null || echo closed", "kittenclosed\n"},
+	} {
+		if got := m.enter(c.name, c.script); got != c.want {
+			t.Errorf("%s: %q gives %q, want %q", c.name, c.script, got, c.want)
+		}
+	}
+	m.until("told", func() bool {
+		return strings.Contains(m.container("lacks").GetProblem(), `the subPath "not/there" is not in the image`)
+	})
+	if _, err := os.Stat(model + "/not"); err == nil {
+		t.Error("the part was made")
+	}
+	for at, want := range map[string]string{"/image-volume/data.json": "kitten", "/image-part/release": "files"} {
+		if text, err := os.ReadFile(at); err != nil || string(text) != want {
+			t.Errorf("the main container has %q at %s, %v", text, at, err)
+		}
+		if err := os.WriteFile(at, nil, 0o644); !errors.Is(err, unix.EROFS) {
+			t.Errorf("the main container wrote to %s: %v", at, err)
+		}
+	}
+	if info, err := os.Stat(model + "/data.json"); err != nil || info.Sys().(*syscall.Stat_t).Gid != 0 {
+		t.Errorf("the image's files got the pod's group: %v", err)
+	}
+}
+
 // Who a container's command is.
 func TestKernelContainerUser(t *testing.T) {
 	const idle = "; while :; do sleep 1; done"

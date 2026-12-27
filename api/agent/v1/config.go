@@ -10,6 +10,7 @@ const (
 	ConfigVersionBinds      = 2
 	ConfigVersionContainers = 3 // Containers or Main
 	ConfigVersionSysctls    = 4 // Sysctls
+	ConfigVersionImages     = 5 // ConfigBind.Image
 )
 
 // VolumesDir has the volumes that a pod does not simply have whole and at one place. They are at their places by
@@ -135,7 +136,10 @@ type ConfigBind struct {
 	From    string `json:"from"`
 	SubPath string `json:"subPath,omitempty"`
 	// Disk says that From is a disk's mount, which there is nothing to bind without.
-	Disk     bool `json:"disk,omitempty"`
+	Disk bool `json:"disk,omitempty"`
+	// Image says besides that the disk was made from the image of an image volume. A SubPath has to be in it then, and
+	// its files do not get the pod's group.
+	Image    bool `json:"image,omitempty"`
 	ReadOnly bool `json:"readOnly,omitempty"`
 }
 

@@ -74,13 +74,13 @@ func (s *Server) giveVolumes(config agentv1.Config) {
 		dirs = append(dirs, dir.Path)
 	}
 	for _, bind := range config.Binds {
-		if bind.Disk {
+		if bind.Disk && !bind.Image {
 			dirs = append(dirs, bind.From)
 		}
 	}
 	for _, container := range config.Containers {
 		for _, bind := range container.Binds {
-			if bind.Disk {
+			if bind.Disk && !bind.Image {
 				dirs = append(dirs, bind.From)
 			}
 		}
