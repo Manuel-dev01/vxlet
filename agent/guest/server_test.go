@@ -42,6 +42,7 @@ type fake struct {
 	lowPorts bool
 	tracks   bool
 	passOn   error
+	sysctl   error
 }
 
 func (f *fake) note(what string) { f.mu.Lock(); f.did = append(f.did, what); f.mu.Unlock() }
@@ -57,7 +58,11 @@ func (f *fake) SetHostname(name string) error {
 	f.note("hostname " + name)
 	return nil
 }
-func (f *fake) OpenLowPorts() error          { f.lowPorts = true; return nil }
+func (f *fake) OpenLowPorts() error { f.lowPorts = true; return nil }
+func (f *fake) SetSysctl(name, value string) error {
+	f.note("sysctl " + name + "=" + value)
+	return f.sysctl
+}
 func (f *fake) TrackFlows() error            { f.tracks = true; return nil }
 func (f *fake) PassOn(context.Context) error { return f.passOn }
 func (f *fake) NFT(_ context.Context, script string) error {
@@ -269,7 +274,7 @@ func TestReadyWithoutServices(t *testing.T) {
 
 func TestConfigureRefuses(t *testing.T) {
 	p := newPod(t)
-	for _, text := range []string{"", "[]", `{"v":4,"generation":1}`, `{"v":1}`, `{"v":1,"token":"very-secret","generation":"x"}`,
+	for _, text := range []string{"", "[]", `{"v":5,"generation":1}`, `{"v":1}`, `{"v":1,"token":"very-secret","generation":"x"}`,
 		`{"v":3,"generation":1,"containers":[{"name":"../x","kind":"app","command":["true"]}]}`, `{"v":3,"generation":1,"containers":[{"name":"x","kind":"y","command":["true"]}]}`,
 		`{"v":3,"generation":1,"containers":[{"name":"x","kind":"app"}]}`} {
 		_, err := p.Configure(t.Context(), &initpb.ConfigureRequest{Config: text})

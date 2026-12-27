@@ -483,6 +483,11 @@ func (w *worker) live(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 			w.tell(sight{gone: true})
 			return idle, nil
 		}
+		if why, no := errors.AsType[*mapping.Error](mapping.SysctlsAllowed(pod, w.p.AllowedSysctls)); no {
+			w.refused(why)
+			w.tell(sight{rejected: &Waiting{Reason: why.Reason, Message: why.Message}})
+			return idle, nil
+		}
 		w.tell(sight{waiting: w.waits})
 		after, err := w.create(ctx, pod)
 		if errors.Is(err, errUnwanted) {

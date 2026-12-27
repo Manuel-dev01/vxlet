@@ -1,6 +1,7 @@
 package guest
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -64,6 +65,7 @@ type Server struct {
 	identity identity
 	last     *agentv1.Reidentified // the answer that made identity.Reidentified true, if one did
 	disowned int                   // how often the machine was started from a point
+	unset    string                // the setting of the kernel that could not be made, and why; empty when all are
 	served   bool                  // a Service table was in force, so the main command may start
 	missing  string                // why a volume of the pod is not there, and empty when all are
 	retrying bool                  // the volumes will be tried again
@@ -182,8 +184,8 @@ func (s *Server) Configure(ctx context.Context, request *initpb.ConfigureRequest
 		s.log.Error("the configuration is not one of vxlet's")
 		return nil, status.Error(codes.InvalidArgument, "the configuration is not one of vxlet's")
 	}
-	if config.Version < agentv1.ConfigVersion || config.Version > agentv1.ConfigVersionContainers {
-		return nil, status.Errorf(codes.InvalidArgument, "the configuration has version %d, and this agent reads up to %d", config.Version, agentv1.ConfigVersionContainers)
+	if config.Version < agentv1.ConfigVersion || config.Version > agentv1.ConfigVersionSysctls {
+		return nil, status.Errorf(codes.InvalidArgument, "the configuration has version %d, and this agent reads up to %d", config.Version, agentv1.ConfigVersionSysctls)
 	}
 	if err := checkContainers(config.Containers); err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
@@ -228,6 +230,7 @@ func (s *Server) take(ctx context.Context, request *initpb.ConfigureRequest, con
 	if err := s.system.TrackFlows(); err != nil {
 		s.warn("the pod may lose connections when it has many", err)
 	}
+	s.setSysctls(config.Sysctls) // after the agent's own, of which the pod can want another
 	s.crew.take(config.Containers, func(name string) bool { return marked(s.root, startedFile(name), s.system.BootID()) })
 	s.machine = request.GetMachine()
 	close(s.changed)
@@ -329,7 +332,20 @@ func (s *Server) notReady() string {
 	if s.config == nil || !s.identity.Reidentified {
 		return "the pod does not have its own identity yet"
 	}
-	return s.missing
+	return cmp.Or(s.unset, s.missing)
+}
+
+// setSysctls makes the pod's settings of the kernel. With one that cannot be made no container starts, as under a
+// container runtime. They stay in a fork's memory, and are made again after each boot.
+func (s *Server) setSysctls(all []agentv1.ConfigSysctl) {
+	s.unset = ""
+	for _, one := range all {
+		if err := s.system.SetSysctl(one.Name, one.Value); err != nil {
+			s.unset = fmt.Sprintf("the sysctl %s could not be set to %q: %v", one.Name, one.Value, err)
+			s.warn("a sysctl of the pod could not be set", errors.New(s.unset))
+			return
+		}
+	}
 }
 
 // settle lets the main command start when all is there for it, and holds it back in the shim

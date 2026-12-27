@@ -94,6 +94,8 @@ type sight struct {
 	why   string
 	// expired says that the pod ran for longer than its activeDeadlineSeconds.
 	expired bool
+	// rejected is why the pod will never have a machine, for which it fails. A kubelet has such pods fail too.
+	rejected *Waiting
 
 	started, ready bool
 	message        string // why it is not ready
@@ -155,7 +157,8 @@ func (s sight) ended() *corev1.ContainerStateTerminated {
 // podStatus is the pod's status by what is seen. What only time tells, such as since when a condition
 // holds, comes from the status before.
 func podStatus(pod *corev1.Pod, hostIP string, now metav1.Time, seen sight) corev1.PodStatus {
-	status := *pod.Status.DeepCopy() // the API server's own fields, such as the QoS class, stay
+	seen.waiting = cmp.Or(seen.waiting, seen.rejected) // or kubectl get pods would say that the containers are being made
+	status := *pod.Status.DeepCopy()                   // the API server's own fields, such as the QoS class, stay
 	status.ObservedGeneration = pod.Generation
 	spec := &pod.Spec.Containers[0]
 	var before corev1.ContainerStatus
@@ -283,6 +286,9 @@ func podStatus(pod *corev1.Pod, hostIP string, now metav1.Time, seen sight) core
 	}
 	if seen.expired {
 		status.Phase, status.Reason, status.Message = corev1.PodFailed, reasonExpired, seen.why
+	}
+	if why := seen.rejected; why != nil {
+		status.Phase, status.Reason, status.Message = corev1.PodFailed, why.Reason, "Pod was rejected: "+why.Message
 	}
 
 	set := func(kind corev1.PodConditionType, is bool, reason, message string) {

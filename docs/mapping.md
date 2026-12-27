@@ -11,7 +11,7 @@ There are four outcomes:
 | **Warning** | The pod runs without it, and a line in vxlet's log says so. Nothing shows in Kubernetes unless an event is named. |
 | **No notice** | The pod runs without it, and nothing says so. These are gaps. They are all [listed together](#left-out-without-notice). |
 
-A refused pod stays `Pending` and does not become `Failed`. A ReplicaSet would replace a failed pod without end. The reasons are the kubelet's own where there is one. `UnsupportedPodSpec` and `HostPathUnsupported` are vxlet's.
+A refused pod stays `Pending` and does not become `Failed`. A ReplicaSet would replace a failed pod without end. The one exception is a [sysctl](#security) that is not allowed, where the kubelet fails the pod as well. The reasons are the kubelet's own where there is one. `UnsupportedPodSpec` and `HostPathUnsupported` are vxlet's.
 
 The fields that only the Kubernetes scheduler or a controller reads (`nodeSelector`, `affinity`, `tolerations`, `topologySpreadConstraints`, `schedulerName`, `priorityClassName`, `schedulingGates`) work as always, and vxlet does not look at them. All of vxlet's workers of one processor architecture are one Kubernetes node. So affinity and spreading between nodes say nothing about which worker a pod gets: virtax chooses that.
 
@@ -141,7 +141,7 @@ A pod's boundary is the virtual machine. The security context is about the insid
 | `supplementalGroups` | Applied | |
 | `supplementalGroupsPolicy` | No notice | |
 | `readOnlyRootFilesystem: true` | Applied | |
-| `sysctls` | Warning | Not applied. As with Docker and k3s, every user may listen on ports below 1024 and send pings. |
+| `sysctls` | Applied, or refused | The agent sets them in the pod's machine at each boot before any container runs, and a fork has them too. The kubelet's safe ones are allowed. Others need `vxlet up --allowed-unsafe-sysctls=net.core.somaxconn,kernel.msg*`. Unlike the kubelet, vxlet lets that name any sysctl, since the kernel is the pod's own. Without it the pod becomes `Failed` with the reason `SysctlForbidden`, as with the kubelet. One that the kernel refuses keeps the pod from becoming ready, and the event says which. An agent from before version 4 of its configuration cannot set them: a pod gets its agent with its machine. As with Docker and k3s, every user may listen on ports below 1024 and send pings unless the pod says otherwise. |
 | `capabilities.drop`, and `capabilities.add` beside it | Applied | |
 | `privileged`, `capabilities.add` alone | Nothing to do | A process has every capability of its own machine unless they are dropped. |
 | `allowPrivilegeEscalation: false` | Applied | |

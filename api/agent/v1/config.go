@@ -9,6 +9,7 @@ const (
 	ConfigVersion           = 1
 	ConfigVersionBinds      = 2
 	ConfigVersionContainers = 3 // Containers or Main
+	ConfigVersionSysctls    = 4 // Sysctls
 )
 
 // VolumesDir has the volumes that a pod does not simply have whole and at one place. They are at their places by
@@ -45,6 +46,8 @@ type Config struct {
 	// Workdir is the main command's working directory. The agent makes it when neither the image nor a volume has
 	// it. When it is given, the command runs through the agent, which then knows whether it has started.
 	Workdir string `json:"workdir,omitempty"`
+	// Sysctls are settings of the kernel, which the agent makes in this order before any container starts.
+	Sysctls []ConfigSysctl `json:"sysctls,omitempty"`
 	// OnFork is the vxlet.dev/on-fork command.
 	OnFork string `json:"onFork,omitempty"`
 	// Containers are the pod's containers besides the main one, which is the machine's command. Those of kind init and
@@ -103,6 +106,13 @@ type ConfigDNS struct {
 type ConfigHostAlias struct {
 	IP        string   `json:"ip"`
 	Hostnames []string `json:"hostnames"`
+}
+
+// ConfigSysctl is one setting of the kernel. Name has dots between its parts, as in net.ipv4.tcp_fin_timeout. A slash
+// stands for a dot that belongs to a part.
+type ConfigSysctl struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
 }
 
 // ConfigEmptyDir is an emptyDir volume of the pod.

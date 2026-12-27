@@ -360,7 +360,6 @@ func leftOut(pod *corev1.Pod) (fields []string) {
 	}
 	spec := &pod.Spec
 	if s := spec.SecurityContext; s != nil {
-		note(len(s.Sysctls) > 0, "securityContext.sysctls")
 		note(s.SELinuxOptions != nil, "securityContext.seLinuxOptions")
 		note(s.SeccompProfile != nil, "securityContext.seccompProfile")
 		note(s.AppArmorProfile != nil, "securityContext.appArmorProfile")
@@ -433,7 +432,10 @@ func (b *builder) agentConfig(volumes *mounts) {
 	if config.Main == nil {
 		config.StopSignal = b.stopSignal() // the agent ends the container's run when a probe fails
 	}
+	config.Sysctls = sysctls(b.pod)
 	switch {
+	case len(config.Sysctls) > 0:
+		config.Version = agentv1.ConfigVersionSysctls
 	case len(config.Containers) > 0 || config.Main != nil || config.FSGroup != nil:
 		config.Version = agentv1.ConfigVersionContainers
 	case len(config.Binds) > 0:

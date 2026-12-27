@@ -32,7 +32,7 @@ fi
 runs=() failed=0
 for area in "$@"; do
   case $area in
-    node) of='sig-node\] (Pods|Container|Downward API|ConfigMap|Secrets|Variable Expansion|Probing|Kubelet)' ;;
+    node) of='sig-node\] (Pods|Container|Downward API|ConfigMap|Secrets|Variable Expansion|Probing|Kubelet|Sysctls)' ;;
     network) of='sig-network\] (Services|DNS)' ;;
     storage) of='sig-storage\] (ConfigMap|Secrets|Projected|Downward API|EmptyDir)' ;;
     *) echo "unknown area: $area" >&2; exit 2 ;;

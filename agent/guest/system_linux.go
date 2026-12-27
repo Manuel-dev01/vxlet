@@ -84,6 +84,22 @@ func (Linux) OpenLowPorts() error {
 	return errors.Join(failed...)
 }
 
+// SetSysctl writes the value to the setting's file.
+func (Linux) SetSysctl(name, value string) error {
+	path, err := sysctlPath(name)
+	if err != nil {
+		return err
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return errors.New("the machine's kernel does not have it")
+	} else if err != nil {
+		return err
+	}
+	_, err = file.WriteString(value)
+	return errors.Join(err, file.Close())
+}
+
 // mostFlows is what kube-proxy gives a node at least. An entry is about 320 bytes, so a machine with less than
 // 512 MiB gets one for each 4 KiB of its memory: full, they take a twelfth of it.
 const mostFlows = 128 << 10

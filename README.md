@@ -167,13 +167,14 @@ On 25 December 2026, all of them on commit `c891782` but those for live moves. T
 ## Limits
 A pod that asks for one of these is refused with a reason:
 
+- `securityContext.sysctls` that the kubelet calls unsafe, unless `vxlet up --allowed-unsafe-sysctls` names them; the pod fails with `SysctlForbidden`;
 - `hostNetwork`, `hostPID`, `hostIPC`, `hostPort`, and operating systems other than Linux;
 - `hostPath`, raw block volumes, and volumes of other CSI drivers;
 - an `emptyDir` or a claim at `/`, `/run` or `/var/run`, unless it is there whole, once and to write.
 
 These parts of a pod are not applied. The pod runs, and vxlet's log says so:
 
-- `securityContext`: `sysctls`, and seccomp, AppArmor and SELinux settings;
+- `securityContext`: seccomp, AppArmor and SELinux settings;
 - `hostUsers: false`, `runtimeClassName`, ephemeral containers (`kubectl debug`), and `stdin` and `tty` of a container's own command;
 - the `sizeLimit` of an `emptyDir` that is not in memory.
 

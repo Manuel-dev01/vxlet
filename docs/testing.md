@@ -100,6 +100,7 @@ These need a cluster where vxlet runs, with `kubectl`, `jq` and `curl`, and `vx`
 | [prime.sh](../test/e2e/prime.sh) | Each fork runs its `vxlet.dev/prime` command before it is Ready, or behind that. One that fails or takes over 30 s does not keep it from being Ready. Forks repeat the random values of an application, and do not when it is told to seed anew. Not run on a cluster yet. |
 | [hpa.sh](../test/e2e/hpa.sh) | Load makes the autoscaler ask for more, and the new replicas are forks. |
 | [idle.sh](../test/e2e/idle.sh) | Pods that nobody uses sleep and give memory back, are not restarted, and wake for a connection, `exec` and `logs`. It prints the time to the first answer. Skipped when the relay cannot wake pods. |
+| [debug.sh](../test/e2e/debug.sh) | Sysctls: safe ones hold in every container, after the machine was started again and in a fork; an unsafe one fails the pod. Not run on a cluster yet. |
 | [containers.sh](../test/e2e/containers.sh) | Pods with several containers: init containers in their order, the sidecar of a Job, restarts and probes of one container alone, `exec`, logs and usage of each, and grace for all. Also parts of volumes and security contexts. |
 | [storage.sh](../test/e2e/storage.sh) | Data outlives its pod, a disk in use can be snapshotted and cloned, and Postgres comes up from a snapshot. Needs the [CSI parts](../deploy/csi/README.md). |
 | [move.sh](../test/e2e/move.sh) | A pod moves to another worker under load and keeps its IP, its boot and its restart count, and no request fails. Skipped with one worker. |
