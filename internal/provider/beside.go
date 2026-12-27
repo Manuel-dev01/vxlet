@@ -396,6 +396,9 @@ func (c *companion) probe(w *worker, machine *clusterpb.Placed, since time.Time)
 // killTime is what the way to the agent may take besides the grace.
 const killTime = 5 * time.Second
 
+// killAgain is how long after a call that failed the agent is told again. It then says how the same end went.
+const killAgain = time.Second
+
 // killOne ends the run of a container. The agent starts it again when its policy says so.
 func (w *worker) killOne(
 	c *companion, agent agentv1.AgentClient, token string, pod *corev1.Pod, machine *clusterpb.Placed, why string, grace *int64,
@@ -469,6 +472,10 @@ func (w *worker) kills(
 		defer cancel()
 		request := &agentv1.KillRequest{Token: token, Name: name, GraceMs: uint32(left.Milliseconds()), StartedUnixMs: run, Again: pod.Spec.RestartPolicy != corev1.RestartPolicyNever}
 		answer, err := agent.Kill(ctx, request)
+		for err != nil && sleep(ctx, killAgain) { // the way to the agent can be cut for a moment, as by a move
+			request.GraceMs = uint32(max(0, time.Until(until)).Milliseconds())
+			answer, err = agent.Kill(ctx, request)
+		}
 		if err != nil {
 			w.log.Warn("a container could not be ended", "container", container.Name, "error", err)
 		}

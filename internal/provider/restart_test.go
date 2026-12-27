@@ -62,6 +62,8 @@ func TestLivenessProbeRestartsInTheMachine(t *testing.T) {
 					return fakecontrol.Ran{Code: 1}, nil
 				case slices.Contains(command.Args, "goodbye"):
 					goodbyes.Add(1)
+					sleep(t.Context(), 300*time.Millisecond) // the run goes on meanwhile, and nothing is begun with it
+					r.Wake()
 				case slices.Contains(command.Args, "hello"):
 					hellos.Add(1)
 				}
@@ -76,6 +78,7 @@ func TestLivenessProbeRestartsInTheMachine(t *testing.T) {
 			r.ready(pod)
 			id, address := r.machines()[0].GetId(), r.status(pod).PodIP
 
+			r.killFails.Store(1) // the way to the agent is cut for a moment
 			sick.Store(true)
 			r.happened("Normal Killing Container main will be restarted: Liveness probe failed")
 			r.until("it ends", func() bool { return waits(r.status(pod)) == reasonCrashLoop })

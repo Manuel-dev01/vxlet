@@ -7,6 +7,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
+	"github.com/Manuel-dev01/vxlet/virtax-go/client"
 	clusterpb "github.com/Manuel-dev01/vxlet/virtax-go/gen/cluster"
 )
 
@@ -42,6 +43,9 @@ func (w *worker) insteadOf(
 	of := w.several.instead.Load()
 	if of == nil {
 		return false, 0, nil
+	}
+	if unanswered != nil && !client.Is(unanswered, client.CodeTimedOut) {
+		return false, 0, nil // the cluster knows of something else, such as a move
 	}
 	w.several.instead.Store(nil)
 	if last := had.now(); unanswered == nil && last.GetStartedUnixMs() > of.run {

@@ -117,6 +117,7 @@ type rig struct {
 	nap        atomic.Pointer[nap]      // sleep_test.go
 	boots      func(*guesttest.Machine) // beside_real_test.go
 	endFails   atomic.Int32             // so many calls to End fail
+	killFails  atomic.Int32             // and so many to Kill
 
 	mu   sync.Mutex
 	told []*corev1.Pod
