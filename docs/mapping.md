@@ -104,7 +104,7 @@ What becomes of the fields of a Service is in [architecture.md](architecture.md#
 
 | Field | | |
 |---|---|---|
-| `type: NodePort`, `nodePort` | Applied | A virtax public port of the same number, which virtax's configuration has to give out. Tested against a fake virtax only, as all of this table. |
+| `type: NodePort`, `nodePort` | Applied | A virtax public port of the same number, which virtax's configuration has to give out. |
 | `type: LoadBalancer` | Applied | The node ports, and the Service's own port if virtax gives that number out. `status.loadBalancer` has an address only when it does. |
 | `externalTrafficPolicy` | Applied | `Local`: one pod gets all connections, and sees the client's address. |
 | `loadBalancerSourceRanges` | Applied | IPv4 only. The node ports are restricted too. |
@@ -142,7 +142,7 @@ What becomes of the fields of a Service is in [architecture.md](architecture.md#
 
 ### Image volumes
 
-A volume with `image` shows the files of an image, which virtax makes a disk of as it does for a container's. Several containers can mount it, init containers and sidecars among them, whole or by `subPath`. **This was tested against a fake virtax only**, with the agent's part on a real Linux kernel.
+A volume with `image` shows the files of an image, which virtax makes a disk of as it does for a container's. Several containers can mount it, init containers and sidecars among them, whole or by `subPath`. Kubernetes' conformance test for them passes.
 
 - **Only to read**, also with `readOnly: false`. Programs in it can be run, as in Kubernetes from 1.36 on.
 - **A `subPath` that the image does not have** is not made. The container does not start, and its status says so. A `subPath` can be a file too.

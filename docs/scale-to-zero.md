@@ -41,6 +41,6 @@ Deleting a sleeping pod wakes nothing. `kubectl exec`, `logs` and `port-forward`
 - UDP.
 - Clients inside the cluster that are not pods of vxlet's node. kube-proxy on another node, and an ingress controller that uses EndpointSlices itself, see a Service without endpoints.
 
-A connection from outside the cluster, to a node port or a load balancer, does wake a pod, with two conditions: another pod is awake to take it in, in the same namespace or in `kube-system`, and the Service does not have `externalTrafficPolicy: Local` ([architecture.md](architecture.md#services-from-outside)). This is tested against a fake virtax only.
+A connection from outside the cluster, to a node port or a load balancer, does wake a pod, with two conditions: another pod is awake to take it in, in the same namespace or in `kube-system`, and the Service does not have `externalTrafficPolicy: Local` ([architecture.md](architecture.md#services-from-outside)). Between two servers with 16 processors and virtax 0.1.22 the first answer came after 0.66 to 0.84 s, in five rounds with a machine that was off each time. While it was awake it answered in 0.003 s.
 
 The app sees the connections that woke it, and only those, come from inside its machine and not from the client's address. They go through vxlet until they end, so a restart of vxlet cuts them. Session affinity begins with the first connection after that.

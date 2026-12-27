@@ -83,7 +83,7 @@ vxlet makes one virtax disk of each image. It removes such a disk when no pod an
 
 Docker Hub allows only so many downloads an hour from one address without an account. Rented servers can share an outgoing address with others, who may have used them up: the installation then stops with `TOOMANYREQUESTS`. Wait an hour, or take a server with another address.
 
-**Services of type NodePort and LoadBalancer** are reached from outside by virtax's public ports ([how](../docs/architecture.md#services-from-outside); tested against a fake virtax only). **They are then open to the internet**, unless the provider's firewall or `loadBalancerSourceRanges` says otherwise.
+**Services of type NodePort and LoadBalancer** are reached from outside by virtax's public ports ([how](../docs/architecture.md#services-from-outside)). **They are then open to the internet**, unless the provider's firewall or `loadBalancerSourceRanges` says otherwise.
 
 - The range `ports` in `cluster.toml` has to give out Kubernetes' node ports, 30000 to 32767, as in the example. Open them in the provider's firewall too. A range that also gives out 80 and 443 lets a LoadBalancer have these, but not on an address where a range for hosts uses them. A range without `only` gives out every port, 22 among them.
 - `--public-range NAME` takes ports of that range alone, and `--public-range none` of none: no Service is reached from outside then.
@@ -91,6 +91,7 @@ Docker Hub allows only so many downloads an hour from one address without an acc
 - The image of `vxlet-agent` has to be of this version too. With an older one a single pod gets all connections of a Service from outside.
 - `kubectl describe service` has the events that say which port was opened, or why not. `vx port list --label vxlet.dev/role=public-port` lists the ports.
 - On a cluster's only server, a public port does not answer from the server itself.
+- In a cluster of several servers the ingress node is a server of its own, and its `[[ingress]]` block needs `edge`, with the name of the card that has the public address: `edge = ["eth0"]`. Without it the node is `alive` and holds the address, but no port answers.
 
 **Fewer rights in Kubernetes.** The kubeconfig of `k3s-up.sh` is the admin's. [rbac.yaml](rbac.yaml) has the rights that vxlet needs, with what each is for, and this makes an account with them and a kubeconfig for it:
 

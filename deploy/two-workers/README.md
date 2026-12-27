@@ -17,7 +17,7 @@ Two Linux servers that reach each other, both with `/dev/kvm` and the same kind 
 
 Both need `wireguard-tools`. worker-0 has to reach itself and worker-1 by SSH.
 
-There is no ingress node, as virtax's installer refuses one on a worker's server in a cluster of several. So nothing is reached from outside the two servers, and `kubectl` runs on worker-0.
+There is no ingress node, as virtax's installer refuses one on a worker's server in a cluster of several. So nothing is reached from outside the two servers, which takes one more for the [ingress node](../README.md), and `kubectl` runs on worker-0.
 
 ## Steps
 
