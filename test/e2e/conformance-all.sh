@@ -67,4 +67,17 @@ for file in "$out"/*.args; do
 done
 for one in "${runs[@]}"; do wait "$one" || failed=1; done
 part serial || failed=1
+
+# The report of the dry run is left out: it calls each test passed.
+python3 - "$out" <<'PYTHON'
+import glob, sys, xml.etree.ElementTree as xml
+
+passed = {}
+for file in glob.glob(sys.argv[1] + "/*/*.xml"):
+    if "/plan/" not in file.replace("\\", "/"):
+        for case in xml.parse(file).getroot().iter("testcase"):
+            if case.get("name").startswith("[It] ") and case.get("status") != "skipped":
+                passed[case.get("name")] = case.get("status") == "passed"
+print(sum(passed.values()), "of", len(passed), "passed")
+PYTHON
 exit $failed

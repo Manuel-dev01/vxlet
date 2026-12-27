@@ -326,6 +326,10 @@ With virtax 0.1.22 on two servers, one of them frozen for 83 seconds, a machine 
 
 After a restart, the controller asks virtax's history of events when the worker died. When virtax does not have that event any more, the time counts from the restart.
 
+**When Kubernetes is on it.** `deploy/k3s-up.sh` makes one machine for k3s, and virtax may move it, as when a worker is drained. If its server dies, no vxlet can lead or tell anything until it is back. We saw this once, when we cut the power of that server by mistake: it was back after a minute, and 30 seconds later all pods that Kubernetes still knew were ready. It had forgotten the two made just before the cut, as k3s had not yet put its last changes on the disk, and vxlet removed their machines. The disk of a volume that was forgotten too stayed, since vxlet never deletes one that it was not asked to: `vx disk list` shows it as `pvc-...`. Look with `vx machine list` where `k3s-<cluster>` runs.
+
+**Moves afterwards.** With virtax 0.1.22, a machine that virtax started again after such a power cut could not be moved: "the host module does not say what the machine wrote". The event `MoveFailed` tells the reason at once and the pod runs on. A pod made anew on the same worker moved. So delete a pod of a Deployment there in place of moving it.
+
 **Spread.** So that one dead worker does not take all replicas, a new pod goes to the worker that has the fewest pods of the same owner ([spread.go](../internal/provider/spread.go)). Forks do too. It is a preference: a worker that does not take the machine is passed over, and at last virtax chooses.
 
 ## Storage

@@ -131,16 +131,11 @@ These need a cluster where vxlet runs, with `kubectl`, `jq` and `curl`, and `vx`
 | [expose.sh](../test/e2e/expose.sh) | Services from outside the cluster: a node port answers, spreads over three pods and goes on when its entry is deleted (it counts the requests that fail), the status of a load balancer, source ranges, waking, and that the public ports go with the Service. The requests have to come from outside: see `OUTSIDE` and `ADDRESS` in the script. |
 | [controls.sh](../test/e2e/controls.sh) | The checks notice what they are there for: see [below](#tests-that-have-to-fail). |
 
-**Where it stands.** On 27 December 2026 all of them passed on [two servers with 16 processors](../deploy/two-workers/README.md) with virtax 0.1.22:
-
-| Scripts | Commit | vxlet |
-|---|---|---|
-| `parity.sh`, `containers.sh`, `restart.sh`, `net.sh`, `relay.sh`, `guestbook.sh`, `storage.sh`, `debug.sh`, `prime.sh`, `forkscale.sh`, `hpa.sh`, `idle.sh`, `expose.sh`, `controls.sh` | `1a70fd6` | one |
-| `move.sh`, `leader.sh`, `deadworker.sh`, and the first ten of the row above | `30d131c` | two with `--leader-elect`, and only the rights of [rbac.yaml](../deploy/rbac.yaml) |
+**Where it stands.** On 27 December 2026 all of them passed on [two servers with 16 processors](../deploy/two-workers/README.md) with virtax 0.1.22 and commit `1a70fd6`. `move.sh`, `leader.sh` and `deadworker.sh` ran with a worker on each server and two vxlets with `--leader-elect` and only the rights of [rbac.yaml](../deploy/rbac.yaml). The others ran with one worker and one vxlet, and an ingress node on the second server for `expose.sh`.
 
 - One case was skipped: `private_image` needs a registry with a password.
-- `containers.sh` failed once on `1a70fd6`, in the case for init containers: the script read a log one second after the container had started, and it was still empty. In 36 pods made for it, twelve at a time, the log was there each time. The scripts now wait for the text, and it passed again.
-- `deadworker.sh` ran with a real power cut, of the server on which the leading vxlet ran. The first try, one commit before, found that the new leader did not count the restart of a pod: that is mended, and [a test](../internal/provider/dead_test.go) for it runs without a cluster.
+- `containers.sh` failed once, in the case for init containers: the script read a log one second after the container had started, and it was still empty. In 72 pods made for it, half of them beside five other scripts, the log was there each time. The scripts now wait for the text, and it passed again.
+- `deadworker.sh` ran with a real power cut, of the server on which the leading vxlet ran. It failed at first, as Kubernetes itself was on that server: virtax had moved its machine there. The script now looks for that before it begins. An earlier build failed because the new leader did not count the restart of a pod: that is mended, and [a test](../internal/provider/dead_test.go) for it runs without a cluster.
 - `move.sh` failed when it ran beside ten others, as virtax gives a move up when the link between the servers is too slow for what the pod writes. It passed alone.
 
 ## virtual-kubelet's suite for providers
@@ -168,7 +163,7 @@ These are the tests that Kubernetes marks `[Conformance]`, from its own test pro
 
 vxlet is not certified and does not claim to be: for that, all of them have to pass.
 
-**Where it stands.** On 27 December 2026, 444 of the 462 passed with commit `1a70fd6`, virtax 0.1.22 and k3s v1.37.4 on a server with 16 processors and 32 GB:
+**Where it stands.** On 27 December 2026, 444 of the 462 passed with commit `1a70fd6`, virtax 0.1.22 and k3s v1.37.4 on a server with 16 processors and 32 GB. They ran twice that day, with the same 18 failures:
 
 | Area | Passed |
 |---|---|

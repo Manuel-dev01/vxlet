@@ -20,6 +20,13 @@ CLASS=${CLASS:-vxlet}
 STAYS=40 # for so long the pods stay on a dead worker, in seconds
 export LOST
 
+# Without an API server nothing can be told, and nothing is made elsewhere. virtax may have moved k3s here.
+kubernetes=$(vx machine list --on "$LOST" --json | jq -r '.machines[] | select(.name // "" | startswith("k3s-")) | .id')
+if [ -n "$kubernetes" ]; then
+  echo "Kubernetes itself runs on $LOST. Move it to another worker first: vx machine move $kubernetes --wait" >&2
+  exit 2
+fi
+
 # machines [--on WORKER]: the pods of the test that have a machine, on a worker or anywhere.
 machines() { vx machine list "$@" --json | jq -r --arg ns "$NS" '.machines[] | select(.labels["vxlet.dev/namespace"] == $ns) | .labels["vxlet.dev/pod"]' | sort; }
 on() { machines --on "$1"; }
