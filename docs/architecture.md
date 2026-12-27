@@ -135,7 +135,7 @@ A virtax public port is a TCP or UDP port of a public address that leads to one 
 - **An endpoint sees the entry's address** and not the client's, as with kube-proxy. With `externalTrafficPolicy: Local` the public port leads straight to the container's port of one pod, which sees the client and gets all of the connections.
 - **A public port is taken only once a pod can be the entry**, and released when the Service goes or changes its type, also when that happened while vxlet was away.
 - **Pods that sleep** are woken by a connection from outside too, over TCP. A pod that is awake has to be the entry then: another one of the namespace, or one of `kube-system`, such as CoreDNS. The port stays with it after the pods woke, as the first connection goes through it.
-- **Pods made before the agent could do this** cannot spread connections. One of them gets all, and the event `OnePodServes` says so.
+- **Pods with an older agent** cannot spread connections. One of them gets all, and the event `OnePodServes` says so. The agent is the image `vxlet-agent` in virtax's configuration, and a pod keeps the one that it was made with.
 
 A **LoadBalancer** also gets the port of the Service itself, if a range in virtax's configuration gives out that number. `status.loadBalancer` has the address only while that port answers. With a range such as 30000 to 32767, port 80 cannot be had: the status stays empty, and the event `PublicPortNotGiven` names the address and node port that do answer. A Service with a `loadBalancerClass` other than `vxlet.dev/public-port` keeps its node ports and is otherwise left alone.
 

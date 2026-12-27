@@ -88,6 +88,7 @@ Docker Hub allows only so many downloads an hour from one address without an acc
 - The range `ports` in `cluster.toml` has to give out Kubernetes' node ports, 30000 to 32767, as in the example. Open them in the provider's firewall too. A range that also gives out 80 and 443 lets a LoadBalancer have these, but not on an address where a range for hosts uses them. A range without `only` gives out every port, 22 among them.
 - `--public-range NAME` takes ports of that range alone, and `--public-range none` of none: no Service is reached from outside then.
 - `--public-address ADDRESS` is for servers whose public address is not on their card, as in many clouds. It is what `status.loadBalancer` and the events say. virtax knows only the address on the card.
+- The image of `vxlet-agent` has to be of this version too. With an older one a single pod gets all connections of a Service from outside.
 - `kubectl describe service` has the events that say which port was opened, or why not. `vx port list --label vxlet.dev/role=public-port` lists the ports.
 - On a cluster's only server, a public port does not answer from the server itself.
 

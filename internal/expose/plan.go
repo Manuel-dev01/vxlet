@@ -198,7 +198,7 @@ func (m *Manager) find(service *corev1.Service, port corev1.ServicePort, table *
 		return found
 	}
 	if found := straight(service, own, now); found.answers {
-		found.reason, found.message = reasonOnePod, "one pod gets all connections from outside, as the pods are from before vxlet could spread them. New pods can"
+		found.reason, found.message = reasonOnePod, "one pod gets all connections from outside, as the agent in the pods is from before it could spread them. New pods can once virtax's configuration has a newer vxlet-agent"
 		return found
 	}
 	if elsewhere(table, own) {
