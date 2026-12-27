@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/proto"
+	certificatesv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -139,9 +140,10 @@ type worker struct {
 	farewell   runs             // what the agent said last of a container that is being stopped
 	silent     bool             // the agent did not answer while the container was being stopped
 	halt       halt
-	inPlace    bool  // the container can be started again without its machine, by the agent's last word
-	kill       *kill // set while the container is stopped to be started again
-	down       bool  // the machine was seen stopped, and not since to be on its way up
+	unhooked   atomic.Bool // a preStop hook failed, as all do on a worker that has just died
+	inPlace    bool        // the container can be started again without its machine, by the agent's last word
+	kill       *kill       // set while the container is stopped to be started again
+	down       bool        // the machine was seen stopped, and not since to be on its way up
 	several    others
 	ephemerals ephemerals
 	sizing     sizing
@@ -889,7 +891,15 @@ func (p *Provider) objects(namespace string) (mapping.Objects, error) {
 			return objects, err
 		}
 	}
-	return objects, nil
+	objects.TrustBundles, err = p.trustBundles()
+	return objects, err
+}
+
+func (p *Provider) trustBundles() ([]*certificatesv1.ClusterTrustBundle, error) {
+	if p.TrustBundles == nil {
+		return nil, nil
+	}
+	return p.TrustBundles.List(labels.Everything())
 }
 
 // root is the pod's own disk: a copy of its image's, or of the one that goes with the memory of a point.
@@ -1205,15 +1215,20 @@ func (w *worker) look(pod *corev1.Pod, status *agentv1.PodStatus, seen *sight) {
 
 // renew makes the pod's tokens anew when it is time, and says when to look again. After a restart of the
 // controller nobody knows how old they are, so it is time then. The files with the pod's labels and annotations
-// are written when those have changed, and after a restart as well. So is which files the volumes have.
+// are written when those have changed, and after a restart as well. So are those with trust bundles, and which files
+// the volumes have.
 func (w *worker) renew(ctx context.Context, pod *corev1.Pod, machine *clusterpb.Placed) (time.Duration, error) {
 	if err := w.refile(ctx, pod, machine); err != nil {
 		return 0, err
 	}
-	if values := mapping.Changing(pod); len(values) > 0 {
+	bundles, err := w.p.trustBundles()
+	if err != nil {
+		return 0, err
+	}
+	if values := mapping.Changing(pod, bundles); len(values) > 0 {
 		if now := sum(values); now != w.about {
 			if err := w.p.setOwn(ctx, pod, values); err != nil {
-				return 0, fmt.Errorf("bring the files with the pod's labels and annotations up to date: %w", err)
+				return 0, fmt.Errorf("bring the files with the pod's labels, annotations and trust bundles up to date: %w", err)
 			}
 			w.about = now
 		}

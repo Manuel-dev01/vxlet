@@ -1,6 +1,8 @@
 package forkscale
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -125,6 +127,9 @@ func inputsOf(in mapping.Input, imageDigest, agentVersion string) (Inputs, error
 				}
 			}
 		}
+	}
+	for file, text := range mapping.TrustBundles(in.Pod, in.Objects.TrustBundles) {
+		inputs.Objects[ObjectRef{"ClusterTrustBundle", file}] = fmt.Sprintf("%x", sha256.Sum256(text))
 	}
 	return inputs, nil
 }

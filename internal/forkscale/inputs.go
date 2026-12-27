@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-// ObjectRef names a Secret or ConfigMap of the pod's namespace.
+// ObjectRef names a Secret or ConfigMap of the pod's namespace, or a file of ClusterTrustBundles, whose version is its sum.
 type ObjectRef struct{ Kind, Name string }
 
 // Inputs are what a pod gets from outside its template when it starts. A fork carries the values

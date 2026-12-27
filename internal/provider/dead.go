@@ -357,6 +357,11 @@ func (w *worker) mayRun(ctx context.Context, machine *clusterpb.Placed) (bool, e
 	}
 	// Its volume is free once it is removed. The news of a death may be on its way, and a controller that starts anew
 	// does not know where the machine was, so the cluster is asked.
+	return w.onDead(ctx)
+}
+
+// onDead asks the cluster whether the pod's worker is dead, or any is when it is not known which was the pod's.
+func (w *worker) onDead(ctx context.Context) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, workersTime)
 	defer cancel()
 	nodes, err := w.p.Virtax.Cluster.Nodes(ctx, &clusterapi.NodesRequest{})

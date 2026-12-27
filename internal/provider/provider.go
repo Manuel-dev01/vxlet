@@ -21,6 +21,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
+	certificateslisters "k8s.io/client-go/listers/certificates/v1"
 	corev1listers "k8s.io/client-go/listers/core/v1"
 	"k8s.io/client-go/tools/record"
 
@@ -56,6 +57,8 @@ type Config struct {
 	ConfigMaps corev1listers.ConfigMapLister
 	Secrets    corev1listers.SecretLister
 	Services   corev1listers.ServiceLister
+	// TrustBundles is nil when the API server has none to give. Call TrustBundlesChanged when one is another than before.
+	TrustBundles certificateslisters.ClusterTrustBundleLister
 	// Claims and Volumes are for pods with PersistentVolumeClaims. Call ClaimChanged when one of the claims is
 	// another than before.
 	Claims  corev1listers.PersistentVolumeClaimLister

@@ -35,21 +35,26 @@ const (
 // LastLines are the last lines that the container's command wrote in a run from one time to another. back is how many
 // runs were known to follow it.
 func (s *Streams) LastLines(ctx context.Context, machine string, back int, from, to time.Time) (string, error) {
-	text, err := s.lastLines(ctx, machine, back, from, to)
-	if s.container == "" || text != "" || err != nil {
+	text, first, err := s.lastLines(ctx, machine, back, from, to)
+	if s.container == "" || text != "" && first.Before(to) || err != nil {
 		return text, err
 	}
-	// Another run can have begun meanwhile, and then the log is one further back. Else there is no such run.
-	text, _ = s.lastLines(ctx, machine, back+1, from, to)
+	// Another run can have begun meanwhile, at once after this one, and then the log is one further back. Else there is
+	// no such run, or it is the one before.
+	const same = time.Millisecond // the times of a run are no more exact
+	if other, first, err := s.lastLines(ctx, machine, back+1, from, to); err == nil && other != "" && (text == "" || !first.Before(from) && !first.After(to.Add(same))) {
+		return other, nil
+	}
 	return text, nil
 }
 
-func (s *Streams) lastLines(ctx context.Context, machine string, back int, from, to time.Time) (string, error) {
+// lastLines also gives the time of the first of the lines that it found.
+func (s *Streams) lastLines(ctx context.Context, machine string, back int, from, to time.Time) (text string, first time.Time, err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stream, err := s.lines(ctx, machine, false, 4*quotedLines, back) // a later run has some of them
 	if err != nil {
-		return "", logsError(err)
+		return "", first, logsError(err)
 	}
 	var lines []string
 	for {
@@ -58,15 +63,18 @@ func (s *Streams) lastLines(ctx context.Context, machine string, back int, from,
 			break
 		}
 		if err != nil {
-			return "", logsError(err)
+			return "", first, logsError(err)
 		}
 		if at := line.GetAt().AsTime(); !at.Before(from.Add(-logSlack)) && !at.After(to.Add(logSlack)) {
+			if len(lines) == 0 {
+				first = at
+			}
 			lines = append(lines, string(line.GetLine())+"\n")
 		}
 	}
 	// Nobody says whether the last line ended in a newline, so it has none.
-	text := strings.TrimSuffix(strings.Join(lines[max(0, len(lines)-quotedLines):], ""), "\n")
-	return strings.ToValidUTF8(text[max(0, len(text)-quotedBytes):], ""), nil
+	text = strings.TrimSuffix(strings.Join(lines[max(0, len(lines)-quotedLines):], ""), "\n")
+	return strings.ToValidUTF8(text[max(0, len(text)-quotedBytes):], ""), first, nil
 }
 
 // KeepLog writes what the container's command wrote to a file, since the cluster gives no log of a machine that is

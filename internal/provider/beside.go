@@ -503,6 +503,7 @@ func (w *worker) preStops(pod *corev1.Pod, machine *clusterpb.Placed, grace time
 		cancels = append(cancels, w.hookOf(machine, container, container.Lifecycle.PreStop, grace, options, func(err error) {
 			defer wait.Done()
 			if err != nil {
+				w.unhooked.Store(true)
 				w.eventOf(path, corev1.EventTypeWarning, eventPreStop, "PreStopHook failed: %v", err)
 			}
 		}))

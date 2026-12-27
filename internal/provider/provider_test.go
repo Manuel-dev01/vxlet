@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	appsv1listers "k8s.io/client-go/listers/apps/v1"
+	certificateslisters "k8s.io/client-go/listers/certificates/v1"
 	corev1listers "k8s.io/client-go/listers/core/v1"
 	clienttesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/cache"
@@ -101,6 +102,7 @@ type rig struct {
 	sets       cache.Indexer
 	claims     cache.Indexer
 	volumes    cache.Indexer
+	bundles    cache.Indexer
 	table      atomic.Pointer[agentv1.ServiceTable]
 	image      *modelpb.Disk
 	events     *record.FakeRecorder
@@ -135,7 +137,7 @@ func newRig(t *testing.T, options ...fakecontrol.Option) *rig {
 		return cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
 	}
 	r := &rig{
-		t: t, kube: fake.NewClientset(), pods: index(), configMaps: index(), secrets: index(), sets: index(), claims: index(), volumes: index(), events: record.NewFakeRecorder(1000),
+		t: t, kube: fake.NewClientset(), pods: index(), configMaps: index(), secrets: index(), sets: index(), claims: index(), volumes: index(), bundles: index(), events: record.NewFakeRecorder(1000),
 		keepUnready: 300 * time.Millisecond, // most tests are not about it, and let no point be ready
 	}
 	r.logs = t.TempDir()
@@ -195,8 +197,9 @@ func (r *rig) restart() {
 			Domain: "cluster.local", DNS: "10.43.0.10", ServiceCIDR: "10.43.0.0/16"},
 		Pods: corev1listers.NewPodLister(r.pods), ConfigMaps: corev1listers.NewConfigMapLister(r.configMaps),
 		Secrets: corev1listers.NewSecretLister(r.secrets), Services: corev1listers.NewServiceLister(services),
-		Image: func(context.Context, *corev1.Pod, *corev1.Container) (*modelpb.Disk, error) { return r.image, nil },
-		Table: r.table.Load, Events: r.events, Forks: forks, AgentVersion: "test", LogDir: r.logs,
+		Image:        func(context.Context, *corev1.Pod, *corev1.Container) (*modelpb.Disk, error) { return r.image, nil },
+		TrustBundles: certificateslisters.NewClusterTrustBundleLister(r.bundles),
+		Table:        r.table.Load, Events: r.events, Forks: forks, AgentVersion: "test", LogDir: r.logs,
 		Claims: corev1listers.NewPersistentVolumeClaimLister(r.claims), Volumes: corev1listers.NewPersistentVolumeLister(r.volumes),
 	})
 	r.Provider = p

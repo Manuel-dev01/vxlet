@@ -121,7 +121,8 @@ What becomes of the fields of a Service is in [architecture.md](architecture.md#
 | `emptyDir.sizeLimit` | Applied with `medium: Memory` | On disk: warning, not applied. |
 | `secret`, `configMap`, `downwardAPI`, `projected` | Applied | With `items` and modes. When the object changes, or the pod's labels or annotations do, the files follow, also when a key or an optional object comes or goes. The volume is a mount in memory that can only be read, and hides what the image has there. Each file is replaced as a whole, but not all files of a volume at one moment, as the `..data` link of the kubelet does it. When an object that is not optional is deleted, the pod keeps its files, as with the kubelet. Missing ones that are not optional: `CreateContainerConfigError`. |
 | `serviceAccountToken` in `projected` | Applied | Asked of the API server for this pod, and renewed when a fifth of the life that the API server gave it is left, and once a day at the least. |
-| other sources in `projected` | Refused | `UnsupportedPodSpec` |
+| `clusterTrustBundle` in `projected` | Applied | By name, or by signer and labels: each certificate once, in one file, which follows the bundles. In a cluster that serves `certificates.k8s.io/v1` ClusterTrustBundles, as Kubernetes 1.37 does. |
+| other sources in `projected`, such as `podCertificate` | Refused | `UnsupportedPodSpec` |
 | `status.podIP` as a file of `downwardAPI` | Refused | It works as a variable. |
 | `persistentVolumeClaim` | Applied | For volumes of vxlet's own driver, `vxlet.dev`: the disk is part of the machine. The pod waits until the claim is bound. Volumes of other drivers, raw block volumes, and one claim behind two volumes of a pod are refused. |
 | `ephemeral` | Applied | Like a claim named `<pod>-<volume>`. |

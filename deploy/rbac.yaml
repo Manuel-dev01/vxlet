@@ -40,6 +40,10 @@ rules:
   - apiGroups: [""]
     resources: [configmaps, secrets]
     verbs: [list, watch]
+  # Certificates that a pod can have as a file. A cluster before 1.37 has none, and is not asked.
+  - apiGroups: [certificates.k8s.io]
+    resources: [clustertrustbundles]
+    verbs: [list, watch]
   # The token that each pod has as a file.
   - apiGroups: [""]
     resources: [serviceaccounts/token]

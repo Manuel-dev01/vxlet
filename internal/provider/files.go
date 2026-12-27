@@ -31,13 +31,20 @@ func (p *Provider) ConfigMapGone(configMap *corev1.ConfigMap) {
 	p.lookFor(configMap.Namespace, "", configMap.Name)
 }
 
+// TrustBundlesChanged has the pods looked at that have a file of ClusterTrustBundles, or wait for one.
+func (p *Provider) TrustBundlesChanged() { p.lookAt(mapping.HasTrustBundles) }
+
 // lookFor has the pods looked at whose volumes have files of an object.
 func (p *Provider) lookFor(namespace, secret, configMap string) {
+	p.lookAt(func(pod *corev1.Pod) bool { return pod.Namespace == namespace && mapping.Shows(pod, secret, configMap) })
+}
+
+func (p *Provider) lookAt(those func(*corev1.Pod) bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, w := range p.pods {
 		w.mu.Lock()
-		has := w.latest.Namespace == namespace && mapping.Shows(w.latest, secret, configMap)
+		has := those(w.latest)
 		w.mu.Unlock()
 		if has {
 			w.nudge()

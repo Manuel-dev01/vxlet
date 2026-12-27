@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/proto"
+	certificatesv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
 
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
@@ -473,6 +474,8 @@ func (b *builder) projectedFiles(volume *corev1.Volume) ([]content, error) {
 			more, err = b.downwardFiles(volume.Name, source.DownwardAPI.Items, mode)
 		case source.ServiceAccountToken != nil:
 			more = b.tokenFile(volume.Name, source.ServiceAccountToken, mode)
+		case source.ClusterTrustBundle != nil:
+			more, err = b.bundleFile(volume.Name, source.ClusterTrustBundle, mode)
 		default:
 			err = unsupported("volume %q projects a source that is not supported", volume.Name)
 		}
@@ -488,8 +491,9 @@ func (b *builder) projectedFiles(volume *corev1.Volume) ([]content, error) {
 }
 
 // Changing are the entries of a pod's own store that change while it runs: the files of its volumes that
-// have its labels or annotations. A variable keeps the value that its container started with.
-func Changing(pod *corev1.Pod) map[string][]byte {
+// have its labels or annotations, or the certificates of ClusterTrustBundles. A variable keeps the value that its
+// container started with, and a file whose bundles are gone what it has.
+func Changing(pod *corev1.Pod, bundles []*certificatesv1.ClusterTrustBundle) map[string][]byte {
 	plan := &Plan{PodStore: state.StoreName(string(pod.UID))}
 	b := &builder{pod: pod, stores: map[string]*Store{}, plan: plan}
 	add := func(volume string, items []corev1.DownwardAPIVolumeFile) {
@@ -513,6 +517,10 @@ func Changing(pod *corev1.Pod) map[string][]byte {
 				}
 			}
 		}
+	}
+	b.in.Objects.TrustBundles = bundles
+	for _, source := range bundleSources(pod) {
+		_, _ = b.bundleFile(source.volume, source.ClusterTrustBundleProjection, 0)
 	}
 	if own := b.stores[plan.PodStore]; own != nil {
 		return own.Data

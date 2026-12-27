@@ -175,6 +175,10 @@ func Run(ctx context.Context, cfg Config) error {
 		Virtax: cfg.Virtax, Cluster: cfg.Cluster, Node: name, Pods: pods.Lister(), ReplicaSets: all.Apps().V1().ReplicaSets().Lister(),
 		Events: events, Changed: func(rs types.UID) { p.ForksChanged(rs) }, Metrics: cfg.Metrics, Log: cfg.Log.With("part", "ready-points"),
 	})
+	bundles, err := trustBundles(cfg.Kube, all, func() *provider.Provider { return p })
+	if err != nil {
+		return err
+	}
 	p = provider.New(ctx, provider.Config{
 		Virtax: cfg.Virtax, Kube: cfg.Kube,
 		Cluster: mapping.Cluster{
@@ -182,7 +186,7 @@ func Run(ctx context.Context, cfg Config) error {
 			Domain: cfg.Domain, DNS: cfg.DNS.String(), ServiceCIDR: cfg.ServiceCIDR.String(),
 		},
 		Pods: pods.Lister(), ConfigMaps: core.ConfigMaps().Lister(), Secrets: core.Secrets().Lister(), Services: core.Services().Lister(),
-		Claims: core.PersistentVolumeClaims().Lister(), Volumes: core.PersistentVolumes().Lister(),
+		TrustBundles: bundles, Claims: core.PersistentVolumeClaims().Lister(), Volumes: core.PersistentVolumes().Lister(),
 		Image: image(disks, core.Secrets().Lister(), cfg.Architecture, cfg.Log),
 		Table: services.Table, Forks: forks, AgentVersion: cfg.Version, AllowedSysctls: cfg.AllowedSysctls, LogDir: filepath.Join(cfg.Dir, "logs", name), Events: events, Metrics: cfg.Metrics, Log: cfg.Log,
 	})

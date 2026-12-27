@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/proto"
+	certificatesv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
 
 	agentv1 "github.com/Manuel-dev01/vxlet/api/agent/v1"
@@ -82,6 +83,8 @@ type Objects struct {
 	Secrets    map[string]*corev1.Secret
 	// Services are those of the pod's namespace, and default/kubernetes.
 	Services []*corev1.Service
+	// TrustBundles are those of the whole cluster. None when it does not serve them.
+	TrustBundles []*certificatesv1.ClusterTrustBundle
 }
 
 // Cluster is what is the same for every pod.

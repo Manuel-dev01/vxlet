@@ -300,6 +300,7 @@ func (w *worker) stop(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 			h.hook = ended
 			h.cancel = w.hook(pod, machine, pod.Spec.Containers[0].Lifecycle.PreStop, grace, func(err error) {
 				if err != nil {
+					w.unhooked.Store(true)
 					w.event(corev1.EventTypeWarning, eventPreStop, "PreStopHook failed: %v", err)
 				}
 				close(ended)
@@ -347,6 +348,12 @@ func (w *worker) stop(ctx context.Context, pod *corev1.Pod, machine *clusterpb.P
 			}
 		}
 		if !h.asked {
+			if w.unhooked.Load() || w.silent {
+				// The worker may be dead, and that news on its way. virtax would take the stop for done.
+				if dead, err := w.onDead(ctx); dead || err != nil {
+					return idle, err
+				}
+			}
 			_, err := w.p.Virtax.Machine.Stop(ctx, &machinepb.StopRequest{
 				Machine: machine.GetId(), Grace: inSeconds(left),
 			})
