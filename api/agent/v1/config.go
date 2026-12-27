@@ -53,6 +53,10 @@ type Config struct {
 	// Containers are the pod's containers besides the main one, which is the machine's command. Those of kind init and
 	// sidecar come first, in the pod's order. The agent runs them.
 	Containers []ConfigContainer `json:"containers,omitempty"`
+	// Ephemeral are the containers that were added to the running pod, for kubectl debug. Each starts as soon as it is
+	// here, whatever the others do, runs once and never again, and the pod's end does not wait for it. An agent from
+	// before it (PodStatus.ephemeral) leaves them out without a word, so the version does not say whether there are any.
+	Ephemeral []ConfigContainer `json:"ephemeral,omitempty"`
 	// Main has the agent's shim run the main command with what virtax's init cannot do. Its Command, Env, Binds,
 	// Restart and Root stay empty: they come from the machine, which then runs "agent exec --managed" as root. Without
 	// it, init has set the user already.
@@ -143,11 +147,13 @@ const ContainersDir = "/var/lib/vxlet/containers"
 func ContainerRoot(name string) string { return ContainersDir + "/" + name + "/root" }
 
 // The kinds of ConfigContainer. As in Kubernetes, each init container has to end well before the next one starts, a
-// sidecar only has to have started, and the main container and the others of kind app start together after them.
+// sidecar only has to have started, and the main container and the others of kind app start together after them. Those
+// of Config.Ephemeral are ephemeral.
 const (
-	KindInit    = "init"
-	KindSidecar = "sidecar"
-	KindApp     = "app"
+	KindInit      = "init"
+	KindSidecar   = "sidecar"
+	KindApp       = "app"
+	KindEphemeral = "ephemeral"
 )
 
 // When a container is started again. A sidecar always is, and an init container that failed is unless it says never.
@@ -189,6 +195,11 @@ type ConfigContainer struct {
 	DropCapabilities []string `json:"dropCapabilities,omitempty"`
 	KeepCapabilities []string `json:"keepCapabilities,omitempty"`
 	NoNewPrivileges  bool     `json:"noNewPrivileges,omitempty"`
+	// Stdin keeps an input open for who attaches (CommandAttach), and StdinOnce closes it when the first one who had it
+	// goes. TTY gives the command a terminal. An older agent does not know them, and the input is empty.
+	Stdin     bool `json:"stdin,omitempty"`
+	StdinOnce bool `json:"stdinOnce,omitempty"`
+	TTY       bool `json:"tty,omitempty"`
 	// MemoryBytes and CPUMillis are its limits; 0 is none of its own.
 	MemoryBytes int64 `json:"memoryBytes,omitempty"`
 	CPUMillis   int64 `json:"cpuMillis,omitempty"`
@@ -208,9 +219,15 @@ type ConfigContainer struct {
 // with nanoseconds, stdout or stderr, and F, or P for a line that goes on in the next one. This is the kubelet's own
 // format. N is 0 for the newest run and -1 for the one before. With --follow it goes on until the container has
 // ended for good.
+//
+//	agent attach --container=NAME [--stdin]
+//
+// connects its outputs, and with --stdin its input, with the run that goes on of a container with Stdin or TTY, the main
+// one too. It ends when the run does, with 0.
 const (
-	CommandEnter = "enter"
-	CommandLogs  = "logs"
+	CommandEnter  = "enter"
+	CommandLogs   = "logs"
+	CommandAttach = "attach"
 )
 
 // ConfigDebug makes the agent slow on purpose, to see what waits for it.

@@ -175,7 +175,7 @@ func (s *Server) keepNames() (done bool) {
 	if wrote {
 		s.log.Info("/etc/resolv.conf was written over, and is the pod's again")
 	}
-	if err == nil && s.config.DNS.UseMachine && len(s.config.Containers) > 0 {
+	if err == nil && s.config.DNS.UseMachine && len(s.config.Containers)+len(s.config.Ephemeral) > 0 {
 		err = s.shareNames(map[string][]byte{"resolv.conf": []byte(text)}) // the machine's can be another one now
 	}
 	if err != nil {

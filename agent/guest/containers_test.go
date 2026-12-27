@@ -762,3 +762,76 @@ func TestMainContainer(t *testing.T) {
 		t.Error("known after a reboot")
 	}
 }
+
+// An ephemeral container starts whatever the others do, runs once, and is not started again by an agent after this one
+// nor after a reboot. The main command does not wait for it.
+func TestEphemeralContainers(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		others []agentv1.ConfigContainer
+	}{
+		{name: "a pod with one container"},
+		{"a pod that is at its init container", []agentv1.ConfigContainer{{Name: "init", Kind: initKind}}},
+		{"a pod with others", []agentv1.ConfigContainer{{Name: "web", Kind: app}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := newPod(t)
+			config := containersConfig(c.others...)
+			p.configure(config)
+			for _, one := range c.others {
+				p.until("running", func() bool { return p.starts(one.Name) == 1 })
+			}
+			ready := p.isReady()
+			add := func(name string) {
+				config.Ephemeral = append(config.Ephemeral, agentv1.ConfigContainer{Name: name, Kind: agentv1.KindEphemeral, Command: []string{"sh"}, Restart: agentv1.RestartNever})
+				p.configure(config)
+				p.until("started", func() bool { return p.starts(name) == 1 })
+			}
+			// As virtax's init makes the place of its disk.
+			if err := os.MkdirAll(filepath.Join(p.root, agentv1.ContainerRoot("debug")), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			add("debug")
+			add("more")
+			if !p.status().GetEphemeral() || p.container("debug").GetHeld() || p.isReady() != ready {
+				t.Errorf("status %v, ready %v and before %v", p.status(), p.isReady(), ready)
+			}
+			p.restart()
+			p.configure(config)
+			p.kernel.end("debug", 1, 0)
+			p.until("ended for good", p.held("debug"))
+			if runs := p.container("debug").GetRuns(); len(runs) != 1 || runs[0].GetExitCode() != 1 || p.container("more").GetHeld() {
+				t.Errorf("status %v", p.status())
+			}
+
+			p.halt()
+			p.kernel.locked(func() { clear(p.kernel.running); p.kernel.crewKernel.did = nil })
+			p.kernel.boot = "boot-2"
+			p.restart()
+			p.configure(config)
+			p.until("held after a reboot", p.held("debug", "more"))
+			time.Sleep(still)
+			if p.starts("debug")+p.starts("more") != 0 || p.container("debug").GetRuns() != nil {
+				t.Errorf("after a reboot it did %q", p.kernel.events())
+			}
+			if waits := AwaitsContainers(p.root, "boot-2"); waits != (len(c.others) > 0 && c.others[0].Kind == initKind) {
+				t.Errorf("the main command waits: %v", waits)
+			}
+		})
+	}
+}
+
+func TestEphemeralContainersEndWithThePod(t *testing.T) {
+	p := newPod(t)
+	p.kernel.deaf["debug"] = true
+	config := containersConfig(agentv1.ConfigContainer{Name: "web", Kind: app})
+	config.Ephemeral = []agentv1.ConfigContainer{{Name: "debug", Kind: agentv1.KindEphemeral, Command: []string{"sh"}}}
+	p.configure(config)
+	p.until("running", func() bool { return p.starts("web") == 1 && p.starts("debug") == 1 })
+	if _, err := p.End(t.Context(), &agentv1.EndRequest{Token: "a", GraceMs: 50}); err != nil {
+		t.Fatal(err)
+	}
+	if !p.held("web", "debug")() {
+		t.Errorf("status %v", p.status())
+	}
+}

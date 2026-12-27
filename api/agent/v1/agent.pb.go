@@ -144,7 +144,9 @@ type PodStatus struct {
 	// before that was so.
 	RestartsInPlace bool `protobuf:"varint,13,opt,name=restarts_in_place,json=restartsInPlace,proto3" json:"restarts_in_place,omitempty"`
 	// The agent sends on what comes in at the entry ports of its Service table.
-	Entries       bool `protobuf:"varint,14,opt,name=entries,proto3" json:"entries,omitempty"`
+	Entries bool `protobuf:"varint,14,opt,name=entries,proto3" json:"entries,omitempty"`
+	// The agent runs the ephemeral containers of its configuration. They are among the containers above.
+	Ephemeral     bool `protobuf:"varint,15,opt,name=ephemeral,proto3" json:"ephemeral,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -273,6 +275,13 @@ func (x *PodStatus) GetRestartsInPlace() bool {
 func (x *PodStatus) GetEntries() bool {
 	if x != nil {
 		return x.Entries
+	}
+	return false
+}
+
+func (x *PodStatus) GetEphemeral() bool {
+	if x != nil {
+		return x.Ephemeral
 	}
 	return false
 }
@@ -2266,7 +2275,7 @@ var File_agent_v1_agent_proto protoreflect.FileDescriptor
 const file_agent_v1_agent_proto_rawDesc = "" +
 	"\n" +
 	"\x14agent/v1/agent.proto\x12\x0evxlet.agent.v1\"\x0f\n" +
-	"\rStatusRequest\"\xed\x03\n" +
+	"\rStatusRequest\"\x8b\x04\n" +
 	"\tPodStatus\x12\x1e\n" +
 	"\n" +
 	"generation\x18\x01 \x01(\x04R\n" +
@@ -2287,7 +2296,8 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\vruns_digest\x18\f \x01(\tR\n" +
 	"runsDigest\x12*\n" +
 	"\x11restarts_in_place\x18\r \x01(\bR\x0frestartsInPlace\x12\x18\n" +
-	"\aentries\x18\x0e \x01(\bR\aentries\"\x92\x01\n" +
+	"\aentries\x18\x0e \x01(\bR\aentries\x12\x1c\n" +
+	"\tephemeral\x18\x0f \x01(\bR\tephemeral\"\x92\x01\n" +
 	"\tContainer\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1a\n" +
 	"\brestarts\x18\x02 \x01(\rR\brestarts\x12'\n" +

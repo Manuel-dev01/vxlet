@@ -107,8 +107,9 @@ func shim(args []string) int {
 	runs.Begin(time.Now())
 	err := errors.Join(putHostname(), putAddress(args))
 	var command *exec.Cmd
+	drain := func() {}
 	if err == nil && managed {
-		command, err = startManaged(args, dir)
+		command, drain, err = startManaged(args, dir)
 	} else if err == nil {
 		command, err = start(args, dir)
 	}
@@ -117,6 +118,7 @@ func shim(args []string) int {
 	var code, by int32
 	message := ""
 	if err != nil {
+		drain()
 		code, message = refused(err), err.Error()
 		fmt.Fprintln(os.Stderr, "vxlet-agent:", err)
 	} else {
@@ -145,6 +147,7 @@ func shim(args []string) int {
 			runs.Left = err.Error()
 		}
 	}
+	drain()
 	runs.End(at, code, by, message)
 	again := hold != "ended" && guest.Again(root, boot, "", runs.Last[len(runs.Last)-1])
 	runs.Held = hold == "ended" || hold == "succeeded" && code == 0 && !again || guest.Ending(root, boot)

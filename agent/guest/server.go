@@ -187,7 +187,7 @@ func (s *Server) Configure(ctx context.Context, request *initpb.ConfigureRequest
 	if config.Version < agentv1.ConfigVersion || config.Version > agentv1.ConfigVersionSysctls {
 		return nil, status.Errorf(codes.InvalidArgument, "the configuration has version %d, and this agent reads up to %d", config.Version, agentv1.ConfigVersionSysctls)
 	}
-	if err := checkContainers(config.Containers); err != nil {
+	if err := checkContainers(config.Containers, config.Ephemeral); err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	if config.Generation == 0 {
@@ -231,7 +231,7 @@ func (s *Server) take(ctx context.Context, request *initpb.ConfigureRequest, con
 		s.warn("the pod may lose connections when it has many", err)
 	}
 	s.setSysctls(config.Sysctls) // after the agent's own, of which the pod can want another
-	s.crew.take(config.Containers, func(name string) bool { return marked(s.root, startedFile(name), s.system.BootID()) })
+	s.crew.take(slices.Concat(config.Containers, config.Ephemeral), func(name string) bool { return marked(s.root, startedFile(name), s.system.BootID()) })
 	s.machine = request.GetMachine()
 	close(s.changed)
 	s.changed = make(chan struct{})
@@ -353,8 +353,16 @@ func (s *Server) setSysctls(all []agentv1.ConfigSysctl) {
 func (s *Server) settle() {
 	boot := []byte(s.system.BootID())
 	ready := s.notReady() == ""
+	if ready {
+		s.startEphemeral()
+	}
 	if ready && len(s.config.Containers) > 0 {
 		ready = s.assemble()
+	} else if ready && len(s.config.Ephemeral) > 0 {
+		// Their places are like those of containers that the main command would have to wait for: AwaitsContainers.
+		if err := put(s.path(initializedFile), boot, 0o644); err != nil {
+			s.warn("that there is nothing to wait for could not be kept", err)
+		}
 	}
 	if !ready {
 		if err := put(s.path(heldFile), boot, 0o644); err != nil {
@@ -742,6 +750,7 @@ func (s *Server) Status(context.Context, *agentv1.StatusRequest) (*agentv1.PodSt
 		Warnings:     warnings,
 		NotReady:     s.notReady(),
 		Entries:      s.services.entries.Load(),
+		Ephemeral:    true,
 	}
 	s.tellRuns(answer)
 	s.tellContainers(answer)
