@@ -1,0 +1,76 @@
+# vxlet on a real virtax: installs virtax on the runner itself, starts Kubernetes and vxlet, and runs end-to-end suites.
+# hack/ci-real.sh does all of it, and does the same on any empty Ubuntu server. The run's summary has a table of the
+# suites, and its artifact the logs of vxlet, virtax and the pods, without keys.
+name: real virtax
+on:
+  push:
+    branches: [main, ci] # ci is for changes of this workflow itself
+  workflow_dispatch:
+    inputs:
+      suites:
+        description: "Scripts of test/e2e, such as: parity restart (empty: the usual ones)"
+        default: ""
+  schedule:
+    - cron: "23 4 * * 1"
+permissions:
+  contents: read
+concurrency:
+  group: real-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  real:
+    name: virtax, k3s, vxlet and the suites
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Open /dev/kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      - name: Make room on the disk
+        run: |
+          free() { df -BG --output=avail "$1" | tail -n 1 | tr -dc 0-9; }
+          df -h
+          if [ "$(free /)" -lt 90 ]; then
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL \
+              /opt/hostedtoolcache/{PyPy,Python,Ruby,node,Java_Temurin-Hotspot_jdk} /usr/share/miniconda /usr/local/julia* \
+              /usr/local/share/{powershell,chromium,vcpkg} /usr/local/aws-* /usr/lib/{google-cloud-sdk,jvm} \
+              /opt/{az,google,microsoft}
+          fi
+          # Some runners have a second disk with more room.
+          if [ "$(free /)" -lt 60 ] && mountpoint -q /mnt && [ "$(free /mnt)" -gt "$(free /)" ]; then
+            sudo mkdir -p /mnt/virtax /var/lib/virtax
+            sudo mount --bind /mnt/virtax /var/lib/virtax
+          fi
+          df -h
+      - name: Install, start and test
+        env:
+          LOGS: ${{ runner.temp }}/vxlet-logs
+          SUITES: ${{ inputs.suites }}
+          GH_TOKEN: ${{ github.token }} # to ask GitHub who built virtax's files
+        run: hack/ci-real.sh ${SUITES:+--suites "$SUITES"}
+      - name: Summary
+        id: summary
+        if: always()
+        run: |
+          # Without this file the script was cut off before it had searched the logs for keys. Then they stay here.
+          if [ -e "$RUNNER_TEMP/vxlet-logs/.searched" ]; then
+            cat "$RUNNER_TEMP/vxlet-logs/summary.md" >> "$GITHUB_STEP_SUMMARY"
+            echo "searched=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "The script did not come to its end: see the log of the step before." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.summary.outputs.searched == 'yes'
+        with:
+          name: logs
+          path: ${{ runner.temp }}/vxlet-logs
+          retention-days: 30
