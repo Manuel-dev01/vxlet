@@ -529,6 +529,42 @@ func TestKernelShell(t *testing.T) {
 	}
 }
 
+// An on-fork command signals the application by the process id that the application itself knows, as kubectl exec does.
+func TestKernelShellIsWithTheMainContainer(t *testing.T) {
+	system, _ := rig(t)
+	at := t.TempDir()
+	// Like the shim, it is process 1 there, and called "agent exec": the shell takes the second for the name of its script.
+	script := `mount --make-rprivate / && mount -t proc proc /proc
+		sh -c 'trap "echo told >told" HUP; echo $$ >pid; while :; do sleep 0.05; done' & wait`
+	if err := os.WriteFile(at+"/"+ShimMain, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	main := &exec.Cmd{Path: "/bin/sh", Args: []string{"/there/agent", ShimMain}, Dir: at,
+		SysProcAttr: &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWPID | syscall.CLONE_NEWNS}}
+	if err := main.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = main.Process.Kill(); _ = main.Wait() })
+	there := func(name string) bool {
+		for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			if text, _ := os.ReadFile(at + "/" + name); len(text) > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	if !there("pid") {
+		t.Fatal("the main command does not run")
+	}
+	out, exit, err := system.Shell(t.Context(), "kill -HUP $(cat "+at+"/pid) && tr '\\0' ' ' </proc/1/cmdline", []string{"PATH=/usr/bin:/bin"})
+	if exit != 0 || err != nil || string(out) != "/there/agent exec " {
+		t.Errorf("got %q, %d, %v", out, exit, err)
+	}
+	if !there("told") {
+		t.Error("the signal did not reach the application")
+	}
+}
+
 // TestKernelPassOn: the kernel forwards, takes the rules of an entry, and keeps nothing of the trial.
 func TestKernelPassOn(t *testing.T) {
 	system, _ := rig(t)

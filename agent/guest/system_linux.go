@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -303,7 +304,58 @@ func (Linux) Disk() (DiskUse, error) {
 
 // Shell runs the command in a process group of its own, so that what it started ends with it when the
 // time is up.
-func (Linux) Shell(ctx context.Context, command string, env []string) ([]byte, int, error) {
+func (Linux) Shell(ctx context.Context, command string, env []string) (output []byte, exit int, err error) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runtime.LockOSThread() // and it is never unlocked, as this thread is the main container's from here on: it ends
+		if main := mainProcess(); main != 0 {
+			if err = joinProcesses(main); err != nil {
+				exit = -1
+				return
+			}
+		}
+		output, exit, err = shell(ctx, command, env)
+	}()
+	<-done
+	return output, exit, err
+}
+
+// mainProcess is the shim of the main container, for which init has a PID namespace of its own. It is 0 when there is
+// none, or when that namespace is the agent's.
+func mainProcess() int {
+	mine, err := os.Readlink("/proc/self/ns/pid")
+	if err != nil {
+		return 0
+	}
+	for _, one := range processes() {
+		dir := "/proc/" + strconv.Itoa(one.pid)
+		words, _ := os.ReadFile(dir + "/cmdline")
+		if args := strings.Split(string(words), "\x00"); len(args) < 2 || filepath.Base(args[0]) != "agent" || args[1] != ShimMain {
+			continue
+		}
+		if theirs, err := os.Readlink(dir + "/ns/pid"); err == nil && theirs != mine {
+			return one.pid
+		}
+	}
+	return 0
+}
+
+// joinProcesses has what this thread starts run among the processes that a process sees, with its mounts, as Exec does.
+// The thread is to be locked.
+func joinProcesses(process int) error {
+	file, err := os.Open("/proc/" + strconv.Itoa(process) + "/ns/pid")
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	if err := JoinMounts(process); err != nil {
+		return err
+	}
+	return unix.Setns(int(file.Fd()), unix.CLONE_NEWPID)
+}
+
+func shell(ctx context.Context, command string, env []string) ([]byte, int, error) {
 	run := exec.CommandContext(ctx, "/bin/sh", "-c", command)
 	run.Dir, run.Env = "/", env
 	run.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
