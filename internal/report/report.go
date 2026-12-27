@@ -52,6 +52,11 @@ type Pod struct {
 	Phase     string `json:"phase,omitempty"` // the machine's, such as running
 	// ForkedFrom is the pod whose memory it started from.
 	ForkedFrom string `json:"forkedFrom,omitempty"`
+	// Prime is how its vxlet.dev/prime command went: waiting, ok, failed, late, skipped, or no when its container was
+	// started again before. It is empty for a pod without one, or that was not forked.
+	Prime string `json:"prime,omitempty"`
+	// PrimeAt is since when that is so, in whole seconds.
+	PrimeAt time.Time `json:"primeAt,omitzero"`
 }
 
 // Point is a ready-point: the memory that the new pods of a ReplicaSet start from.
