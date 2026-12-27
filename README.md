@@ -175,14 +175,14 @@ A pod that asks for one of these is refused with a reason:
 These parts of a pod are not applied. The pod runs, and vxlet's log says so:
 
 - `securityContext`: seccomp, AppArmor and SELinux settings;
-- `hostUsers: false`, `runtimeClassName`, ephemeral containers (`kubectl debug`), and `stdin` and `tty` of a container's own command;
+- `hostUsers: false` and `runtimeClassName`;
 - the `sizeLimit` of an `emptyDir` that is not in memory.
 
 [docs/mapping.md](docs/mapping.md) has every field, and a [short list](docs/mapping.md#left-out-without-notice) of those that are left out without a word.
 
 These do not work:
 
-- `kubectl attach`;
+- a volume that no other container has, and variables from a Secret, in an [ephemeral container](docs/mapping.md#ephemeral-containers) (`kubectl debug`);
 - making a running pod smaller, or more than twice as large as it started. Growing it works without a restart, when its first container was made with a `resizePolicy`; the pod's status says why a change was not made;
 - `externalIPs` of a Service, and an Ingress over virtax's own hosts. Services of type NodePort and LoadBalancer are reached [by virtax's public ports](docs/architecture.md#services-from-outside); that is tested against a fake virtax and not on a cluster yet;
 - `internalTrafficPolicy: Local` on a Service, and Services over SCTP or IPv6;
