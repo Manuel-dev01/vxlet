@@ -59,7 +59,7 @@ Measured on [two servers](../deploy/two-workers/README.md), themselves virtual m
 
 | Build | Moves | Pause, median | 90 % | 99 % | Slowest | Whole move, median | Failed requests | Slowest request | Same pod, address and restarts |
 |---|---|---|---|---|---|---|---|---|---|
-| `22b0cec` ([samples](results/moves-1227)) | 100 | 34 ms | 40 ms | 47 ms | 530 ms | 0.86 s | 0 of 144,061 | 2.0 s | 100 of 100 |
+| `22b0cec` ([samples](results/moves-1227)) | 100 | 34 ms | 41 ms | 47 ms | 530 ms | 0.86 s | 0 of 144,061 | 2.0 s | 100 of 100 |
 | `06a0b19` ([samples](results/moves-1226)) | 100 | 40 ms | 47 ms | 54 ms | 57 ms | 0.84 s | 0 of 143,522 | 1.0 s | 100 of 100 |
 | `c1e2254` ([samples](results/moves-1225/k1)) | 100 | 64 ms | 104 ms | 332 ms | 334 ms | 1.11 s | 0 of 197,874 | 1.6 s | 100 of 100 |
 | `26a9290` ([samples](results/moves-1225/h1)) | 100 | 57 ms | 106 ms | 318 ms | 1258 ms | 1.01 s | 56 of 192,303 | 1.5 s | 100 of 100 |
