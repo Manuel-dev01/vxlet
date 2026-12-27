@@ -18,6 +18,7 @@
 - `idle.sh`: pods that nobody uses sleep, and wake for a connection. It needs a relay with `wake_ports`.
 - `guestbook.sh`: the Kubernetes project's guestbook, unchanged.
 - `forkscale.sh`: replicas that share the first one's memory, and those that must not.
+- `prime.sh`: a command in each fork before it is Ready, and random values that forks repeat unless they are told not to.
 - `storage.sh`: claims, snapshots of a disk in use, clones, Postgres. It needs the CSI parts.
 - `move.sh`: a pod moves between two workers.
 - `controls.sh`: breaks one thing on purpose in each case, and the check that is meant to notice has to.

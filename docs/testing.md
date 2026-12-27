@@ -93,6 +93,7 @@ These need a cluster where vxlet runs, with `kubectl`, `jq` and `curl`, and `vx`
 | [relay.sh](../test/e2e/relay.sh) | The kubelet API through the relay, `kubectl top`, and that a caller without rights gets nothing. |
 | [guestbook.sh](../test/e2e/guestbook.sh) | The Kubernetes project's guestbook works from its unchanged manifest. |
 | [forkscale.sh](../test/e2e/forkscale.sh) | New replicas have the first one's memory and their own names and addresses. Without the annotation, or when a pod may not be forked, they do not. A rollout gets a point of its own. |
+| [prime.sh](../test/e2e/prime.sh) | Each fork runs its `vxlet.dev/prime` command before it is Ready, or behind that. One that fails or takes over 30 s does not keep it from being Ready. Forks repeat the random values of an application, and do not when it is told to seed anew. Not run on a cluster yet. |
 | [hpa.sh](../test/e2e/hpa.sh) | Load makes the autoscaler ask for more, and the new replicas are forks. |
 | [idle.sh](../test/e2e/idle.sh) | Pods that nobody uses sleep and give memory back, are not restarted, and wake for a connection, `exec` and `logs`. It prints the time to the first answer. Skipped when the relay cannot wake pods. |
 | [containers.sh](../test/e2e/containers.sh) | Pods with several containers: init containers in their order, the sidecar of a Job, restarts and probes of one container alone, `exec`, logs and usage of each, and grace for all. Also parts of volumes and security contexts. |
