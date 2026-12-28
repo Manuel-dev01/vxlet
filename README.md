@@ -199,7 +199,7 @@ And these follow from the design:
 - Kubernetes itself is one k3s machine here. When its server dies, the pods on the others go on, but nothing is replaced until that server is back, and Kubernetes can have forgotten its last seconds of changes. A cluster of your own with several API servers does not have this limit.
 - A pod with several containers always starts from its images, never by fork.
 - A fork shares memory only until it writes to it, so what a replica costs grows as it works.
-- Live migration needs two or more workers that share a storage pool. A pod that virtax started again after its server lost power could not be moved with virtax 0.1.22; one made anew could. Sessions of `kubectl exec` and `logs -f` with the pod end when it moves; connections to the pod itself stay open.
+- Live migration needs two or more workers that share a storage pool. A pod that virtax started again after its server lost power could not be moved with virtax 0.1.22; one made anew could. virtax 0.1.25 moves such machines, but vxlet has not been tested with it. Sessions of `kubectl exec` and `logs -f` with the pod end when it moves; connections to the pod itself stay open.
 - `vxlet` runs on a host and not in a pod, because a machine cannot reach virtax's control API.
 - Every Kubernetes cluster needs its own `--cluster` name on a shared virtax cluster. Two with the same name would remove each other's machines.
 
