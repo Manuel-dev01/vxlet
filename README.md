@@ -25,7 +25,7 @@ On top of that, vxlet uses virtax's copy-on-write memory and points for what a n
 
 ## What is new
 
-Pods in virtual machines, live migration and starting from saved memory all exist elsewhere, some of it for ordinary pods: see [prior art](#prior-art). What we did not find described anywhere is replicas of a plain Deployment that share the memory of a running one, and a pod that changes servers and stays the same pod with the same IP. vxlet does both, and needs no custom resource for it.
+Pods in virtual machines, live migration and starting from saved memory all exist elsewhere, some of it for ordinary pods: see [prior art](#prior-art). This is what vxlet does with them on virtax, for ordinary Kubernetes objects and without a custom resource:
 
 - **A Deployment scales out by fork.** New replicas start from a memory point of a Ready replica and share its memory until they write to it. [Design](docs/architecture.md#scale-out-by-fork), [end-to-end test](test/e2e/forkscale.sh), [figures](docs/figures.md#measured-vxlet-on-one-small-server).
 - **A fork becomes a pod of its own before it gets traffic.** The agent gives it its own IP, hostname and machine-id, and closes sockets still bound to the old address. It gets a generation number higher than its source's, so late orders meant for the source do nothing, and the pod's status names no machine until all of that is done. [Tests of the agent](agent/guest/server_test.go), and [on a real kernel](agent/guest/kernel_linux_test.go).
@@ -220,13 +220,6 @@ Pods in virtual machines, copies of running machines and live migration all exis
 | [Modal memory snapshots](https://modal.com/docs/guide/memory-snapshots) | New containers start from the saved memory of an earlier one. | Functions on Modal's own platform, without Kubernetes. |
 | [Mitos](https://pkg.go.dev/github.com/paperclipinc/mitos) | Forks running Firecracker VMs copy-on-write, on Kubernetes. | Sandboxes for agents, as custom resources and by its own words not pods. |
 | [CodeSandbox](https://dev.to/codesandboxio/how-we-clone-a-running-vm-in-2-seconds-39m3) | Clones running Firecracker VMs whose memory is shared copy-on-write. | Development environments on its own platform, without Kubernetes. |
-
-Other entries to the same hackathon bring virtax and Kubernetes together the other way round: their Kubernetes nodes are virtax machines with ordinary containers inside, where vxlet makes each pod a machine. We read their repositories in December 2026 and ran none of them.
-
-- [virtax-csi](https://github.com/Alafedoyinsola/virtax-csi): a CSI driver for k3s nodes in virtax machines, with fenced failover of a node.
-- [warmfork](https://github.com/bejenaru1/warmfork): the Cluster Autoscaler gets new k3s nodes by fork.
-- [labfork](https://github.com/lucab85/labfork): captures and forks whole Kubernetes clusters, for teaching.
-- [vxdock](https://github.com/lutimize/vxdock) has no Kubernetes, but the same idea one level down: the Docker Engine API with one virtax machine for each container.
 
 ## License
 Apache-2.0. See `LICENSE`.
